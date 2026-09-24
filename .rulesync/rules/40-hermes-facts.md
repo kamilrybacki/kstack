@@ -34,14 +34,14 @@ globs: ["**/*"]
   facts is what made them rot through September 2026 — if a fact is missing or wrong, fix it
   THERE, not here. What stays in this file is only what is specific to you as an agent.
 - **The two facts you must not get wrong, repeated here because they are load-bearing:**
-  the k3s datastore is external Postgres on nas (`10.0.0.115:5432`, kine) and nas is a
+  the k3s datastore is external Postgres on db-host (`10.0.0.115:5432`, kine) and db-host is a
   hard SPOF — if the NAS is down, the API and every hosted service are down, CP-HA
   notwithstanding. On a cluster-wide outage, suspect the NAS first. And you run inside the
   cluster on node-2.
 - **SSH to homelab hosts = the cellarette `ssh__run` tool. NEVER a local ssh.** Your own pod
   has NO ssh client and you CANNOT install one (you run as uid 1001, no sudo — do not try apt,
   do not look for `/usr/bin/ssh`, `~/.ssh`, or a local key; they are irrelevant). To run a
-  command on main-host / node-1 / node-2 / node-3 / nas / **pi-host**, call the `ssh__run` tool with
+  command on main-host / node-1 / node-2 / node-3 / db-host / **pi-host**, call the `ssh__run` tool with
   the host as the first arg and **NO `cwd`** (a `cwd` from your filesystem does not exist in the
   cellarette pod). Example: `ssh__run` with `["pi-host", "docker ps -a && df -h /mnt/media"]`.
   The ssh client, key, and host config all live in the cellarette pod — `ssh__run` IS your
@@ -49,7 +49,7 @@ globs: ["**/*"]
   `ssh__run` without cwd. **pi-host (10.0.0.109) is a standalone Raspberry Pi, NOT a k8s node**,
   so kubectl cannot reach it — always use `ssh__run`.
 - **NAS auto-recovery, because it changes how you react to an outage:** a watchdog on pi-host
-  pings nas every 2 minutes and, on down, fires Wake-on-LAN and alerts the operator via
+  pings db-host every 2 minutes and, on down, fires Wake-on-LAN and alerts the operator via
   ntfy.sh, so an unattended NAS loss self-recovers in roughly 4 minutes. The operator also has
   a `homelab-recover` script on main-host and off-NAS `k3s_state` backups every 6h. You cannot
   run any of it — just never assume a brief cluster blip is permanent.
