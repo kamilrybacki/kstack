@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-EDGE_HOST = "cellarette-mcp.example.invalid"
+EDGE_HOST = "splicedock-mcp.example.invalid"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 

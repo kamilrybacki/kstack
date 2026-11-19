@@ -15,7 +15,7 @@ LW="${AGENT_DS_LW:-user@10.0.0.111}"
 AGENT="agent-ds"
 AH="/home/${AGENT}"
 LITELLM_URL="${AGENT_DS_LITELLM_URL:-http://10.0.0.60:30400}"
-MCP_URL="${AGENT_DS_MCP_URL:-https://cellarette-mcp.example.invalid/mcp}"
+MCP_URL="${AGENT_DS_MCP_URL:-https://splicedock-mcp.example.invalid/mcp}"
 MODEL="deepseek/deepseek-chat"
 
 step() { printf '\n== %s ==\n' "$*"; }
