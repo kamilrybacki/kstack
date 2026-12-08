@@ -13,12 +13,20 @@ from starlette.responses import JSONResponse
 from . import client, context_select, host_route, model_route, sensitivity
 from .redact import redact
 
+def _listen_port() -> int:
+    for key in ("USE_JEV_LISTEN_PORT", "PORT", "USE_JEV_PORT"):
+        val = os.environ.get(key, "").strip()
+        if val.isdigit():
+            return int(val)
+    return 8080
+
+
 mcp = FastMCP(
     "use-jev",
     stateless_http=True,
     json_response=True,
-    host=os.environ.get("USE_JEV_HOST", "0.0.0.0"),
-    port=int(os.environ.get("USE_JEV_PORT", "8080")),
+    host=os.environ.get("USE_JEV_LISTEN_HOST", "0.0.0.0"),
+    port=_listen_port(),
 )
 
 
