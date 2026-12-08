@@ -3,8 +3,10 @@
 // delta handoffs (claude, codex, agy, pi, opencode, ...), delivery cursors,
 // and hc terminals — designed to sit behind Splicedock.
 
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { ClaudeCodeAdapter } from "./adapters/claude.js";
 import { CodexCliAdapter } from "./adapters/codex.js";
@@ -540,6 +542,90 @@ export function createHandoffMcpServer(store: ThreadStoreBackend): McpServer {
   return server;
 }
 
+async function runHttp(host: string, port: number): Promise<void> {
+  const store = createStoreFromEnv();
+
+  const httpServer = createServer(
+    async (req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(
+        req.url ?? "/",
+        `http://${req.headers.host ?? "localhost"}`,
+      );
+
+      if (req.method === "GET" && url.pathname === "/health") {
+        const body = JSON.stringify({
+          ok: true,
+          service: "herdr-handoff-mcp",
+          version: VERSION,
+          backend: process.env.HERDR_HANDOFF_DATABASE_URL
+            ? "postgres"
+            : process.env.HERDR_HANDOFF_URL
+              ? "http"
+              : "sqlite",
+        });
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "content-length": Buffer.byteLength(body),
+        });
+        res.end(body);
+        return;
+      }
+
+      if (url.pathname !== "/mcp") {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Not found. Use POST /mcp or GET /health." }));
+        return;
+      }
+
+      // Stateless Streamable HTTP MCP transport (matches Cellarette/Splicedock mcp_proxy)
+      const server = createHandoffMcpServer(store);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      res.on("close", () => {
+        transport.close().catch(() => {});
+        server.close().catch(() => {});
+      });
+
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res);
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              error: {
+                code: -32603,
+                message: err instanceof Error ? err.message : String(err),
+              },
+              id: null,
+            }),
+          );
+        }
+      }
+    },
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(port, host, () => resolve());
+  });
+
+  console.error(
+    `[herdr-handoff-mcp] Streamable HTTP listening on http://${host}:${port}/mcp`,
+  );
+
+  const shutdown = async () => {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    await store.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
 async function runStdio(): Promise<void> {
   const store = createStoreFromEnv();
   const server = createHandoffMcpServer(store);
@@ -554,14 +640,24 @@ async function runStdio(): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
-// Only start stdio transport when invoked as entrypoint
+// Only start transport when invoked as entrypoint
 const isMain =
   process.argv[1] &&
   (process.argv[1].endsWith("mcp-server.js") ||
     process.argv[1].endsWith("herdr-handoff-mcp"));
 
 if (isMain) {
-  runStdio().catch((err) => {
+  const args = process.argv.slice(2);
+  const useHttp = args.includes("--http");
+  const hostIdx = args.indexOf("--host");
+  const portIdx = args.indexOf("--port");
+  const host =
+    hostIdx !== -1 && args[hostIdx + 1] ? args[hostIdx + 1]! : "127.0.0.1";
+  const port =
+    portIdx !== -1 && args[portIdx + 1] ? Number(args[portIdx + 1]) : 7421;
+
+  const runner = useHttp ? runHttp(host, port) : runStdio();
+  runner.catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   });
