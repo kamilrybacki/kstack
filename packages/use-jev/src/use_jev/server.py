@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 from . import client, context_select, host_route, model_route, sensitivity
 from .redact import redact
 
+
 def _listen_port() -> int:
     for key in ("USE_JEV_LISTEN_PORT", "PORT", "USE_JEV_PORT"):
         val = os.environ.get(key, "").strip()
