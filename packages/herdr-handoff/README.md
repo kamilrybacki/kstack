@@ -91,7 +91,31 @@ node ~/Code/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as u
 
 ## Zmienne środowiskowe
 
-- `HERDR_HANDOFF_STATE_DIR` — katalog stanu wątków (domyślnie `~/.local/state/herdr-handoff`)
+- `HERDR_HANDOFF_STATE_DIR` — katalog bazy SQLite WAL (domyślnie `~/.local/state/herdr-handoff/handoff.db`)
+- `HERDR_HANDOFF_URL` — adres zdalnego serwera store (np. `http://<tailscale-ip-main-host>:7420`), pozwala agentom z laptopa współdzielić bazę SQLite z `main-host`
+- `HERDR_HANDOFF_TOKEN` — token Bearer dla `herdr-handoff serve` i klienta HTTP
 - `HERDR_HANDOFF_HC` — ścieżka do binarki `hc` (domyślnie `~/.local/bin/hc` lub `hc`)
 - `HERDR_HANDOFF_CLAUDE_BIN` — binarka Claude Code (domyślnie `claude`)
 - `HERDR_HANDOFF_CODEX_BIN` — binarka Codex CLI (domyślnie `codex`)
+
+## Store SQLite (WAL) i dostęp dla agentów z laptopa
+
+Stan wątków przechowywany jest w jednym pliku SQLite w trybie WAL (`~/.local/state/herdr-handoff/handoff.db`, tabele `threads`, `provider_sessions`, `runs`, `run_items`, `handoffs` z indeksami `(thread_id, ordinal)` i transakcjami `BEGIN IMMEDIATE`).
+
+Aby agenci z laptopa mogli korzystać z tych samych wątków bez ryzykownego współdzielenia pliku SQLite po NFS/SMB:
+
+1. **Na `main-host`** uruchom serwer HTTP nad bazą SQLite (np. nasłuchujący na IP Tailscale lub `127.0.0.1` + tunel SSH):
+   ```bash
+   HERDR_HANDOFF_TOKEN="<sekretny-token>" \
+     node ~/Code/herdr-handoff/dist/src/cli.js serve --host <tailscale-ip-main-host> --port 7420
+   ```
+   *(Albo przez tunel SSH bez otwierania portu w sieci: na `main-host` `--host 127.0.0.1 --port 7420`, a na laptopie `ssh -N -L 7420:127.0.0.1:7420 main-host`.)*
+
+2. **Na laptopie** ustaw zmienne środowiskowe (lub flagi `--url` i `--token`):
+   ```bash
+   export HERDR_HANDOFF_URL="http://<tailscale-ip-main-host>:7420"
+   export HERDR_HANDOFF_TOKEN="<sekretny-token>"
+   herdr-handoff list
+   herdr-handoff switch demo-thread --to codex --prompt "Kontynuuję z laptopa"
+   ```
+

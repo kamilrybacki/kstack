@@ -3,7 +3,7 @@ import {
   composeEffectivePrompt,
   prepareProviderHandoff,
 } from "./handoff-service.js";
-import type { ThreadStore } from "./store.js";
+import type { ThreadStoreBackend } from "./store.js";
 import {
   DEFAULT_HISTORY_BUDGET,
   type ContextHandoffRecord,
@@ -51,7 +51,7 @@ export class HandoffOrchestrator {
   private readonly adapters: Map<ProviderKind, ProviderAdapter>;
 
   constructor(
-    private readonly store: ThreadStore,
+    private readonly store: ThreadStoreBackend,
     adapters: ProviderAdapter[],
   ) {
     this.adapters = new Map(adapters.map((a) => [a.provider, a]));
@@ -67,27 +67,27 @@ export class HandoffOrchestrator {
 
   /**
    * Reconcile any pending/uncertain handoff targeting `toProvider` before attempting
-   * a new send. Mirrors T3 Code ContextHandoffDelivery.ts (L132-L164):
-   * - Never blindly re-inject when prior delivery status is pending/uncertain.
-   * - Probe native session log / adapter to confirm whether the handoff actually landed.
+   * a new send. Uses indexed `getUnresolvedHandoffs()` and ACID `updateHandoffDelivery()`.
    */
   private async reconcilePendingHandoffs(
     thread: HandoffThread,
     toProvider: ProviderKind,
     adapter: ProviderAdapter,
-  ): Promise<ContextHandoffRecord | null> {
-    const unresolved = thread.handoffs.filter(
-      (h) =>
-        h.toProvider === toProvider &&
-        (h.delivery.status === "pending" || h.delivery.status === "uncertain"),
+  ): Promise<{
+    thread: HandoffThread;
+    reconciled: ContextHandoffRecord | null;
+  }> {
+    const unresolved = await this.store.getUnresolvedHandoffs(
+      thread.id,
+      toProvider,
     );
-
     if (unresolved.length === 0) {
-      return null;
+      return { thread, reconciled: null };
     }
 
+    let currentThread = thread;
     let lastReconciled: ContextHandoffRecord | null = null;
-    const session = thread.sessions[toProvider];
+    const session = currentThread.sessions[toProvider];
 
     for (const handoff of unresolved) {
       const probe = await adapter.probeDelivery({
@@ -95,76 +95,86 @@ export class HandoffOrchestrator {
           handoff.delivery.nativeSessionId ?? session.nativeSessionId,
         nativeLogPath: session.nativeLogPath,
         handoffId: handoff.id,
-        cwd: thread.cwd,
+        cwd: currentThread.cwd,
       });
 
       const now = new Date().toISOString();
       if (probe === "delivered") {
-        handoff.delivery.status = "delivered";
-        handoff.delivery.confirmedAt = now;
-        handoff.delivery.updatedAt = now;
-        handoff.delivery.error = undefined;
-        session.deliveredUpToOrdinal = Math.max(
-          session.deliveredUpToOrdinal,
-          handoff.coveredRunOrdinals.to,
-        );
-        session.updatedAt = now;
-        this.store.save(thread);
-        lastReconciled = handoff;
+        currentThread = await this.store.updateHandoffDelivery({
+          threadId: currentThread.id,
+          handoffId: handoff.id,
+          status: "delivered",
+          confirmedAt: now,
+          advanceDeliveredUpToOrdinal: handoff.coveredRunOrdinals.to,
+        });
+        lastReconciled =
+          currentThread.handoffs.find((h) => h.id === handoff.id) ?? handoff;
       } else if (probe === "not_delivered") {
-        handoff.delivery.status = "unsent";
-        handoff.delivery.updatedAt = now;
-        this.store.save(thread);
-        lastReconciled = handoff;
+        currentThread = await this.store.updateHandoffDelivery({
+          threadId: currentThread.id,
+          handoffId: handoff.id,
+          status: "unsent",
+        });
+        lastReconciled =
+          currentThread.handoffs.find((h) => h.id === handoff.id) ?? handoff;
       } else {
-        handoff.delivery.status = "uncertain";
-        handoff.delivery.updatedAt = now;
-        this.store.save(thread);
+        await this.store.updateHandoffDelivery({
+          threadId: currentThread.id,
+          handoffId: handoff.id,
+          status: "uncertain",
+        });
         throw new ContextHandoffDeliveryUncertainError(
-          thread.id,
+          currentThread.id,
           handoff.id,
           toProvider,
         );
       }
     }
 
-    return lastReconciled;
+    return { thread: currentThread, reconciled: lastReconciled };
   }
 
   /**
    * Execute a turn on the active or newly selected provider.
-   * Automatically computes full vs delta handoff when switching providers (or when
-   * target session has unseen runs), persists delivery as `pending` before calling
-   * the adapter, and commits `delivered` + cursor advance ONLY after confirmed acceptance.
+   * Uses indexed delta retrieval (`getDeltaRuns`) and ACID transactions
+   * (`recordPendingTurn` before CLI invocation, `commitTurnOutcome` after).
    */
   async sendTurn(options: SendTurnOptions): Promise<SendTurnResult> {
-    const thread = this.store.load(options.threadId);
+    let thread = await this.store.load(options.threadId);
     const toProvider = options.provider ?? thread.activeProvider;
     const adapter = this.getAdapter(toProvider);
 
     // Step 1: Reconcile any prior pending/uncertain handoff for target provider
-    const reconciledPreviousHandoff = await this.reconcilePendingHandoffs(
+    const recon = await this.reconcilePendingHandoffs(
       thread,
       toProvider,
       adapter,
     );
+    thread = recon.thread;
+    const reconciledPreviousHandoff = recon.reconciled;
 
-    const nextOrdinal =
-      thread.runs.length === 0
-        ? 1
-        : Math.max(...thread.runs.map((r) => r.ordinal)) + 1;
+    const nextOrdinal = await this.store.getNextRunOrdinal(thread.id);
 
-    // Step 2: Prepare handoff (full on first switch, strictly delta on resume, null if already up to date)
+    // Step 2: Query only the needed delta runs via indexed SQLite/HTTP lookup
+    const session = thread.sessions[toProvider];
+    const cursor = Math.max(
+      session.deliveredUpToOrdinal,
+      session.lastCompletedRunOrdinal,
+    );
+    const needsFullContext = session.nativeSessionId === null || cursor === 0;
+    const deltaRuns = await this.store.getDeltaRuns(
+      thread.id,
+      needsFullContext ? 0 : cursor,
+    );
+
     const handoff = prepareProviderHandoff({
-      thread,
+      thread: { ...thread, runs: deltaRuns },
       toProvider,
       targetRunOrdinal: nextOrdinal,
       budget: options.budget ?? DEFAULT_HISTORY_BUDGET,
     });
 
-    const session = thread.sessions[toProvider];
     const now = new Date().toISOString();
-
     if (handoff) {
       handoff.delivery = {
         status: "pending",
@@ -172,7 +182,6 @@ export class HandoffOrchestrator {
         attemptCount: 1,
         updatedAt: now,
       };
-      thread.handoffs.push(handoff);
     }
 
     const runId = `run_${randomUUID().slice(0, 12)}`;
@@ -187,11 +196,14 @@ export class HandoffOrchestrator {
       startedAt: now,
       completedAt: null,
     };
-    thread.runs.push(run);
-    thread.activeProvider = toProvider;
 
-    // Persist BEFORE calling the external CLI (crash-safe pending state)
-    this.store.save(thread);
+    // Persist BEFORE calling the external CLI (ACID BEGIN IMMEDIATE)
+    await this.store.recordPendingTurn({
+      threadId: thread.id,
+      toProvider,
+      run,
+      handoff,
+    });
 
     const effectivePrompt = composeEffectivePrompt(
       handoff ? handoff.renderedContext : null,
@@ -222,15 +234,6 @@ export class HandoffOrchestrator {
     }
 
     const doneAt = new Date().toISOString();
-    if (result.nativeSessionId) {
-      session.nativeSessionId = result.nativeSessionId;
-      run.nativeSessionId = result.nativeSessionId;
-    }
-    if (result.nativeLogPath) {
-      session.nativeLogPath = result.nativeLogPath;
-    }
-
-    // Stamp runOrdinal & provider on all returned items
     const normalizedItems: StructuredItem[] = result.items.map((item, idx) => ({
       ...item,
       id: item.id || `${runId}:item_${idx}`,
@@ -239,128 +242,165 @@ export class HandoffOrchestrator {
     }));
 
     if (result.outcome === "accepted_completed") {
-      run.status = "completed";
-      run.completedAt = doneAt;
-      run.items = ensureUserAndAssistantItems(
+      const finalItems = ensureUserAndAssistantItems(
         run,
         normalizedItems,
         result.assistantText,
         doneAt,
       );
-
-      session.lastCompletedRunOrdinal = Math.max(
-        session.lastCompletedRunOrdinal,
-        nextOrdinal,
-      );
-      session.deliveredUpToOrdinal = Math.max(
-        session.deliveredUpToOrdinal,
-        nextOrdinal,
-        handoff ? handoff.coveredRunOrdinals.to : 0,
-      );
-      session.updatedAt = doneAt;
-
-      if (handoff) {
-        handoff.delivery.status = "delivered";
-        handoff.delivery.nativeSessionId = session.nativeSessionId;
-        handoff.delivery.confirmedAt = doneAt;
-        handoff.delivery.updatedAt = doneAt;
-        handoff.delivery.error = undefined;
-      }
-
-      this.store.save(thread);
-      return { thread, run, handoff, reconciledPreviousHandoff };
+      const updatedThread = await this.store.commitTurnOutcome({
+        threadId: thread.id,
+        provider: toProvider,
+        runId,
+        runOrdinal: nextOrdinal,
+        status: "completed",
+        completedAt: doneAt,
+        nativeSessionId: result.nativeSessionId,
+        nativeLogPath: result.nativeLogPath,
+        items: finalItems,
+        advanceDeliveredUpToOrdinal: Math.max(
+          nextOrdinal,
+          handoff ? handoff.coveredRunOrdinals.to : 0,
+        ),
+        advanceLastCompletedOrdinal: nextOrdinal,
+        ...(handoff
+          ? {
+              handoffUpdate: {
+                handoffId: handoff.id,
+                status: "delivered" as const,
+                nativeSessionId: result.nativeSessionId,
+                confirmedAt: doneAt,
+              },
+            }
+          : {}),
+      });
+      const updatedRun =
+        updatedThread.runs.find((r) => r.id === runId) ?? run;
+      const updatedHandoff = handoff
+        ? (updatedThread.handoffs.find((h) => h.id === handoff.id) ?? handoff)
+        : null;
+      return {
+        thread: updatedThread,
+        run: updatedRun,
+        handoff: updatedHandoff,
+        reconciledPreviousHandoff,
+      };
     }
 
     if (result.outcome === "rejected_before_acceptance") {
-      run.status = "failed";
-      run.completedAt = doneAt;
-      run.error = result.error ?? "Turn rejected before acceptance";
-      run.items = normalizedItems;
-
-      if (handoff) {
-        handoff.delivery.status = "unsent";
-        handoff.delivery.nativeSessionId = session.nativeSessionId;
-        handoff.delivery.updatedAt = doneAt;
-        handoff.delivery.error = run.error;
-      }
-
-      this.store.save(thread);
-      return { thread, run, handoff, reconciledPreviousHandoff };
+      const errMsg = result.error ?? "Turn rejected before acceptance";
+      const updatedThread = await this.store.commitTurnOutcome({
+        threadId: thread.id,
+        provider: toProvider,
+        runId,
+        runOrdinal: nextOrdinal,
+        status: "failed",
+        completedAt: doneAt,
+        error: errMsg,
+        nativeSessionId: result.nativeSessionId,
+        nativeLogPath: result.nativeLogPath,
+        items: normalizedItems,
+        ...(handoff
+          ? {
+              handoffUpdate: {
+                handoffId: handoff.id,
+                status: "unsent" as const,
+                nativeSessionId: result.nativeSessionId,
+                error: errMsg,
+              },
+            }
+          : {}),
+      });
+      const updatedRun =
+        updatedThread.runs.find((r) => r.id === runId) ?? run;
+      const updatedHandoff = handoff
+        ? (updatedThread.handoffs.find((h) => h.id === handoff.id) ?? handoff)
+        : null;
+      return {
+        thread: updatedThread,
+        run: updatedRun,
+        handoff: updatedHandoff,
+        reconciledPreviousHandoff,
+      };
     }
 
     // Ambiguous / interrupted outcome: probe native log before finalizing delivery state
-    run.status = "interrupted";
-    run.completedAt = doneAt;
-    run.error = result.error ?? "Turn interrupted with ambiguous outcome";
-    run.items = normalizedItems;
+    const errMsg = result.error ?? "Turn interrupted with ambiguous outcome";
+    let handoffStatus: "delivered" | "unsent" | "uncertain" = "uncertain";
+    let advanceCursor = 0;
 
     if (handoff) {
-      handoff.delivery.nativeSessionId = session.nativeSessionId;
-      handoff.delivery.error = run.error;
       const probe = await adapter.probeDelivery({
-        nativeSessionId: session.nativeSessionId,
-        nativeLogPath: session.nativeLogPath,
+        nativeSessionId: result.nativeSessionId ?? session.nativeSessionId,
+        nativeLogPath: result.nativeLogPath ?? session.nativeLogPath,
         handoffId: handoff.id,
         cwd: thread.cwd,
       });
-
       if (probe === "delivered") {
-        handoff.delivery.status = "delivered";
-        handoff.delivery.confirmedAt = doneAt;
-        handoff.delivery.updatedAt = doneAt;
-        session.deliveredUpToOrdinal = Math.max(
-          session.deliveredUpToOrdinal,
-          handoff.coveredRunOrdinals.to,
-        );
-        session.updatedAt = doneAt;
+        handoffStatus = "delivered";
+        advanceCursor = handoff.coveredRunOrdinals.to;
       } else if (probe === "not_delivered") {
-        handoff.delivery.status = "unsent";
-        handoff.delivery.updatedAt = doneAt;
+        handoffStatus = "unsent";
       } else {
-        handoff.delivery.status = "uncertain";
-        handoff.delivery.updatedAt = doneAt;
+        handoffStatus = "uncertain";
       }
     }
 
-    this.store.save(thread);
-    return { thread, run, handoff, reconciledPreviousHandoff };
+    const updatedThread = await this.store.commitTurnOutcome({
+      threadId: thread.id,
+      provider: toProvider,
+      runId,
+      runOrdinal: nextOrdinal,
+      status: "interrupted",
+      completedAt: doneAt,
+      error: errMsg,
+      nativeSessionId: result.nativeSessionId,
+      nativeLogPath: result.nativeLogPath,
+      items: normalizedItems,
+      ...(advanceCursor > 0
+        ? { advanceDeliveredUpToOrdinal: advanceCursor }
+        : {}),
+      ...(handoff
+        ? {
+            handoffUpdate: {
+              handoffId: handoff.id,
+              status: handoffStatus,
+              nativeSessionId:
+                result.nativeSessionId ?? session.nativeSessionId,
+              ...(handoffStatus === "delivered" ? { confirmedAt: doneAt } : {}),
+              error: errMsg,
+            },
+          }
+        : {}),
+    });
+
+    const updatedRun = updatedThread.runs.find((r) => r.id === runId) ?? run;
+    const updatedHandoff = handoff
+      ? (updatedThread.handoffs.find((h) => h.id === handoff.id) ?? handoff)
+      : null;
+    return {
+      thread: updatedThread,
+      run: updatedRun,
+      handoff: updatedHandoff,
+      reconciledPreviousHandoff,
+    };
   }
 
   /**
    * Manually resolve an uncertain handoff after operator inspection.
    */
-  resolveHandoff(params: {
+  async resolveHandoff(params: {
     threadId: string;
     handoffId: string;
     resolution: "delivered" | "unsent";
-  }): HandoffThread {
-    const thread = this.store.load(params.threadId);
-    const handoff = thread.handoffs.find((h) => h.id === params.handoffId);
-    if (!handoff) {
-      throw new Error(
-        `Handoff ${params.handoffId} not found in thread ${params.threadId}`,
-      );
-    }
-
+  }): Promise<HandoffThread> {
     const now = new Date().toISOString();
-    const session = thread.sessions[handoff.toProvider];
-    if (params.resolution === "delivered") {
-      handoff.delivery.status = "delivered";
-      handoff.delivery.confirmedAt = now;
-      handoff.delivery.updatedAt = now;
-      handoff.delivery.error = undefined;
-      session.deliveredUpToOrdinal = Math.max(
-        session.deliveredUpToOrdinal,
-        handoff.coveredRunOrdinals.to,
-      );
-      session.updatedAt = now;
-    } else {
-      handoff.delivery.status = "unsent";
-      handoff.delivery.updatedAt = now;
-    }
-
-    this.store.save(thread);
-    return thread;
+    return this.store.updateHandoffDelivery({
+      threadId: params.threadId,
+      handoffId: params.handoffId,
+      status: params.resolution,
+      ...(params.resolution === "delivered" ? { confirmedAt: now } : {}),
+    });
   }
 
   /**
@@ -374,57 +414,20 @@ export class HandoffOrchestrator {
     nativeSessionId?: string;
     hcTerminal?: string;
   }): Promise<{ thread: HandoffThread; importedRuns: number }> {
-    const thread = this.store.load(params.threadId);
     const adapter = this.getAdapter(params.provider);
-    const session = thread.sessions[params.provider];
-
-    const startOrdinal =
-      thread.runs.length === 0
-        ? 1
-        : Math.max(...thread.runs.map((r) => r.ordinal)) + 1;
-
+    const startOrdinal = await this.store.getNextRunOrdinal(params.threadId);
     const imported = await adapter.importNativeLog({
       logPath: params.logPath,
       startOrdinal,
     });
-
-    // Skip already-imported runs by matching existing run IDs
-    const existingIds = new Set(thread.runs.map((r) => r.id));
-    const fresh = imported.filter((r) => !existingIds.has(r.id));
-
-    let nextOrd = startOrdinal;
-    for (const run of fresh) {
-      run.ordinal = nextOrd;
-      run.items = run.items.map((item) => ({ ...item, runOrdinal: nextOrd }));
-      if (params.nativeSessionId && !run.nativeSessionId) {
-        run.nativeSessionId = params.nativeSessionId;
-      }
-      thread.runs.push(run);
-      session.lastCompletedRunOrdinal = Math.max(
-        session.lastCompletedRunOrdinal,
-        nextOrd,
-      );
-      session.deliveredUpToOrdinal = Math.max(
-        session.deliveredUpToOrdinal,
-        nextOrd,
-      );
-      nextOrd++;
-    }
-
-    if (params.nativeSessionId) {
-      session.nativeSessionId = params.nativeSessionId;
-    } else if (fresh.length > 0 && fresh[0]!.nativeSessionId) {
-      session.nativeSessionId = fresh[0]!.nativeSessionId;
-    }
-    session.nativeLogPath = params.logPath;
-    if (params.hcTerminal) {
-      session.hcTerminal = params.hcTerminal;
-    }
-    session.updatedAt = new Date().toISOString();
-    thread.activeProvider = params.provider;
-
-    this.store.save(thread);
-    return { thread, importedRuns: fresh.length };
+    return this.store.importRuns({
+      threadId: params.threadId,
+      provider: params.provider,
+      runs: imported,
+      nativeSessionId: params.nativeSessionId,
+      nativeLogPath: params.logPath,
+      hcTerminal: params.hcTerminal,
+    });
   }
 }
 

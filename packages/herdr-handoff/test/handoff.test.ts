@@ -6,10 +6,12 @@ import { describe, it } from "node:test";
 import {
   ContextHandoffDeliveryUncertainError,
   HandoffOrchestrator,
+  HttpStoreServer,
+  HttpThreadStore,
   parseClaudeNativeLog,
   parseCodexNativeLog,
   selectHistory,
-  ThreadStore,
+  SqliteThreadStore,
   type AdapterTurnRequest,
   type AdapterTurnResult,
   type DeliveryProbeResult,
@@ -73,17 +75,20 @@ function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-describe("herdr-handoff MVP", () => {
+describe("herdr-handoff MVP (SQLite WAL + Remote HTTP)", () => {
   it("Claude -> Codex -> Claude: single thread ID, full handoff on first switch, strictly delta on return, cwd preserved", async () => {
     const dir = makeTempDir("herdr-handoff-roundtrip-");
     const workDir = makeTempDir("herdr-handoff-worktree-");
+    const store = new SqliteThreadStore(dir);
     try {
-      const store = new ThreadStore(dir);
       const claude = new MockAdapter("claude", "claude-sess-111");
       const codex = new MockAdapter("codex", "codex-sess-222");
       const orch = new HandoffOrchestrator(store, [claude, codex]);
 
-      const thread = store.create({ cwd: workDir, initialProvider: "claude" });
+      const thread = await store.create({
+        cwd: workDir,
+        initialProvider: "claude",
+      });
       const threadId = thread.id;
 
       // Turn 1 (Claude)
@@ -152,7 +157,10 @@ describe("herdr-handoff MVP", () => {
       const codexReq1 = codex.receivedRequests[0]!;
       assert.equal(codexReq1.cwd, workDir);
       assert.match(codexReq1.effectivePrompt, /<herdr_handoff_context /);
-      assert.match(codexReq1.effectivePrompt, /Initial goal: build a tiny CSV parser/);
+      assert.match(
+        codexReq1.effectivePrompt,
+        /Initial goal: build a tiny CSV parser/,
+      );
       assert.match(codexReq1.effectivePrompt, /3 passing/);
       assert.match(
         codexReq1.effectivePrompt,
@@ -185,18 +193,26 @@ describe("herdr-handoff MVP", () => {
 
       const claudeReq3 = claude.receivedRequests[2]!;
       assert.equal(claudeReq3.nativeSessionId, "claude-sess-111");
-      assert.match(claudeReq3.effectivePrompt, /strategy="delta_since_target_last_seen"/);
+      assert.match(
+        claudeReq3.effectivePrompt,
+        /strategy="delta_since_target_last_seen"/,
+      );
       assert.match(claudeReq3.effectivePrompt, /covered_runs="3\.\.4"/);
       assert.match(claudeReq3.effectivePrompt, /Add quoted-field support/);
       assert.match(claudeReq3.effectivePrompt, /Also handle escaped quotes/);
-      // Must NOT re-inject Run #1 or Run #2 that Claude already saw natively!
       assert.doesNotMatch(claudeReq3.effectivePrompt, /Run #1 \|/);
       assert.doesNotMatch(claudeReq3.effectivePrompt, /Run #2 \|/);
       assert.match(
         claudeReq3.effectivePrompt,
         /<current_user_request>\nReview Codex's changes and summarize\n<\/current_user_request>/,
       );
+
+      // Lightweight list() returns summary with runCount without loading items
+      const list = await store.list();
+      assert.equal(list.length, 1);
+      assert.equal(list[0]!.runCount, 5);
     } finally {
+      store.close();
       rmSync(dir, { recursive: true, force: true });
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -204,14 +220,21 @@ describe("herdr-handoff MVP", () => {
 
   it("commits delivery cursor ONLY after confirmed acceptance and handles retry without double injection", async () => {
     const dir = makeTempDir("herdr-handoff-retry-");
+    const store = new SqliteThreadStore(dir);
     try {
-      const store = new ThreadStore(dir);
       const claude = new MockAdapter("claude", "claude-s1");
       const codex = new MockAdapter("codex", "codex-s2");
       const orch = new HandoffOrchestrator(store, [claude, codex]);
 
-      const thread = store.create({ cwd: dir, initialProvider: "claude" });
-      await orch.sendTurn({ threadId: thread.id, provider: "claude", prompt: "Step 1" });
+      const thread = await store.create({
+        cwd: dir,
+        initialProvider: "claude",
+      });
+      await orch.sendTurn({
+        threadId: thread.id,
+        provider: "claude",
+        prompt: "Step 1",
+      });
 
       // Case A: Rejected before acceptance -> status=unsent, cursor stays 0, clean retry delivers once
       codex.nextBehavior = () => ({
@@ -264,7 +287,6 @@ describe("herdr-handoff MVP", () => {
       });
       assert.equal(interrupted.run.status, "interrupted");
       assert.equal(interrupted.handoff?.delivery.status, "uncertain");
-      // Cursor did NOT advance yet
       assert.equal(interrupted.thread.sessions.claude.deliveredUpToOrdinal, 1);
 
       // Attempting another send while probe still says "unknown" MUST refuse blind re-injection
@@ -290,11 +312,89 @@ describe("herdr-handoff MVP", () => {
         afterReconcile.reconciledPreviousHandoff.delivery.status,
         "delivered",
       );
-      // Because runs 3..4 were reconciled as delivered, the new turn must NOT re-inject them!
       const lastClaudeReq = claude.receivedRequests.at(-1)!;
       assert.doesNotMatch(lastClaudeReq.effectivePrompt, /Step 2 on codex/);
       assert.doesNotMatch(lastClaudeReq.effectivePrompt, /Step 3 on codex/);
     } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports remote laptop agents via HttpStoreServer + HttpThreadStore with Bearer auth", async () => {
+    const dir = makeTempDir("herdr-handoff-http-");
+    const sqlite = new SqliteThreadStore(dir);
+    const server = new HttpStoreServer(sqlite, {
+      host: "127.0.0.1",
+      port: 0,
+      token: "test-secret-token",
+    });
+
+    try {
+      const { url } = await server.start();
+
+      // Unauthorized client must be rejected with 401
+      const unauthStore = new HttpThreadStore({ baseUrl: url });
+      await assert.rejects(() => unauthStore.list(), /Unauthorized/);
+
+      // Authorized remote client (simulating laptop agent connecting to main-host)
+      const remoteStore = new HttpThreadStore({
+        baseUrl: url,
+        token: "test-secret-token",
+      });
+
+      const localClaude = new MockAdapter("claude", "claude-main-host");
+      const laptopCodex = new MockAdapter("codex", "codex-laptop");
+      const localOrch = new HandoffOrchestrator(sqlite, [
+        localClaude,
+        laptopCodex,
+      ]);
+      const laptopOrch = new HandoffOrchestrator(remoteStore, [
+        localClaude,
+        laptopCodex,
+      ]);
+
+      // Turn 1 on main-host (local SQLite)
+      const thread = await sqlite.create({
+        cwd: dir,
+        initialProvider: "claude",
+      });
+      await localOrch.sendTurn({
+        threadId: thread.id,
+        provider: "claude",
+        prompt: "Work started on main-host",
+      });
+
+      // Turn 2 on laptop (remote HTTP client -> main-host SQLite)
+      const laptopTurn = await laptopOrch.sendTurn({
+        threadId: thread.id,
+        provider: "codex",
+        prompt: "Continue on laptop with Codex",
+      });
+      assert.equal(laptopTurn.handoff?.strategy, "full_thread_summary");
+      assert.deepEqual(laptopTurn.handoff?.coveredRunOrdinals, {
+        from: 1,
+        to: 1,
+      });
+      assert.equal(laptopTurn.handoff?.delivery.status, "delivered");
+
+      // Turn 3 back on main-host -> receives ONLY delta (run 2 from laptop)
+      const backLocal = await localOrch.sendTurn({
+        threadId: thread.id,
+        provider: "claude",
+        prompt: "Finish on main-host",
+      });
+      assert.equal(backLocal.handoff?.strategy, "delta_since_target_last_seen");
+      assert.deepEqual(backLocal.handoff?.coveredRunOrdinals, {
+        from: 2,
+        to: 2,
+      });
+      const lastClaudeReq = localClaude.receivedRequests.at(-1)!;
+      assert.match(lastClaudeReq.effectivePrompt, /Continue on laptop with Codex/);
+      assert.doesNotMatch(lastClaudeReq.effectivePrompt, /Run #1 \|/);
+    } finally {
+      await server.stop();
+      sqlite.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -402,11 +502,8 @@ describe("herdr-handoff MVP", () => {
     });
 
     assert.ok(selected.omittedItems > 0);
-    // First request pinned at index 0
     assert.equal(selected.selectedItems[0]!.id, "i1_u");
-    // Latest result preserved at the end
     assert.equal(selected.selectedItems.at(-1)!.id, "i3_cmd");
-    // Chronological order preserved
     for (let i = 1; i < selected.selectedItems.length; i++) {
       assert.ok(
         selected.selectedItems[i]!.runOrdinal >=
@@ -437,7 +534,12 @@ describe("herdr-handoff MVP", () => {
             message: {
               role: "assistant",
               content: [
-                { type: "tool_use", id: "tu_1", name: "Read", input: { file_path: "package.json" } },
+                {
+                  type: "tool_use",
+                  id: "tu_1",
+                  name: "Read",
+                  input: { file_path: "package.json" },
+                },
               ],
             },
           }),
@@ -448,7 +550,13 @@ describe("herdr-handoff MVP", () => {
             timestamp: "2026-12-08T12:00:03Z",
             message: {
               role: "user",
-              content: [{ type: "tool_result", tool_use_id: "tu_1", content: '{"name":"demo"}' }],
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu_1",
+                  content: '{"name":"demo"}',
+                },
+              ],
             },
           }),
           JSON.stringify({
@@ -489,7 +597,9 @@ describe("herdr-handoff MVP", () => {
               type: "message",
               role: "user",
               id: "msg_1",
-              content: [{ type: "input_text", text: "Fix the failing lint rule" }],
+              content: [
+                { type: "input_text", text: "Fix the failing lint rule" },
+              ],
             },
           }),
           JSON.stringify({
@@ -517,7 +627,9 @@ describe("herdr-handoff MVP", () => {
             payload: {
               type: "message",
               role: "assistant",
-              content: [{ type: "output_text", text: "Lint passes with 0 errors." }],
+              content: [
+                { type: "output_text", text: "Lint passes with 0 errors." },
+              ],
             },
           }),
         ].join("\n"),
