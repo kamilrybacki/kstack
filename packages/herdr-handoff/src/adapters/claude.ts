@@ -300,7 +300,10 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
 
     try {
       const content = readFileSync(candidatePath, "utf8");
-      if (content.includes(`handoff_id="${params.handoffId}"`)) {
+      if (
+        content.includes(`handoff_id="${params.handoffId}"`) ||
+        content.includes(`handoff_id=\\"${params.handoffId}\\"`)
+      ) {
         return "delivered";
       }
       return "not_delivered";

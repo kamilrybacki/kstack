@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 import {
   detectWorktreeInfo,
@@ -450,6 +451,17 @@ export class PostgresThreadStore implements ThreadStoreBackend {
     return this.loadWith(this.pool, threadId);
   }
 
+  async findByCwd(cwd: string): Promise<HandoffThread | null> {
+    await this.ensureSchema();
+    const absCwd = resolve(cwd);
+    const res = await this.pool.query(
+      `SELECT id FROM ${this.schema}.threads WHERE cwd = $1 ORDER BY updated_at DESC LIMIT 1`,
+      [absCwd],
+    );
+    const row = res.rows[0];
+    return row ? this.loadWith(this.pool, String(row.id)) : null;
+  }
+
   async exists(threadId: string): Promise<boolean> {
     await this.ensureSchema();
     const res = await this.pool.query(
@@ -527,6 +539,60 @@ export class PostgresThreadStore implements ThreadStoreBackend {
       [threadId, toProvider],
     );
     return res.rows.map(mapHandoff);
+  }
+
+  async recordPendingHandoff(
+    threadId: string,
+    h: ContextHandoffRecord,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    await this.withTx(async (client) => {
+      await client.query(
+        `SELECT id FROM ${this.schema}.threads WHERE id = $1 FOR UPDATE`,
+        [threadId],
+      );
+      await client.query(
+        `INSERT INTO ${this.schema}.handoffs (
+          id, thread_id, from_providers_json, to_provider, target_run_ordinal,
+          covered_from, covered_to, strategy, payload_hash, rendered_context,
+          selected_item_ids_json, omitted_items, omitted_item_ids_json, created_at,
+          delivery_status, delivery_native_session_id, delivery_attempt_count,
+          delivery_updated_at, delivery_confirmed_at, delivery_error
+        ) VALUES (
+          $1, $2, $3::jsonb, $4, $5,
+          $6, $7, $8, $9, $10,
+          $11::jsonb, $12, $13::jsonb, $14,
+          $15, $16, $17,
+          $18, $19, $20
+        )`,
+        [
+          h.id,
+          threadId,
+          JSON.stringify(h.fromProviders),
+          h.toProvider,
+          h.targetRunOrdinal,
+          h.coveredRunOrdinals.from,
+          h.coveredRunOrdinals.to,
+          h.strategy,
+          h.payloadHash,
+          h.renderedContext,
+          JSON.stringify(h.selectedItemIds),
+          h.omittedItems,
+          JSON.stringify(h.omittedItemIds),
+          h.createdAt,
+          h.delivery.status,
+          h.delivery.nativeSessionId,
+          h.delivery.attemptCount,
+          h.delivery.updatedAt,
+          h.delivery.confirmedAt ?? null,
+          h.delivery.error ?? null,
+        ],
+      );
+      await client.query(
+        `UPDATE ${this.schema}.threads SET active_provider = $1, updated_at = $2 WHERE id = $3`,
+        [h.toProvider, now, threadId],
+      );
+    });
   }
 
   async recordPendingTurn(input: RecordPendingTurnInput): Promise<void> {

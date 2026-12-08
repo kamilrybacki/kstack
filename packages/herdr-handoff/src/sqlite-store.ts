@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
   defaultDbPath,
   detectWorktreeInfo,
@@ -413,6 +413,16 @@ export class SqliteThreadStore implements ThreadStoreBackend {
     return this.loadSync(threadId);
   }
 
+  async findByCwd(cwd: string): Promise<HandoffThread | null> {
+    const absCwd = resolve(cwd);
+    const row = this.db
+      .prepare(
+        `SELECT id FROM threads WHERE cwd = ? ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(absCwd) as { id: string } | undefined;
+    return row ? this.loadSync(row.id) : null;
+  }
+
   async exists(threadId: string): Promise<boolean> {
     const row = this.db
       .prepare(`SELECT 1 FROM threads WHERE id = ?`)
@@ -479,6 +489,53 @@ export class SqliteThreadStore implements ThreadStoreBackend {
       )
       .all(threadId, toProvider) as HandoffRow[];
     return rows.map(mapHandoff);
+  }
+
+  async recordPendingHandoff(
+    threadId: string,
+    h: ContextHandoffRecord,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO handoffs (
+            id, thread_id, from_providers_json, to_provider, target_run_ordinal,
+            covered_from, covered_to, strategy, payload_hash, rendered_context,
+            selected_item_ids_json, omitted_items, omitted_item_ids_json, created_at,
+            delivery_status, delivery_native_session_id, delivery_attempt_count,
+            delivery_updated_at, delivery_confirmed_at, delivery_error
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          h.id,
+          threadId,
+          JSON.stringify(h.fromProviders),
+          h.toProvider,
+          h.targetRunOrdinal,
+          h.coveredRunOrdinals.from,
+          h.coveredRunOrdinals.to,
+          h.strategy,
+          h.payloadHash,
+          h.renderedContext,
+          JSON.stringify(h.selectedItemIds),
+          h.omittedItems,
+          JSON.stringify(h.omittedItemIds),
+          h.createdAt,
+          h.delivery.status,
+          h.delivery.nativeSessionId,
+          h.delivery.attemptCount,
+          h.delivery.updatedAt,
+          h.delivery.confirmedAt ?? null,
+          h.delivery.error ?? null,
+        );
+      this.db
+        .prepare(
+          `UPDATE threads SET active_provider = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(h.toProvider, now, threadId);
+    });
+    tx.immediate();
   }
 
   async recordPendingTurn(input: RecordPendingTurnInput): Promise<void> {

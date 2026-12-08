@@ -121,6 +121,7 @@ export interface ImportRunsInput {
 export interface ThreadStoreBackend {
   create(input: CreateThreadInput): Promise<HandoffThread>;
   load(threadId: string): Promise<HandoffThread>;
+  findByCwd(cwd: string): Promise<HandoffThread | null>;
   exists(threadId: string): Promise<boolean>;
   list(): Promise<ThreadSummary[]>;
   getNextRunOrdinal(threadId: string): Promise<number>;
@@ -129,6 +130,10 @@ export interface ThreadStoreBackend {
     threadId: string,
     toProvider: ProviderKind,
   ): Promise<ContextHandoffRecord[]>;
+  recordPendingHandoff(
+    threadId: string,
+    handoff: ContextHandoffRecord,
+  ): Promise<void>;
   recordPendingTurn(input: RecordPendingTurnInput): Promise<void>;
   commitTurnOutcome(input: CommitTurnOutcomeInput): Promise<HandoffThread>;
   updateHandoffDelivery(

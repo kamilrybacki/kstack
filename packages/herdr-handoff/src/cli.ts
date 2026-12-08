@@ -1,6 +1,12 @@
 #!/usr/bin/env node
+import { fileURLToPath } from "node:url";
 import { ClaudeCodeAdapter } from "./adapters/claude.js";
 import { CodexCliAdapter } from "./adapters/codex.js";
+import {
+  AutoTakeoverEngine,
+  buildHookSnippets,
+  type HookPayload,
+} from "./auto-takeover.js";
 import { HcBridge } from "./hc-bridge.js";
 import { HttpThreadStore } from "./http-store.js";
 import {
@@ -65,6 +71,9 @@ Usage:
   herdr-handoff list [--json]
   herdr-handoff open <threadId> [--provider claude|codex] [--name <terminalName>]
   herdr-handoff resolve <threadId> <handoffId> --as delivered|unsent
+  herdr-handoff takeover --to claude|codex [--cwd <dir>] [--prompt "<prompt>"] [--open-hc]
+  herdr-handoff hook --provider claude|codex --event prompt|stop
+  herdr-handoff hooks-config
   herdr-handoff serve [--host 127.0.0.1] [--port 7420] [--token <secret>]
 
 Storage backends (selected in priority order):
@@ -125,6 +134,12 @@ async function main(): Promise<void> {
 
   if (!cmd || cmd === "help" || flags.help) {
     printHelp();
+    return;
+  }
+
+  if (cmd === "hooks-config") {
+    const cliPath = fileURLToPath(import.meta.url);
+    console.log(JSON.stringify(buildHookSnippets(cliPath), null, 2));
     return;
   }
 
@@ -388,6 +403,148 @@ async function main(): Promise<void> {
       console.log(
         `Opened hc terminal ${opened.address} for ${thread.id} (${provider}) in ${thread.cwd}`,
       );
+      return;
+    }
+
+    if (cmd === "hook") {
+      const provider = asProvider(flags.provider);
+      const event = flags.event === "stop" ? "stop" : "prompt";
+      let rawStdin = "";
+      if (!process.stdin.isTTY) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of process.stdin) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+        }
+        rawStdin = Buffer.concat(chunks).toString("utf8").trim();
+      }
+      let payload: HookPayload = {};
+      if (rawStdin) {
+        try {
+          payload = JSON.parse(rawStdin) as HookPayload;
+        } catch {
+          payload = {};
+        }
+      }
+      if (typeof flags.cwd === "string") payload.cwd = flags.cwd;
+      if (typeof flags["session-id"] === "string") {
+        payload.session_id = flags["session-id"];
+      }
+      if (typeof flags.transcript === "string") {
+        payload.transcript_path = flags.transcript;
+      }
+
+      const engine = new AutoTakeoverEngine(store, {
+        threadIdOverride:
+          typeof flags.thread === "string" ? flags.thread : undefined,
+      });
+
+      try {
+        if (event === "stop") {
+          const stopRes = await engine.handleStop(provider, payload);
+          if (flags.json) console.log(JSON.stringify(stopRes));
+          return;
+        }
+
+        const promptRes = await engine.handlePromptSubmit(provider, payload);
+        if (promptRes.injected && promptRes.additionalContext) {
+          console.log(
+            JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: "UserPromptSubmit",
+                additionalContext: promptRes.additionalContext,
+              },
+            }),
+          );
+        } else if (flags.json) {
+          console.log(JSON.stringify(promptRes));
+        }
+      } catch (err) {
+        // Fail open so hooks NEVER block Claude Code or Codex prompts
+        console.error(
+          `[herdr-handoff hook] non-fatal error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return;
+    }
+
+    if (cmd === "takeover") {
+      const toProvider = asProvider(flags.to ?? flags.provider);
+      const cwd = typeof flags.cwd === "string" ? flags.cwd : process.cwd();
+      const engine = new AutoTakeoverEngine(store, {
+        threadIdOverride:
+          typeof flags.thread === "string" ? flags.thread : undefined,
+      });
+      let thread = await engine.resolveOrCreateThread(cwd, toProvider);
+      const other = toProvider === "claude" ? "codex" : "claude";
+      const synced = await engine.syncProviderFromDisk({
+        thread,
+        provider: other,
+      });
+      thread = synced.thread;
+
+      const prompt =
+        typeof flags.prompt === "string"
+          ? flags.prompt
+          : positionals.slice(1).join(" ");
+
+      if (!prompt.trim()) {
+        await store.setActiveProvider(thread.id, toProvider);
+        console.log(
+          `Prepared automatic takeover for thread ${thread.id} (${other} -> ${toProvider}, synced ${synced.importedRuns} new run(s)).`,
+        );
+        if (flags["open-hc"]) {
+          const hc = new HcBridge();
+          const opened = hc.openInteractiveTerminal({
+            thread,
+            provider: toProvider,
+          });
+          await store.setHcTerminal(thread.id, toProvider, opened.address);
+          console.log(
+            `Opened hc terminal ${opened.address} (${opened.command.join(" ")})`,
+          );
+        }
+        return;
+      }
+
+      const budget: HistoryBudget = {
+        ...DEFAULT_HISTORY_BUDGET,
+        ...(typeof flags["max-chars"] === "string"
+          ? { maxChars: Number(flags["max-chars"]) }
+          : {}),
+      };
+      const timeoutMs =
+        typeof flags["timeout-ms"] === "string"
+          ? Number(flags["timeout-ms"])
+          : undefined;
+
+      const res = await orchestrator.sendTurn({
+        threadId: thread.id,
+        provider: toProvider,
+        prompt,
+        budget,
+        timeoutMs,
+      });
+
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+
+      console.log(
+        `[takeover thread=${res.thread.id} synced_${other}=${synced.importedRuns} run=#${res.run.ordinal} provider=${res.run.provider} status=${res.run.status}]`,
+      );
+      if (res.handoff) {
+        console.log(
+          `[handoff=${res.handoff.id} strategy=${res.handoff.strategy} covered=${res.handoff.coveredRunOrdinals.from}..${res.handoff.coveredRunOrdinals.to} delivery=${res.handoff.delivery.status}]`,
+        );
+      }
+      const assistantItems = res.run.items.filter(
+        (i) => i.kind === "assistant_message",
+      );
+      if (assistantItems.length > 0) {
+        console.log("");
+        console.log(assistantItems.map((i) => i.text).join("\n\n"));
+      }
       return;
     }
 

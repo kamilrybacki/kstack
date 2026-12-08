@@ -115,4 +115,26 @@ herdr-handoff switch demo-thread --to codex --prompt "Kontynuuję z laptopa"
 
 Gdy `HERDR_HANDOFF_DATABASE_URL` nie jest ustawione, narzędzie automatycznie korzysta z lokalnego SQLite WAL (`~/.local/state/herdr-handoff/handoff.db`).
 
+## Automatyczne przejmowanie wątku (Claude Code ↔ Codex)
+
+Zamiast ręcznego `init` / `sync` / `switch`, `herdr-handoff` działa automatycznie w oparciu o katalog roboczy (`cwd`) i natywne hooki **`UserPromptSubmit`** + **`Stop`** (wspierane zarówno przez `~/.claude/settings.json`, jak i `~/.codex/hooks.json`):
+
+1. **Podczas pracy w jednym CLI** — `UserPromptSubmit` nie widzi nowych tur drugiego modelu, więc nic nie wstrzykuje (brak narzutu). Na `Stop` zapisuje zakończoną turę z natywnego logu JSONL do wspólnej bazy (PostgreSQL / SQLite).
+2. **Gdy przejdziesz do drugiego CLI w tym samym repo** (lokalnie na `main-host` lub z laptopa podpiętego do tego samego Postgresa) i wpiszesz kolejne polecenie:
+   - `UserPromptSubmit` automatycznie synchronizuje brakujące tury pierwszego modelu, wylicza pełną historię (przy pierwszym przejęciu) albo **wyłącznie deltę** (przy powrocie) i zwraca `hookSpecificOutput.additionalContext`,
+   - `Stop` po zakończeniu tury zatwierdza dostarczenie (`delivered`) i przesuwa kursor `deliveredUpToOrdinal` (bez duplikacji po przerwaniu).
+
+Wygenerowanie gotowej konfiguracji hooków do dopisania w `~/.claude/settings.json` i `~/.codex/hooks.json`:
+
+```bash
+node ~/Code/herdr-handoff/dist/src/cli.js hooks-config
+```
+
+Dostępne jest też jednorazowe przejęcie z linii komend (bez hooków):
+
+```bash
+node ~/Code/herdr-handoff/dist/src/cli.js takeover --to codex --cwd . --prompt "Przejmij pracę po Claude"
+```
+
+
 

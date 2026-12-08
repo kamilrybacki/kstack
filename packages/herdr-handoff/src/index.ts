@@ -6,6 +6,8 @@ export * from "./http-store.js";
 export * from "./server.js";
 export * from "./handoff-service.js";
 export * from "./orchestrator.js";
+export * from "./auto-discover.js";
+export * from "./auto-takeover.js";
 export * from "./hc-bridge.js";
 export * from "./adapters/claude.js";
 export * from "./adapters/codex.js";

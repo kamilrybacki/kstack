@@ -7,7 +7,7 @@ import type {
   ThreadStoreBackend,
   UpdateHandoffDeliveryInput,
 } from "./store.js";
-import type { ProviderKind } from "./types.js";
+import type { ContextHandoffRecord, ProviderKind } from "./types.js";
 
 export interface HttpStoreServerOptions {
   host?: string;
@@ -129,6 +129,14 @@ export class HttpStoreServer {
       return;
     }
 
+    // GET /v1/threads/by-cwd?cwd=...
+    if (method === "GET" && pathname === "/v1/threads/by-cwd") {
+      const cwd = url.searchParams.get("cwd") ?? "";
+      const thread = await this.store.findByCwd(cwd);
+      sendJson(res, 200, { thread });
+      return;
+    }
+
     // GET /v1/threads
     if (method === "GET" && pathname === "/v1/threads") {
       const threads = await this.store.list();
@@ -187,6 +195,15 @@ export class HttpStoreServer {
         provider,
       );
       sendJson(res, 200, { handoffs });
+      return;
+    }
+
+    if (method === "POST" && sub === "/pending-handoff") {
+      const body = (await readJsonBody(req)) as {
+        handoff: ContextHandoffRecord;
+      };
+      await this.store.recordPendingHandoff(threadId, body.handoff);
+      sendJson(res, 200, { ok: true });
       return;
     }
 

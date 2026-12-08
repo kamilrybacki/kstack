@@ -77,6 +77,14 @@ export class HttpThreadStore implements ThreadStoreBackend {
     );
   }
 
+  async findByCwd(cwd: string): Promise<HandoffThread | null> {
+    const data = await this.request<{ thread: HandoffThread | null }>(
+      "GET",
+      `/v1/threads/by-cwd?cwd=${encodeURIComponent(cwd)}`,
+    );
+    return data.thread;
+  }
+
   async exists(threadId: string): Promise<boolean> {
     const res = await fetch(
       `${this.baseUrl}/v1/threads/${encodeURIComponent(threadId)}`,
@@ -121,6 +129,17 @@ export class HttpThreadStore implements ThreadStoreBackend {
       `/v1/threads/${encodeURIComponent(threadId)}/unresolved-handoffs?toProvider=${encodeURIComponent(toProvider)}`,
     );
     return data.handoffs;
+  }
+
+  async recordPendingHandoff(
+    threadId: string,
+    handoff: ContextHandoffRecord,
+  ): Promise<void> {
+    await this.request(
+      "POST",
+      `/v1/threads/${encodeURIComponent(threadId)}/pending-handoff`,
+      { handoff },
+    );
   }
 
   async recordPendingTurn(input: RecordPendingTurnInput): Promise<void> {
