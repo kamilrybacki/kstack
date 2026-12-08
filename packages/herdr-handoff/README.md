@@ -91,31 +91,28 @@ node ~/Code/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as u
 
 ## Zmienne środowiskowe
 
-- `HERDR_HANDOFF_STATE_DIR` — katalog bazy SQLite WAL (domyślnie `~/.local/state/herdr-handoff/handoff.db`)
-- `HERDR_HANDOFF_URL` — adres zdalnego serwera store (np. `http://<tailscale-ip-main-host>:7420`), pozwala agentom z laptopa współdzielić bazę SQLite z `main-host`
+- `HERDR_HANDOFF_DATABASE_URL` — connection string do PostgreSQL (rekomendowany backend wielohostowy dla `main-host` + laptopa)
+- `HERDR_HANDOFF_PG_SCHEMA` — nazwa schematu PostgreSQL (domyślnie `herdr_handoff`, tworzony automatycznie przy pierwszym użyciu)
+- `HERDR_HANDOFF_STATE_DIR` — lokalny katalog fallbackowej bazy SQLite WAL (domyślnie `~/.local/state/herdr-handoff/handoff.db`)
+- `HERDR_HANDOFF_URL` — opcjonalny adres zdalnego serwera HTTP store
 - `HERDR_HANDOFF_TOKEN` — token Bearer dla `herdr-handoff serve` i klienta HTTP
 - `HERDR_HANDOFF_HC` — ścieżka do binarki `hc` (domyślnie `~/.local/bin/hc` lub `hc`)
 - `HERDR_HANDOFF_CLAUDE_BIN` — binarka Claude Code (domyślnie `claude`)
 - `HERDR_HANDOFF_CODEX_BIN` — binarka Codex CLI (domyślnie `codex`)
 
-## Store SQLite (WAL) i dostęp dla agentów z laptopa
+## Store PostgreSQL (współdzielony między `main-host` i laptopem)
 
-Stan wątków przechowywany jest w jednym pliku SQLite w trybie WAL (`~/.local/state/herdr-handoff/handoff.db`, tabele `threads`, `provider_sessions`, `runs`, `run_items`, `handoffs` z indeksami `(thread_id, ordinal)` i transakcjami `BEGIN IMMEDIATE`).
+Gdy ustawione jest `HERDR_HANDOFF_DATABASE_URL` (lub flaga `--database-url`), `herdr-handoff` używa `PostgresThreadStore`:
+- automatycznie tworzy odizolowany schemat `herdr_handoff` z tabelami `threads`, `provider_sessions`, `runs`, `run_items`, `handoffs` oraz indeksami `(thread_id, ordinal)`,
+- używa transakcji ACID z blokadą na wierszu wątku (`SELECT ... FOR UPDATE`) oraz monotonicznego `GREATEST(...)` dla kursorów dostarczenia,
+- nie wymaga żadnego dodatkowego demona HTTP ani współdzielenia pliku SQLite po NFS — wystarczy ustawić ten sam `HERDR_HANDOFF_DATABASE_URL` na `main-host` i na laptopie:
 
-Aby agenci z laptopa mogli korzystać z tych samych wątków bez ryzykownego współdzielenia pliku SQLite po NFS/SMB:
+```bash
+export HERDR_HANDOFF_DATABASE_URL="postgres://<user>:<pass>@<pg-host>:5432/<db>"
+herdr-handoff list
+herdr-handoff switch demo-thread --to codex --prompt "Kontynuuję z laptopa"
+```
 
-1. **Na `main-host`** uruchom serwer HTTP nad bazą SQLite (np. nasłuchujący na IP Tailscale lub `127.0.0.1` + tunel SSH):
-   ```bash
-   HERDR_HANDOFF_TOKEN="<sekretny-token>" \
-     node ~/Code/herdr-handoff/dist/src/cli.js serve --host <tailscale-ip-main-host> --port 7420
-   ```
-   *(Albo przez tunel SSH bez otwierania portu w sieci: na `main-host` `--host 127.0.0.1 --port 7420`, a na laptopie `ssh -N -L 7420:127.0.0.1:7420 main-host`.)*
+Gdy `HERDR_HANDOFF_DATABASE_URL` nie jest ustawione, narzędzie automatycznie korzysta z lokalnego SQLite WAL (`~/.local/state/herdr-handoff/handoff.db`).
 
-2. **Na laptopie** ustaw zmienne środowiskowe (lub flagi `--url` i `--token`):
-   ```bash
-   export HERDR_HANDOFF_URL="http://<tailscale-ip-main-host>:7420"
-   export HERDR_HANDOFF_TOKEN="<sekretny-token>"
-   herdr-handoff list
-   herdr-handoff switch demo-thread --to codex --prompt "Kontynuuję z laptopa"
-   ```
 

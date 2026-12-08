@@ -7,6 +7,7 @@ import {
   ContextHandoffDeliveryUncertainError,
   HandoffOrchestrator,
 } from "./orchestrator.js";
+import { PostgresThreadStore } from "./postgres-store.js";
 import { HttpStoreServer } from "./server.js";
 import { SqliteThreadStore } from "./sqlite-store.js";
 import { defaultStateDir, type ThreadStoreBackend } from "./store.js";
@@ -66,13 +67,18 @@ Usage:
   herdr-handoff resolve <threadId> <handoffId> --as delivered|unsent
   herdr-handoff serve [--host 127.0.0.1] [--port 7420] [--token <secret>]
 
-Remote access (e.g. from laptop to main-host):
-  --url <http://host:port>   Use remote HTTP store instead of local SQLite
-  --token <secret>           Bearer token for remote HTTP store
+Storage backends (selected in priority order):
+  --database-url <postgres://...>  PostgreSQL (recommended for main-host + laptop)
+  --pg-schema <name>               PostgreSQL schema (default: herdr_handoff)
+  --url <http://host:port>         Remote HTTP store server
+  --token <secret>                 Bearer token for remote HTTP store
+  --state-dir <dir>                Local SQLite WAL fallback
 
 Environment:
+  HERDR_HANDOFF_DATABASE_URL PostgreSQL connection string (primary multi-host store)
+  HERDR_HANDOFF_PG_SCHEMA    PostgreSQL schema name (default: herdr_handoff)
   HERDR_HANDOFF_STATE_DIR    Local SQLite directory (default: ~/.local/state/herdr-handoff)
-  HERDR_HANDOFF_URL          Remote store URL (e.g. http://main-host:7420)
+  HERDR_HANDOFF_URL          Remote HTTP store URL (optional)
   HERDR_HANDOFF_TOKEN        Bearer token for HTTP store server/client
   HERDR_HANDOFF_HC           Path to hc binary (default: ~/.local/bin/hc or hc)
   HERDR_HANDOFF_CLAUDE_BIN   Path to claude binary (default: claude)
@@ -81,6 +87,18 @@ Environment:
 }
 
 function createStore(flags: Record<string, string | boolean>): ThreadStoreBackend {
+  const databaseUrl =
+    typeof flags["database-url"] === "string"
+      ? flags["database-url"]
+      : process.env.HERDR_HANDOFF_DATABASE_URL;
+  if (databaseUrl) {
+    const schema =
+      typeof flags["pg-schema"] === "string"
+        ? flags["pg-schema"]
+        : process.env.HERDR_HANDOFF_PG_SCHEMA;
+    return new PostgresThreadStore({ connectionString: databaseUrl, schema });
+  }
+
   const remoteUrl =
     typeof flags.url === "string"
       ? flags.url
@@ -397,7 +415,7 @@ async function main(): Promise<void> {
 
     throw new Error(`Unknown command: ${cmd}. Run 'herdr-handoff help'.`);
   } finally {
-    store.close();
+    await store.close();
   }
 }
 

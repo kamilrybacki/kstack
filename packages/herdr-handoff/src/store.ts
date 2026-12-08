@@ -146,5 +146,5 @@ export interface ThreadStoreBackend {
     provider: ProviderKind,
     hcTerminal: string,
   ): Promise<HandoffThread>;
-  close(): void;
+  close(): void | Promise<void>;
 }
