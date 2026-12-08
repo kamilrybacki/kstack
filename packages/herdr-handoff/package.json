@@ -5,14 +5,15 @@
   "type": "module",
   "license": "MIT",
   "bin": {
-    "herdr-handoff": "dist/src/cli.js"
+    "herdr-handoff": "dist/src/cli.js",
+    "herdr-handoff-mcp": "dist/src/mcp-server.js"
   },
   "main": "dist/src/index.js",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x dist/src/cli.js",
+    "build": "tsc -p tsconfig.json && chmod +x dist/src/cli.js dist/src/mcp-server.js",
     "test": "npm run build && node --test dist/test/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
@@ -23,7 +24,9 @@
     "typescript": "^5.8.0"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^11.10.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "zod": "^3.25.76"
   }
 }

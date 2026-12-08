@@ -151,6 +151,33 @@ node ~/Code/herdr-handoff/dist/src/cli.js record-turn --provider pi --cwd . --se
   --prompt "Napisz testy" --response "Dodano 6 testów, wszystkie przechodzą."
 ```
 
+## Serwer MCP (do schowania za Splicedock)
+
+`herdr-handoff` udostępnia serwer MCP po `stdio` (`dist/src/mcp-server.js` / binarka `herdr-handoff-mcp`) z 8 narzędziami:
+
+- `handoff_list_threads` — lista wątków i kursorów per agent
+- `handoff_get_thread` — szczegóły wątku (po `threadId` lub `cwd`)
+- `handoff_init_thread` — utworzenie / pobranie wątku dla `cwd`/worktree
+- `handoff_get_prompt_context` — automatyczne przejęcie dla dowolnego agenta (`claude`, `codex`, `agy`, `pi`, `opencode`, ...) z budżetem i deltą
+- `handoff_record_turn` — zapis zakończonej tury (wraz z `toolResults`) i zatwierdzenie dostarczenia handoffu
+- `handoff_switch_and_run` — aktywne przełączenie i uruchomienie `claude`/`codex` (z opcjonalnym `fallbackProvider`)
+- `handoff_resolve_delivery` — ręczne rozstrzygnięcie niejednoznacznego dostarczenia (`delivered` / `unsent`)
+- `handoff_open_terminal` — otwarcie/wznowienie terminala w `hc` z etykietami wątku
+
+Przykładowa definicja backendu MCP w **Splicedock** (wspólny PostgreSQL, dostępny dla wszystkich agentów z `main-host` i laptopa):
+
+```json
+{
+  "command": "node",
+  "args": ["/home/user/Code/herdr-handoff/dist/src/mcp-server.js"],
+  "env": {
+    "HERDR_HANDOFF_DATABASE_URL": "postgres://<user>:<pass>@<pg-host>:5432/<db>",
+    "HERDR_HANDOFF_PG_SCHEMA": "herdr_handoff"
+  }
+}
+```
+
+
 
 
 
