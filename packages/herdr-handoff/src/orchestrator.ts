@@ -6,6 +6,7 @@ import {
 import type { ThreadStoreBackend } from "./store.js";
 import {
   DEFAULT_HISTORY_BUDGET,
+  getOrInitSession,
   type ContextHandoffRecord,
   type HandoffThread,
   type HistoryBudget,
@@ -87,7 +88,7 @@ export class HandoffOrchestrator {
 
     let currentThread = thread;
     let lastReconciled: ContextHandoffRecord | null = null;
-    const session = currentThread.sessions[toProvider];
+    const session = getOrInitSession(currentThread, toProvider);
 
     for (const handoff of unresolved) {
       const probe = await adapter.probeDelivery({
@@ -156,7 +157,7 @@ export class HandoffOrchestrator {
     const nextOrdinal = await this.store.getNextRunOrdinal(thread.id);
 
     // Step 2: Query only the needed delta runs via indexed SQLite/HTTP lookup
-    const session = thread.sessions[toProvider];
+    const session = getOrInitSession(thread, toProvider);
     const cursor = Math.max(
       session.deliveredUpToOrdinal,
       session.lastCompletedRunOrdinal,

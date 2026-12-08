@@ -1,19 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseClaudeNativeLog } from "./adapters/claude.js";
 import { parseCodexNativeLog } from "./adapters/codex.js";
 import {
   discoverLatestNativeSession,
+  discoverOtherNativeSessions,
   type DiscoveryOptions,
 } from "./auto-discover.js";
 import { prepareProviderHandoff } from "./handoff-service.js";
 import type { ThreadStoreBackend } from "./store.js";
 import {
   DEFAULT_HISTORY_BUDGET,
+  getOrInitSession,
   type ContextHandoffRecord,
   type HandoffThread,
   type HistoryBudget,
   type ProviderKind,
+  type StructuredItem,
   type ThreadRun,
 } from "./types.js";
 
@@ -47,18 +51,18 @@ export interface AutoTakeoverOptions {
   threadIdOverride?: string;
 }
 
-function otherProvider(p: ProviderKind): ProviderKind {
-  return p === "claude" ? "codex" : "claude";
-}
-
 function parseLogForProvider(
   provider: ProviderKind,
   logPath: string,
   startOrdinal: number,
 ): ThreadRun[] {
-  return provider === "claude"
-    ? parseClaudeNativeLog(logPath, startOrdinal)
-    : parseCodexNativeLog(logPath, startOrdinal);
+  if (provider === "claude") {
+    return parseClaudeNativeLog(logPath, startOrdinal);
+  }
+  if (provider === "codex") {
+    return parseCodexNativeLog(logPath, startOrdinal);
+  }
+  return [];
 }
 
 function logContainsHandoffId(logPath: string | null, handoffId: string): boolean {
@@ -117,10 +121,11 @@ export class AutoTakeoverEngine {
       params.thread.cwd,
       this.opts.discovery,
     );
+    const session = getOrInitSession(params.thread, params.provider);
     const logPath =
       params.explicitLogPath ??
       discovered?.logPath ??
-      params.thread.sessions[params.provider].nativeLogPath;
+      session.nativeLogPath;
 
     if (!logPath || !existsSync(logPath)) {
       return { thread: params.thread, importedRuns: 0 };
@@ -129,7 +134,7 @@ export class AutoTakeoverEngine {
     const nativeSessionId =
       params.explicitSessionId ??
       discovered?.nativeSessionId ??
-      params.thread.sessions[params.provider].nativeSessionId ??
+      session.nativeSessionId ??
       undefined;
 
     const startOrdinal = await this.store.getNextRunOrdinal(params.thread.id);
@@ -168,13 +173,22 @@ export class AutoTakeoverEngine {
 
     let thread = await this.resolveOrCreateThread(cwd, provider);
 
-    // 1. Sync any newly completed turns from the OTHER provider's native log
-    const other = otherProvider(provider);
-    const syncedOther = await this.syncProviderFromDisk({
-      thread,
-      provider: other,
-    });
-    thread = syncedOther.thread;
+    // 1. Sync any newly completed turns from ALL other locally-discoverable CLIs
+    let syncedOtherRuns = 0;
+    for (const disc of discoverOtherNativeSessions(
+      provider,
+      thread.cwd,
+      this.opts.discovery,
+    )) {
+      const synced = await this.syncProviderFromDisk({
+        thread,
+        provider: disc.provider,
+        explicitLogPath: disc.logPath,
+        explicitSessionId: disc.nativeSessionId,
+      });
+      thread = synced.thread;
+      syncedOtherRuns += synced.importedRuns;
+    }
 
     // 2. Reconcile any unresolved handoff for THIS provider before injecting again
     const unresolved = await this.store.getUnresolvedHandoffs(
@@ -182,9 +196,10 @@ export class AutoTakeoverEngine {
       provider,
     );
     let reconciledCount = 0;
+    const currentSession = getOrInitSession(thread, provider);
     const currentLogPath =
       payload.transcript_path ??
-      thread.sessions[provider].nativeLogPath ??
+      currentSession.nativeLogPath ??
       discoverLatestNativeSession(provider, cwd, this.opts.discovery)?.logPath ??
       null;
 
@@ -223,14 +238,14 @@ export class AutoTakeoverEngine {
           injected: false,
           handoff: null,
           additionalContext: null,
-          syncedOtherRuns: syncedOther.importedRuns,
+          syncedOtherRuns,
           reconciledCount,
         };
       }
     }
 
-    // 3. Determine whether THIS provider has unseen turns from the OTHER provider
-    const session = thread.sessions[provider];
+    // 3. Determine whether THIS provider has unseen turns from ANY other agent
+    const session = getOrInitSession(thread, provider);
     const isBrandNewNativeSession =
       nativeSessionId !== null &&
       session.nativeSessionId !== null &&
@@ -248,7 +263,7 @@ export class AutoTakeoverEngine {
       needsFullContext ? 0 : cursor,
     );
 
-    // Only trigger automatic takeover if there is at least one unseen run from another provider
+    // Only trigger automatic takeover if there is at least one unseen run from another agent
     const hasCrossProviderWork = rawDelta.some((r) => r.provider !== provider);
     if (!hasCrossProviderWork) {
       return {
@@ -256,14 +271,19 @@ export class AutoTakeoverEngine {
         injected: false,
         handoff: null,
         additionalContext: null,
-        syncedOtherRuns: syncedOther.importedRuns,
+        syncedOtherRuns,
         reconciledCount,
       };
     }
 
     const nextOrdinal = await this.store.getNextRunOrdinal(thread.id);
     const effectiveSession = isBrandNewNativeSession
-      ? { ...session, nativeSessionId: null, deliveredUpToOrdinal: 0, lastCompletedRunOrdinal: 0 }
+      ? {
+          ...session,
+          nativeSessionId: null,
+          deliveredUpToOrdinal: 0,
+          lastCompletedRunOrdinal: 0,
+        }
       : session;
 
     const handoff = prepareProviderHandoff({
@@ -286,7 +306,7 @@ export class AutoTakeoverEngine {
         injected: false,
         handoff: null,
         additionalContext: null,
-        syncedOtherRuns: syncedOther.importedRuns,
+        syncedOtherRuns,
         reconciledCount,
       };
     }
@@ -306,7 +326,7 @@ export class AutoTakeoverEngine {
       injected: true,
       handoff,
       additionalContext: handoff.renderedContext,
-      syncedOtherRuns: syncedOther.importedRuns,
+      syncedOtherRuns,
       reconciledCount,
     };
   }
@@ -371,6 +391,113 @@ export class AutoTakeoverEngine {
     return {
       threadId: thread.id,
       syncedRuns: synced.importedRuns,
+      confirmedHandoffs,
+    };
+  }
+
+  /**
+   * Universal turn recorder for ANY agent (agy, pi, opencode, custom CLI/MCP)
+   * that doesn't have a disk JSONL log parser. Records the structured turn into
+   * the shared store AND confirms any `pending` handoff as `delivered`.
+   */
+  async recordCompletedTurn(params: {
+    provider: ProviderKind;
+    cwd: string;
+    prompt: string;
+    response: string;
+    nativeSessionId?: string;
+    extraItems?: StructuredItem[];
+  }): Promise<{
+    thread: HandoffThread;
+    runOrdinal: number;
+    confirmedHandoffs: number;
+  }> {
+    const absCwd = resolve(params.cwd);
+    const thread = await this.resolveOrCreateThread(absCwd, params.provider);
+    const ordinal = await this.store.getNextRunOrdinal(thread.id);
+    const now = new Date().toISOString();
+    const runId = `run_${randomUUID().slice(0, 12)}`;
+    const nativeSessionId =
+      params.nativeSessionId ??
+      getOrInitSession(thread, params.provider).nativeSessionId ??
+      `${params.provider}_${randomUUID().slice(0, 12)}`;
+
+    const items: StructuredItem[] = [
+      {
+        id: `${runId}:user`,
+        runOrdinal: ordinal,
+        provider: params.provider,
+        kind: "user_message",
+        role: "user",
+        text: params.prompt.trim(),
+        timestamp: now,
+      },
+      ...(params.extraItems ?? []).map((item, idx) => ({
+        ...item,
+        id: item.id || `${runId}:extra_${idx}`,
+        runOrdinal: ordinal,
+        provider: params.provider,
+      })),
+      ...(params.response.trim()
+        ? [
+            {
+              id: `${runId}:assistant`,
+              runOrdinal: ordinal,
+              provider: params.provider,
+              kind: "assistant_message" as const,
+              role: "assistant" as const,
+              text: params.response.trim(),
+              timestamp: now,
+            },
+          ]
+        : []),
+    ];
+
+    const run: ThreadRun = {
+      id: runId,
+      ordinal,
+      provider: params.provider,
+      nativeSessionId,
+      status: "completed",
+      prompt: params.prompt.trim(),
+      items,
+      startedAt: now,
+      completedAt: now,
+    };
+
+    const imported = await this.store.importRuns({
+      threadId: thread.id,
+      provider: params.provider,
+      runs: [run],
+      nativeSessionId,
+      nativeLogPath: "",
+    });
+
+    const unresolved = await this.store.getUnresolvedHandoffs(
+      thread.id,
+      params.provider,
+    );
+    let confirmedHandoffs = 0;
+    let finalThread = imported.thread;
+    for (const h of unresolved) {
+      if (h.delivery.status === "pending") {
+        finalThread = await this.store.updateHandoffDelivery({
+          threadId: thread.id,
+          handoffId: h.id,
+          status: "delivered",
+          confirmedAt: now,
+          advanceDeliveredUpToOrdinal: Math.max(
+            ordinal,
+            h.coveredRunOrdinals.to,
+          ),
+        });
+        confirmedHandoffs++;
+      }
+    }
+
+    return {
+      thread: finalThread,
+      runOrdinal: ordinal,
       confirmedHandoffs,
     };
   }

@@ -35,10 +35,7 @@ class InMemoryPgPool implements PgPoolLike {
 
     // Strip schema qualifier `herdr_handoff.` and `CREATE SCHEMA ...;`
     out = out.replace(/CREATE SCHEMA IF NOT EXISTS [a-zA-Z0-9_]+;/g, "");
-    out = out.replace(/\b[a-zA-Z_][a-zA-Z0-9_]*\./g, (match) => {
-      // Keep table aliases like t., r.
-      return match.length > 3 ? "" : match;
-    });
+    out = out.replace(/\bherdr_handoff\./g, "");
     // Strip PostgreSQL-only syntax for SQLite execution
     out = out.replace(/\bFOR UPDATE\b/gi, "");
     out = out.replace(/::(jsonb|int|text\[\])/gi, "");

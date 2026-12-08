@@ -2,6 +2,7 @@
 import { fileURLToPath } from "node:url";
 import { ClaudeCodeAdapter } from "./adapters/claude.js";
 import { CodexCliAdapter } from "./adapters/codex.js";
+import { discoverOtherNativeSessions } from "./auto-discover.js";
 import {
   AutoTakeoverEngine,
   buildHookSnippets,
@@ -18,6 +19,7 @@ import { HttpStoreServer } from "./server.js";
 import { SqliteThreadStore } from "./sqlite-store.js";
 import { defaultStateDir, type ThreadStoreBackend } from "./store.js";
 import {
+  assertValidProvider,
   DEFAULT_HISTORY_BUDGET,
   type HistoryBudget,
   type ProviderKind,
@@ -53,10 +55,12 @@ function parseArgs(argv: string[]): {
 }
 
 function asProvider(val: unknown): ProviderKind {
-  if (val === "claude" || val === "codex") return val;
-  throw new Error(
-    `Invalid provider "${String(val)}". Expected "claude" or "codex".`,
-  );
+  if (typeof val !== "string" || !val.trim()) {
+    throw new Error(
+      `Invalid provider "${String(val)}". Expected an agent name (e.g. claude, codex, agy, pi, opencode).`,
+    );
+  }
+  return assertValidProvider(val);
 }
 
 function printHelp(): void {
@@ -71,8 +75,10 @@ Usage:
   herdr-handoff list [--json]
   herdr-handoff open <threadId> [--provider claude|codex] [--name <terminalName>]
   herdr-handoff resolve <threadId> <handoffId> --as delivered|unsent
-  herdr-handoff takeover --to claude|codex [--cwd <dir>] [--prompt "<prompt>"] [--open-hc]
-  herdr-handoff hook --provider claude|codex --event prompt|stop
+  herdr-handoff takeover --to <agent> [--cwd <dir>] [--prompt "<prompt>"] [--open-hc]
+  herdr-handoff hook --provider <agent> --event prompt|stop
+  herdr-handoff prompt-context --provider <agent> [--cwd <dir>] [--session-id <id>]
+  herdr-handoff record-turn --provider <agent> --prompt "<p>" --response "<r>" [--cwd <dir>] [--session-id <id>]
   herdr-handoff hooks-config
   herdr-handoff serve [--host 127.0.0.1] [--port 7420] [--token <secret>]
 
@@ -235,8 +241,7 @@ async function main(): Promise<void> {
       if (thread.gitBranch) console.log(`  git branch:     ${thread.gitBranch}`);
       console.log(`  active:         ${thread.activeProvider}`);
       console.log(`  runs:           ${thread.runs.length}`);
-      for (const p of ["claude", "codex"] as const) {
-        const s = thread.sessions[p];
+      for (const [p, s] of Object.entries(thread.sessions)) {
         console.log(
           `  session[${p}]: native=${s.nativeSessionId ?? "-"} delivered_up_to=${s.deliveredUpToOrdinal} last_run=${s.lastCompletedRunOrdinal} hc=${s.hcTerminal ?? "-"}`,
         );
@@ -467,6 +472,63 @@ async function main(): Promise<void> {
       return;
     }
 
+    if (cmd === "prompt-context") {
+      const provider = asProvider(flags.provider ?? flags.to);
+      const cwd = typeof flags.cwd === "string" ? flags.cwd : process.cwd();
+      const engine = new AutoTakeoverEngine(store, {
+        threadIdOverride:
+          typeof flags.thread === "string" ? flags.thread : undefined,
+      });
+      const res = await engine.handlePromptSubmit(provider, {
+        cwd,
+        session_id:
+          typeof flags["session-id"] === "string"
+            ? flags["session-id"]
+            : undefined,
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.injected && res.additionalContext) {
+        console.log(res.additionalContext);
+      }
+      return;
+    }
+
+    if (cmd === "record-turn") {
+      const provider = asProvider(flags.provider);
+      const cwd = typeof flags.cwd === "string" ? flags.cwd : process.cwd();
+      const prompt = typeof flags.prompt === "string" ? flags.prompt : "";
+      const response =
+        typeof flags.response === "string" ? flags.response : "";
+      if (!prompt.trim()) {
+        throw new Error(
+          'Usage: herdr-handoff record-turn --provider <agent> --prompt "<p>" --response "<r>" [--cwd <dir>]',
+        );
+      }
+      const engine = new AutoTakeoverEngine(store, {
+        threadIdOverride:
+          typeof flags.thread === "string" ? flags.thread : undefined,
+      });
+      const res = await engine.recordCompletedTurn({
+        provider,
+        cwd,
+        prompt,
+        response,
+        nativeSessionId:
+          typeof flags["session-id"] === "string"
+            ? flags["session-id"]
+            : undefined,
+      });
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(
+          `Recorded run #${res.runOrdinal} for ${provider} in thread ${res.thread.id} (confirmed handoffs: ${res.confirmedHandoffs}).`,
+        );
+      }
+      return;
+    }
+
     if (cmd === "takeover") {
       const toProvider = asProvider(flags.to ?? flags.provider);
       const cwd = typeof flags.cwd === "string" ? flags.cwd : process.cwd();
@@ -475,12 +537,17 @@ async function main(): Promise<void> {
           typeof flags.thread === "string" ? flags.thread : undefined,
       });
       let thread = await engine.resolveOrCreateThread(cwd, toProvider);
-      const other = toProvider === "claude" ? "codex" : "claude";
-      const synced = await engine.syncProviderFromDisk({
-        thread,
-        provider: other,
-      });
-      thread = synced.thread;
+      let syncedTotal = 0;
+      for (const disc of discoverOtherNativeSessions(toProvider, thread.cwd)) {
+        const synced = await engine.syncProviderFromDisk({
+          thread,
+          provider: disc.provider,
+          explicitLogPath: disc.logPath,
+          explicitSessionId: disc.nativeSessionId,
+        });
+        thread = synced.thread;
+        syncedTotal += synced.importedRuns;
+      }
 
       const prompt =
         typeof flags.prompt === "string"
@@ -490,7 +557,7 @@ async function main(): Promise<void> {
       if (!prompt.trim()) {
         await store.setActiveProvider(thread.id, toProvider);
         console.log(
-          `Prepared automatic takeover for thread ${thread.id} (${other} -> ${toProvider}, synced ${synced.importedRuns} new run(s)).`,
+          `Prepared automatic takeover for thread ${thread.id} (-> ${toProvider}, synced ${syncedTotal} new run(s)).`,
         );
         if (flags["open-hc"]) {
           const hc = new HcBridge();
@@ -531,7 +598,7 @@ async function main(): Promise<void> {
       }
 
       console.log(
-        `[takeover thread=${res.thread.id} synced_${other}=${synced.importedRuns} run=#${res.run.ordinal} provider=${res.run.provider} status=${res.run.status}]`,
+        `[takeover thread=${res.thread.id} synced=${syncedTotal} run=#${res.run.ordinal} provider=${res.run.provider} status=${res.run.status}]`,
       );
       if (res.handoff) {
         console.log(

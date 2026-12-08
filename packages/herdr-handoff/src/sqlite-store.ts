@@ -13,17 +13,18 @@ import {
   type ThreadSummary,
   type UpdateHandoffDeliveryInput,
 } from "./store.js";
-import type {
-  ContextHandoffRecord,
-  DeliveryStatus,
-  HandoffStrategy,
-  HandoffThread,
-  ProviderKind,
-  ProviderSessionState,
-  RunStatus,
-  StructuredItem,
-  StructuredItemKind,
-  ThreadRun,
+import {
+  emptyProviderSession,
+  type ContextHandoffRecord,
+  type DeliveryStatus,
+  type HandoffStrategy,
+  type HandoffThread,
+  type ProviderKind,
+  type ProviderSessionState,
+  type RunStatus,
+  type StructuredItem,
+  type StructuredItemKind,
+  type ThreadRun,
 } from "./types.js";
 
 const SCHEMA_SQL = `
@@ -301,22 +302,9 @@ export class SqliteThreadStore implements ThreadStoreBackend {
     const rows = this.db
       .prepare(`SELECT * FROM provider_sessions WHERE thread_id = ?`)
       .all(threadId) as SessionRow[];
-    const map = {} as Record<ProviderKind, ProviderSessionState>;
+    const map: Record<ProviderKind, ProviderSessionState> = {};
     for (const r of rows) {
       map[r.provider] = mapSession(r);
-    }
-    for (const p of ["claude", "codex"] as const) {
-      if (!map[p]) {
-        map[p] = {
-          provider: p,
-          nativeSessionId: null,
-          nativeLogPath: null,
-          hcTerminal: null,
-          deliveredUpToOrdinal: 0,
-          lastCompletedRunOrdinal: 0,
-          updatedAt: null,
-        };
-      }
     }
     return map;
   }
@@ -398,11 +386,10 @@ export class SqliteThreadStore implements ThreadStoreBackend {
         .run(id, wt.cwd, wt.gitRoot, wt.gitBranch, initialProvider, now, now);
 
       const insSess = this.db.prepare(
-        `INSERT INTO provider_sessions (thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal)
+        `INSERT OR IGNORE INTO provider_sessions (thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal)
          VALUES (?, ?, 0, 0)`,
       );
-      insSess.run(id, "claude");
-      insSess.run(id, "codex");
+      insSess.run(id, initialProvider);
     });
 
     tx.immediate();
@@ -655,22 +642,25 @@ export class SqliteThreadStore implements ThreadStoreBackend {
 
       this.db
         .prepare(
-          `UPDATE provider_sessions
-           SET native_session_id = COALESCE(?, native_session_id),
-               native_log_path = COALESCE(?, native_log_path),
-               delivered_up_to_ordinal = MAX(delivered_up_to_ordinal, COALESCE(?, 0)),
-               last_completed_run_ordinal = MAX(last_completed_run_ordinal, COALESCE(?, 0)),
-               updated_at = ?
-           WHERE thread_id = ? AND provider = ?`,
+          `INSERT INTO provider_sessions (
+             thread_id, provider, native_session_id, native_log_path,
+             delivered_up_to_ordinal, last_completed_run_ordinal, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(thread_id, provider) DO UPDATE SET
+             native_session_id = COALESCE(excluded.native_session_id, provider_sessions.native_session_id),
+             native_log_path = COALESCE(excluded.native_log_path, provider_sessions.native_log_path),
+             delivered_up_to_ordinal = MAX(provider_sessions.delivered_up_to_ordinal, excluded.delivered_up_to_ordinal),
+             last_completed_run_ordinal = MAX(provider_sessions.last_completed_run_ordinal, excluded.last_completed_run_ordinal),
+             updated_at = excluded.updated_at`,
         )
         .run(
+          input.threadId,
+          input.provider,
           input.nativeSessionId,
           input.nativeLogPath,
           input.advanceDeliveredUpToOrdinal ?? 0,
           input.advanceLastCompletedOrdinal ?? 0,
           now,
-          input.threadId,
-          input.provider,
         );
 
       if (input.handoffUpdate) {
@@ -747,12 +737,14 @@ export class SqliteThreadStore implements ThreadStoreBackend {
       if (advance > 0) {
         this.db
           .prepare(
-            `UPDATE provider_sessions
-             SET delivered_up_to_ordinal = MAX(delivered_up_to_ordinal, ?),
-                 updated_at = ?
-             WHERE thread_id = ? AND provider = ?`,
+            `INSERT INTO provider_sessions (
+               thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal, updated_at
+             ) VALUES (?, ?, ?, 0, ?)
+             ON CONFLICT(thread_id, provider) DO UPDATE SET
+               delivered_up_to_ordinal = MAX(provider_sessions.delivered_up_to_ordinal, excluded.delivered_up_to_ordinal),
+               updated_at = excluded.updated_at`,
           )
-          .run(advance, now, input.threadId, hRow.to_provider);
+          .run(input.threadId, hRow.to_provider, advance, now);
       }
 
       this.db
@@ -841,24 +833,27 @@ export class SqliteThreadStore implements ThreadStoreBackend {
 
       this.db
         .prepare(
-          `UPDATE provider_sessions
-           SET native_session_id = COALESCE(?, native_session_id),
-               native_log_path = ?,
-               hc_terminal = COALESCE(?, hc_terminal),
-               delivered_up_to_ordinal = MAX(delivered_up_to_ordinal, ?),
-               last_completed_run_ordinal = MAX(last_completed_run_ordinal, ?),
-               updated_at = ?
-           WHERE thread_id = ? AND provider = ?`,
+          `INSERT INTO provider_sessions (
+             thread_id, provider, native_session_id, native_log_path, hc_terminal,
+             delivered_up_to_ordinal, last_completed_run_ordinal, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(thread_id, provider) DO UPDATE SET
+             native_session_id = COALESCE(excluded.native_session_id, provider_sessions.native_session_id),
+             native_log_path = COALESCE(excluded.native_log_path, provider_sessions.native_log_path),
+             hc_terminal = COALESCE(excluded.hc_terminal, provider_sessions.hc_terminal),
+             delivered_up_to_ordinal = MAX(provider_sessions.delivered_up_to_ordinal, excluded.delivered_up_to_ordinal),
+             last_completed_run_ordinal = MAX(provider_sessions.last_completed_run_ordinal, excluded.last_completed_run_ordinal),
+             updated_at = excluded.updated_at`,
         )
         .run(
+          input.threadId,
+          input.provider,
           detectedSessionId,
-          input.nativeLogPath,
+          input.nativeLogPath || null,
           input.hcTerminal ?? null,
           maxImportedOrd,
           maxImportedOrd,
           now,
-          input.threadId,
-          input.provider,
         );
 
       this.db
@@ -897,9 +892,13 @@ export class SqliteThreadStore implements ThreadStoreBackend {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE provider_sessions SET hc_terminal = ?, updated_at = ? WHERE thread_id = ? AND provider = ?`,
+        `INSERT INTO provider_sessions (thread_id, provider, hc_terminal, delivered_up_to_ordinal, last_completed_run_ordinal, updated_at)
+         VALUES (?, ?, ?, 0, 0, ?)
+         ON CONFLICT(thread_id, provider) DO UPDATE SET
+           hc_terminal = excluded.hc_terminal,
+           updated_at = excluded.updated_at`,
       )
-      .run(hcTerminal, now, threadId, provider);
+      .run(threadId, provider, hcTerminal, now);
     this.db
       .prepare(`UPDATE threads SET updated_at = ? WHERE id = ?`)
       .run(now, threadId);

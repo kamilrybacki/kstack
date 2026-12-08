@@ -205,4 +205,110 @@ describe("Automatic takeover via UserPromptSubmit + Stop hooks", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("supports arbitrary N-agent takeover chains: claude -> agy -> pi -> opencode -> claude (delta only on return)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-multi-agent-"));
+    const workDir = join(root, "repo");
+    mkdirSync(workDir, { recursive: true });
+    const store = new SqliteThreadStore(join(root, "state"));
+    const engine = new AutoTakeoverEngine(store);
+
+    try {
+      // Turn 1: claude starts the thread
+      const t1 = await engine.recordCompletedTurn({
+        provider: "claude",
+        cwd: workDir,
+        nativeSessionId: "claude-s1",
+        prompt: "Design caching layer",
+        response: "Proposed Redis + local LRU.",
+      });
+      assert.equal(t1.runOrdinal, 1);
+
+      // Turn 2: agy takes over -> gets full history (run 1 from claude)
+      const agyCtx = await engine.handlePromptSubmit("agy", {
+        cwd: workDir,
+        session_id: "agy-conv-1",
+      });
+      assert.equal(agyCtx.injected, true);
+      assert.equal(agyCtx.handoff?.strategy, "full_thread_summary");
+      assert.deepEqual(agyCtx.handoff?.coveredRunOrdinals, { from: 1, to: 1 });
+      assert.match(agyCtx.additionalContext!, /Proposed Redis \+ local LRU/);
+
+      const t2 = await engine.recordCompletedTurn({
+        provider: "agy",
+        cwd: workDir,
+        nativeSessionId: "agy-conv-1",
+        prompt: "Implement LRU module",
+        response: "Created src/lru.ts.",
+      });
+      assert.equal(t2.runOrdinal, 2);
+      assert.equal(t2.confirmedHandoffs, 1);
+
+      // Turn 3: pi takes over -> gets full history (runs 1..2 from claude + agy)
+      const piCtx = await engine.handlePromptSubmit("pi", {
+        cwd: workDir,
+        session_id: "pi-sess-1",
+      });
+      assert.equal(piCtx.injected, true);
+      assert.deepEqual(piCtx.handoff?.coveredRunOrdinals, { from: 1, to: 2 });
+      assert.match(piCtx.additionalContext!, /Design caching layer/);
+      assert.match(piCtx.additionalContext!, /Created src\/lru\.ts/);
+
+      const t3 = await engine.recordCompletedTurn({
+        provider: "pi",
+        cwd: workDir,
+        nativeSessionId: "pi-sess-1",
+        prompt: "Write unit tests for LRU",
+        response: "Added 6 passing LRU tests.",
+      });
+      assert.equal(t3.runOrdinal, 3);
+      assert.equal(t3.confirmedHandoffs, 1);
+
+      // Turn 4: opencode takes over -> gets runs 1..3
+      const ocCtx = await engine.handlePromptSubmit("opencode", {
+        cwd: workDir,
+        session_id: "oc-sess-1",
+      });
+      assert.equal(ocCtx.injected, true);
+      assert.deepEqual(ocCtx.handoff?.coveredRunOrdinals, { from: 1, to: 3 });
+
+      const t4 = await engine.recordCompletedTurn({
+        provider: "opencode",
+        cwd: workDir,
+        nativeSessionId: "oc-sess-1",
+        prompt: "Wire LRU into API handler",
+        response: "Integrated LRU in src/api.ts.",
+      });
+      assert.equal(t4.runOrdinal, 4);
+      assert.equal(t4.confirmedHandoffs, 1);
+
+      // Turn 5: claude returns -> gets STRICTLY delta runs 2..4 (agy + pi + opencode), NOT run 1!
+      const claudeReturn = await engine.handlePromptSubmit("claude", {
+        cwd: workDir,
+        session_id: "claude-s1",
+      });
+      assert.equal(claudeReturn.injected, true);
+      assert.equal(
+        claudeReturn.handoff?.strategy,
+        "delta_since_target_last_seen",
+      );
+      assert.deepEqual(claudeReturn.handoff?.coveredRunOrdinals, {
+        from: 2,
+        to: 4,
+      });
+      assert.match(claudeReturn.additionalContext!, /Created src\/lru\.ts/);
+      assert.match(
+        claudeReturn.additionalContext!,
+        /Added 6 passing LRU tests/,
+      );
+      assert.match(
+        claudeReturn.additionalContext!,
+        /Integrated LRU in src\/api\.ts/,
+      );
+      assert.doesNotMatch(claudeReturn.additionalContext!, /Run #1 \|/);
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

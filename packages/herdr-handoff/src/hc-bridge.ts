@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { HandoffThread, ProviderKind } from "./types.js";
+import { getOrInitSession, type HandoffThread, type ProviderKind } from "./types.js";
 
 export function resolveHcBin(): string {
   if (process.env.HERDR_HANDOFF_HC) return process.env.HERDR_HANDOFF_HC;
@@ -47,33 +47,43 @@ export class HcBridge {
     provider: ProviderKind;
     terminalName?: string;
   }): { address: string; command: string[] } {
-    const session = params.thread.sessions[params.provider];
+    const session = getOrInitSession(params.thread, params.provider);
     const name =
       params.terminalName ?? `${params.thread.id}-${params.provider}`;
 
-    const cliCmd =
-      params.provider === "claude"
-        ? session.nativeSessionId
-          ? [
-              "claude",
-              "--dangerously-skip-permissions",
-              "--resume",
-              session.nativeSessionId,
-            ]
-          : ["claude", "--dangerously-skip-permissions"]
-        : session.nativeSessionId
-          ? [
-              "codex",
-              "--no-daemon",
-              "--dangerously-bypass-approvals-and-sandbox",
-              "resume",
-              session.nativeSessionId,
-            ]
-          : [
-              "codex",
-              "--no-daemon",
-              "--dangerously-bypass-approvals-and-sandbox",
-            ];
+    let cliCmd: string[];
+    if (params.provider === "claude") {
+      cliCmd = session.nativeSessionId
+        ? [
+            "claude",
+            "--dangerously-skip-permissions",
+            "--resume",
+            session.nativeSessionId,
+          ]
+        : ["claude", "--dangerously-skip-permissions"];
+    } else if (params.provider === "codex") {
+      cliCmd = session.nativeSessionId
+        ? [
+            "codex",
+            "--no-daemon",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "resume",
+            session.nativeSessionId,
+          ]
+        : [
+            "codex",
+            "--no-daemon",
+            "--dangerously-bypass-approvals-and-sandbox",
+          ];
+    } else if (params.provider === "pi") {
+      cliCmd = ["pi"];
+    } else if (params.provider === "opencode") {
+      cliCmd = ["opencode"];
+    } else if (params.provider === "agy") {
+      cliCmd = ["agy"];
+    } else {
+      cliCmd = [params.provider];
+    }
 
     const runArgs = [
       "run",

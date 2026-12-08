@@ -136,5 +136,21 @@ Dostępne jest też jednorazowe przejęcie z linii komend (bez hooków):
 node ~/Code/herdr-handoff/dist/src/cli.js takeover --to codex --cwd . --prompt "Przejmij pracę po Claude"
 ```
 
+## Współpraca dowolnych agentów (`claude`, `codex`, `agy`, `pi`, `opencode`, własne)
+
+Model danych, baza (PostgreSQL / SQLite) oraz silnik delty są **niezależne od konkretnego CLI** — `provider` może być dowolną nazwą agenta (`claude`, `codex`, `agy`, `pi`, `opencode` itd.). Każdy agent ma własny kursor `delivered_up_to_ordinal` w tabeli `provider_sessions`, więc łańcuch np. `claude → agy → pi → opencode → claude` przenosi przy powrocie wyłącznie brakujące tury ze wszystkich pośrednich agentów w ścisłej chronologii.
+
+Dla agentów bez parsera natywnego logu JSONL (np. `agy`, `pi`, `opencode` lub dowolnego wrappera/MCP) udostępniony jest uniwersalny 2-krokowy protokół CLI:
+
+```bash
+# 1. Przed wysłaniem tury — pobierz brakującą deltę (puste wyjście, jeśli brak nowych tur innych agentów)
+node ~/Code/herdr-handoff/dist/src/cli.js prompt-context --provider pi --cwd . --session-id pi-1
+
+# 2. Po zakończeniu tury — zapisz turę do wspólnej bazy i zatwierdź dostarczenie handoffu
+node ~/Code/herdr-handoff/dist/src/cli.js record-turn --provider pi --cwd . --session-id pi-1 \
+  --prompt "Napisz testy" --response "Dodano 6 testów, wszystkie przechodzą."
+```
+
+
 
 

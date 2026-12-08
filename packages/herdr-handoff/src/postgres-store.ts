@@ -315,23 +315,10 @@ export class PostgresThreadStore implements ThreadStoreBackend {
       `SELECT * FROM ${this.schema}.provider_sessions WHERE thread_id = $1`,
       [threadId],
     );
-    const map = {} as Record<ProviderKind, ProviderSessionState>;
+    const map: Record<ProviderKind, ProviderSessionState> = {};
     for (const row of res.rows) {
       const s = mapSession(row);
       map[s.provider] = s;
-    }
-    for (const p of ["claude", "codex"] as const) {
-      if (!map[p]) {
-        map[p] = {
-          provider: p,
-          nativeSessionId: null,
-          nativeLogPath: null,
-          hcTerminal: null,
-          deliveredUpToOrdinal: 0,
-          lastCompletedRunOrdinal: 0,
-          updatedAt: null,
-        };
-      }
     }
     return map;
   }
@@ -434,14 +421,13 @@ export class PostgresThreadStore implements ThreadStoreBackend {
          VALUES ($1, 1, $2, $3, $4, $5, $6, $7)`,
         [id, wt.cwd, wt.gitRoot, wt.gitBranch, initialProvider, now, now],
       );
-      for (const provider of ["claude", "codex"] as const) {
-        await client.query(
-          `INSERT INTO ${this.schema}.provider_sessions
-            (thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal)
-           VALUES ($1, $2, 0, 0)`,
-          [id, provider],
-        );
-      }
+      await client.query(
+        `INSERT INTO ${this.schema}.provider_sessions
+          (thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal)
+         VALUES ($1, $2, 0, 0)
+         ON CONFLICT (thread_id, provider) DO NOTHING`,
+        [id, initialProvider],
+      );
       return this.loadWith(client, id);
     });
   }
@@ -729,21 +715,24 @@ export class PostgresThreadStore implements ThreadStoreBackend {
       }
 
       await client.query(
-        `UPDATE ${this.schema}.provider_sessions
-         SET native_session_id = COALESCE($1, native_session_id),
-             native_log_path = COALESCE($2, native_log_path),
-             delivered_up_to_ordinal = GREATEST(delivered_up_to_ordinal, $3),
-             last_completed_run_ordinal = GREATEST(last_completed_run_ordinal, $4),
-             updated_at = $5
-         WHERE thread_id = $6 AND provider = $7`,
+        `INSERT INTO ${this.schema}.provider_sessions (
+           thread_id, provider, native_session_id, native_log_path,
+           delivered_up_to_ordinal, last_completed_run_ordinal, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (thread_id, provider) DO UPDATE SET
+           native_session_id = COALESCE(EXCLUDED.native_session_id, ${this.schema}.provider_sessions.native_session_id),
+           native_log_path = COALESCE(EXCLUDED.native_log_path, ${this.schema}.provider_sessions.native_log_path),
+           delivered_up_to_ordinal = GREATEST(${this.schema}.provider_sessions.delivered_up_to_ordinal, EXCLUDED.delivered_up_to_ordinal),
+           last_completed_run_ordinal = GREATEST(${this.schema}.provider_sessions.last_completed_run_ordinal, EXCLUDED.last_completed_run_ordinal),
+           updated_at = EXCLUDED.updated_at`,
         [
+          input.threadId,
+          input.provider,
           input.nativeSessionId,
           input.nativeLogPath,
           input.advanceDeliveredUpToOrdinal ?? 0,
           input.advanceLastCompletedOrdinal ?? 0,
           now,
-          input.threadId,
-          input.provider,
         ],
       );
 
@@ -822,11 +811,13 @@ export class PostgresThreadStore implements ThreadStoreBackend {
         (input.status === "delivered" ? Number(hRow.covered_to) : 0);
       if (advance > 0) {
         await client.query(
-          `UPDATE ${this.schema}.provider_sessions
-           SET delivered_up_to_ordinal = GREATEST(delivered_up_to_ordinal, $1),
-               updated_at = $2
-           WHERE thread_id = $3 AND provider = $4`,
-          [advance, now, input.threadId, String(hRow.to_provider)],
+          `INSERT INTO ${this.schema}.provider_sessions (
+             thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal, updated_at
+           ) VALUES ($1, $2, $3, 0, $4)
+           ON CONFLICT (thread_id, provider) DO UPDATE SET
+             delivered_up_to_ordinal = GREATEST(${this.schema}.provider_sessions.delivered_up_to_ordinal, EXCLUDED.delivered_up_to_ordinal),
+             updated_at = EXCLUDED.updated_at`,
+          [input.threadId, String(hRow.to_provider), advance, now],
         );
       }
 
@@ -920,23 +911,26 @@ export class PostgresThreadStore implements ThreadStoreBackend {
       }
 
       await client.query(
-        `UPDATE ${this.schema}.provider_sessions
-         SET native_session_id = COALESCE($1, native_session_id),
-             native_log_path = $2,
-             hc_terminal = COALESCE($3, hc_terminal),
-             delivered_up_to_ordinal = GREATEST(delivered_up_to_ordinal, $4),
-             last_completed_run_ordinal = GREATEST(last_completed_run_ordinal, $5),
-             updated_at = $6
-         WHERE thread_id = $7 AND provider = $8`,
+        `INSERT INTO ${this.schema}.provider_sessions (
+           thread_id, provider, native_session_id, native_log_path, hc_terminal,
+           delivered_up_to_ordinal, last_completed_run_ordinal, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (thread_id, provider) DO UPDATE SET
+           native_session_id = COALESCE(EXCLUDED.native_session_id, ${this.schema}.provider_sessions.native_session_id),
+           native_log_path = COALESCE(EXCLUDED.native_log_path, ${this.schema}.provider_sessions.native_log_path),
+           hc_terminal = COALESCE(EXCLUDED.hc_terminal, ${this.schema}.provider_sessions.hc_terminal),
+           delivered_up_to_ordinal = GREATEST(${this.schema}.provider_sessions.delivered_up_to_ordinal, EXCLUDED.delivered_up_to_ordinal),
+           last_completed_run_ordinal = GREATEST(${this.schema}.provider_sessions.last_completed_run_ordinal, EXCLUDED.last_completed_run_ordinal),
+           updated_at = EXCLUDED.updated_at`,
         [
+          input.threadId,
+          input.provider,
           detectedSessionId,
-          input.nativeLogPath,
+          input.nativeLogPath || null,
           input.hcTerminal ?? null,
           maxImportedOrd,
           maxImportedOrd,
           now,
-          input.threadId,
-          input.provider,
         ],
       );
 
@@ -975,10 +969,13 @@ export class PostgresThreadStore implements ThreadStoreBackend {
     const now = new Date().toISOString();
     return this.withTx(async (client) => {
       await client.query(
-        `UPDATE ${this.schema}.provider_sessions
-         SET hc_terminal = $1, updated_at = $2
-         WHERE thread_id = $3 AND provider = $4`,
-        [hcTerminal, now, threadId, provider],
+        `INSERT INTO ${this.schema}.provider_sessions
+           (thread_id, provider, hc_terminal, delivered_up_to_ordinal, last_completed_run_ordinal, updated_at)
+         VALUES ($1, $2, $3, 0, 0, $4)
+         ON CONFLICT (thread_id, provider) DO UPDATE SET
+           hc_terminal = EXCLUDED.hc_terminal,
+           updated_at = EXCLUDED.updated_at`,
+        [threadId, provider, hcTerminal, now],
       );
       await client.query(
         `UPDATE ${this.schema}.threads SET updated_at = $1 WHERE id = $2`,

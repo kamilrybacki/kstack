@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_HISTORY_BUDGET,
+  getOrInitSession,
   type ContextHandoffRecord,
   type HandoffStrategy,
   type HandoffThread,
@@ -24,7 +25,7 @@ export function selectCoveredRuns(
   coveredRuns: ThreadRun[];
   cursor: number;
 } {
-  const targetSession = thread.sessions[toProvider];
+  const targetSession = getOrInitSession(thread, toProvider);
   const eligibleRuns = thread.runs
     .filter((r) => r.status === "completed" || r.status === "interrupted")
     .sort((a, b) => a.ordinal - b.ordinal);
@@ -352,7 +353,8 @@ export function prepareProviderHandoff(params: {
     createdAt: now,
     delivery: {
       status: "pending",
-      nativeSessionId: params.thread.sessions[params.toProvider].nativeSessionId,
+      nativeSessionId: getOrInitSession(params.thread, params.toProvider)
+        .nativeSessionId,
       attemptCount: 0,
       updatedAt: now,
     },

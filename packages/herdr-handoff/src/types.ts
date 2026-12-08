@@ -1,4 +1,46 @@
-export type ProviderKind = "claude" | "codex";
+/**
+ * Any coding agent identifier (e.g. "claude", "codex", "agy", "pi", "opencode", or custom).
+ */
+export type ProviderKind = string;
+
+export const KNOWN_PROVIDERS = [
+  "claude",
+  "codex",
+  "agy",
+  "pi",
+  "opencode",
+] as const;
+
+export function assertValidProvider(provider: string): ProviderKind {
+  const normalized = provider.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(normalized)) {
+    throw new Error(
+      `Invalid provider "${provider}". Use lowercase letters, digits, '.', '_', or '-'.`,
+    );
+  }
+  return normalized;
+}
+
+export function emptyProviderSession(
+  provider: ProviderKind,
+): ProviderSessionState {
+  return {
+    provider,
+    nativeSessionId: null,
+    nativeLogPath: null,
+    hcTerminal: null,
+    deliveredUpToOrdinal: 0,
+    lastCompletedRunOrdinal: 0,
+    updatedAt: null,
+  };
+}
+
+export function getOrInitSession(
+  thread: HandoffThread,
+  provider: ProviderKind,
+): ProviderSessionState {
+  return thread.sessions[provider] ?? emptyProviderSession(provider);
+}
 
 export type StructuredItemKind =
   | "user_message"

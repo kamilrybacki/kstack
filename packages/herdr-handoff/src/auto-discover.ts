@@ -151,9 +151,36 @@ export function discoverLatestNativeSession(
   if (provider === "claude") {
     return discoverLatestClaudeLog(cwd, opts.claudeHome);
   }
-  return discoverLatestCodexLog(
-    cwd,
-    opts.codexHome,
-    opts.maxCodexFilesToInspect,
-  );
+  if (provider === "codex") {
+    return discoverLatestCodexLog(
+      cwd,
+      opts.codexHome,
+      opts.maxCodexFilesToInspect,
+    );
+  }
+  return null;
+}
+
+/**
+ * Providers that have built-in native JSONL session log parsers on disk.
+ * Other agents (agy, pi, opencode, custom) sync directly into the shared store
+ * via `record-turn` / `hook --event stop` or custom log adapters.
+ */
+export const DISK_DISCOVERABLE_PROVIDERS: readonly ProviderKind[] = [
+  "claude",
+  "codex",
+];
+
+export function discoverOtherNativeSessions(
+  excludeProvider: ProviderKind,
+  cwd: string,
+  opts: DiscoveryOptions = {},
+): DiscoveredNativeSession[] {
+  const found: DiscoveredNativeSession[] = [];
+  for (const p of DISK_DISCOVERABLE_PROVIDERS) {
+    if (p === excludeProvider) continue;
+    const hit = discoverLatestNativeSession(p, cwd, opts);
+    if (hit) found.push(hit);
+  }
+  return found;
 }
