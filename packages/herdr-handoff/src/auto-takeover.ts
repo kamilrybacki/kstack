@@ -518,7 +518,7 @@ export function buildHookSnippets(cliEntrypoint: string): {
           hooks: [
             {
               type: "command",
-              command: `node ${cliEntrypoint} hook --provider claude --event prompt`,
+              command: `node ${cliEntrypoint} hook --provider claude --event prompt --splicedock`,
               timeout: 5,
             },
           ],
@@ -529,7 +529,7 @@ export function buildHookSnippets(cliEntrypoint: string): {
           hooks: [
             {
               type: "command",
-              command: `node ${cliEntrypoint} hook --provider claude --event stop`,
+              command: `node ${cliEntrypoint} hook --provider claude --event stop --splicedock`,
               timeout: 5,
             },
           ],
@@ -542,7 +542,7 @@ export function buildHookSnippets(cliEntrypoint: string): {
           hooks: [
             {
               type: "command",
-              command: `node ${cliEntrypoint} hook --provider codex --event prompt`,
+              command: `node ${cliEntrypoint} hook --provider codex --event prompt --splicedock`,
               timeout: 5000,
             },
           ],
@@ -553,7 +553,7 @@ export function buildHookSnippets(cliEntrypoint: string): {
           hooks: [
             {
               type: "command",
-              command: `node ${cliEntrypoint} hook --provider codex --event stop`,
+              command: `node ${cliEntrypoint} hook --provider codex --event stop --splicedock`,
               timeout: 5000,
             },
           ],

@@ -1,0 +1,290 @@
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { parseClaudeNativeLog } from "./adapters/claude.js";
+import { parseCodexNativeLog } from "./adapters/codex.js";
+import {
+  discoverLatestNativeSession,
+  discoverOtherNativeSessions,
+  type DiscoveryOptions,
+} from "./auto-discover.js";
+import type { HookPayload } from "./auto-takeover.js";
+import { defaultStateDir } from "./store.js";
+import type { ProviderKind, ThreadRun } from "./types.js";
+
+export const DEFAULT_SPLICEDOCK_URL =
+  "https://splicedock-mcp.example.invalid/mcp?profile=workspace";
+
+export function resolveSplicedockToken(): string | null {
+  if (process.env.SPLICEDOCK_MCP_TOKEN?.trim()) {
+    return process.env.SPLICEDOCK_MCP_TOKEN.trim();
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  const tokenPath = join(xdg, "splicedock", "token");
+  if (existsSync(tokenPath)) {
+    try {
+      const val = readFileSync(tokenPath, "utf8").trim();
+      return val || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function resolveSplicedockUrl(): string {
+  return (
+    process.env.HERDR_HANDOFF_SPLICEDOCK_URL ||
+    process.env.SPLICEDOCK_MCP_URL ||
+    DEFAULT_SPLICEDOCK_URL
+  );
+}
+
+interface SyncedCache {
+  /** Set of native run IDs already pushed to Splicedock to prevent duplicate record_turn calls. */
+  syncedRunIds: string[];
+}
+
+function loadSyncedCache(cachePath: string): Set<string> {
+  if (!existsSync(cachePath)) return new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as SyncedCache;
+    return new Set(Array.isArray(parsed.syncedRunIds) ? parsed.syncedRunIds : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSyncedCache(cachePath: string, ids: Set<string>): void {
+  mkdirSync(dirname(cachePath), { recursive: true });
+  // Keep last 5000 run IDs bounded
+  const arr = Array.from(ids).slice(-5000);
+  const tmp = `${cachePath}.tmp.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify({ syncedRunIds: arr }), "utf8");
+  renameSync(tmp, cachePath);
+}
+
+function parseLog(provider: ProviderKind, logPath: string): ThreadRun[] {
+  if (provider === "claude") return parseClaudeNativeLog(logPath, 1);
+  if (provider === "codex") return parseCodexNativeLog(logPath, 1);
+  return [];
+}
+
+export interface SplicedockHookClientOptions {
+  url?: string;
+  token?: string;
+  timeoutMs?: number;
+  stateDir?: string;
+  discovery?: DiscoveryOptions;
+  threadIdOverride?: string;
+}
+
+/**
+ * Lightweight MCP client for Claude Code / Codex hooks (`UserPromptSubmit` + `Stop`)
+ * that talks directly to Splicedock (`herdr_handoff__*`) using `~/.config/splicedock/token`.
+ * No Postgres credentials needed on the workstation or laptop!
+ */
+export class SplicedockHookClient {
+  private readonly url: string;
+  private readonly token: string;
+  private readonly timeoutMs: number;
+  private readonly cachePath: string;
+  private readonly discovery?: DiscoveryOptions;
+  private readonly threadIdOverride?: string;
+
+  constructor(opts: SplicedockHookClientOptions = {}) {
+    this.url = opts.url ?? resolveSplicedockUrl();
+    const token = opts.token ?? resolveSplicedockToken();
+    if (!token) {
+      throw new Error(
+        "No Splicedock token found (set SPLICEDOCK_MCP_TOKEN or ~/.config/splicedock/token).",
+      );
+    }
+    this.token = token;
+    this.timeoutMs = opts.timeoutMs ?? 4_000;
+    this.cachePath = join(
+      opts.stateDir ?? defaultStateDir(),
+      "splicedock-synced-runs.json",
+    );
+    this.discovery = opts.discovery;
+    this.threadIdOverride =
+      opts.threadIdOverride ?? process.env.HERDR_HANDOFF_THREAD_ID;
+  }
+
+  async callTool<T = Record<string, unknown>>(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await fetch(this.url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+        signal: controller.signal,
+      });
+
+      const rawText = await res.text();
+      if (!res.ok) {
+        throw new Error(`Splicedock HTTP ${res.status}: ${rawText.slice(0, 200)}`);
+      }
+
+      // Handle either application/json or SSE (`data: {...}`)
+      let jsonStr = rawText.trim();
+      if (jsonStr.includes("data: ")) {
+        for (const line of jsonStr.split(/\r?\n/)) {
+          if (line.startsWith("data: ")) {
+            jsonStr = line.slice(6).trim();
+            break;
+          }
+        }
+      }
+
+      const envelope = JSON.parse(jsonStr) as {
+        error?: { message?: string };
+        result?: {
+          isError?: boolean;
+          content?: Array<{ type: string; text?: string }>;
+        };
+      };
+
+      if (envelope.error) {
+        throw new Error(envelope.error.message ?? "Splicedock RPC error");
+      }
+      const textBlock = envelope.result?.content?.[0]?.text ?? "{}";
+      if (envelope.result?.isError) {
+        throw new Error(textBlock);
+      }
+      return JSON.parse(textBlock) as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async pushUnsyncedRunsFromLog(params: {
+    provider: ProviderKind;
+    cwd: string;
+    logPath: string;
+    sessionId?: string;
+  }): Promise<number> {
+    if (!existsSync(params.logPath)) return 0;
+    const runs = parseLog(params.provider, params.logPath);
+    if (runs.length === 0) return 0;
+
+    const synced = loadSyncedCache(this.cachePath);
+    const fresh = runs.filter((r) => !synced.has(r.id));
+    if (fresh.length === 0) return 0;
+
+    let pushed = 0;
+    for (const run of fresh) {
+      const assistantText = run.items
+        .filter((i) => i.kind === "assistant_message")
+        .map((i) => i.text)
+        .join("\n\n");
+      const toolResults = run.items
+        .filter((i) => i.kind === "tool_result" || i.kind === "command_result")
+        .map((i) => ({
+          ...(i.toolName ? { toolName: i.toolName } : {}),
+          ...(i.command ? { command: i.command } : {}),
+          ...(i.exitCode !== undefined ? { exitCode: i.exitCode } : {}),
+          ...(i.isError ? { isError: true } : {}),
+          text: i.text,
+        }));
+
+      await this.callTool("herdr_handoff__handoff_record_turn", {
+        provider: params.provider,
+        cwd: params.cwd,
+        ...(this.threadIdOverride ? { threadId: this.threadIdOverride } : {}),
+        ...(params.sessionId || run.nativeSessionId
+          ? { sessionId: params.sessionId ?? run.nativeSessionId }
+          : {}),
+        prompt: run.prompt,
+        response: assistantText,
+        ...(toolResults.length > 0 ? { toolResults } : {}),
+      });
+
+      synced.add(run.id);
+      pushed++;
+    }
+
+    saveSyncedCache(this.cachePath, synced);
+    return pushed;
+  }
+
+  async handlePromptSubmit(
+    provider: ProviderKind,
+    payload: HookPayload,
+  ): Promise<{ injected: boolean; additionalContext: string | null }> {
+    const cwd = resolve(payload.cwd ?? process.cwd());
+    const sessionId = payload.session_id ?? payload.thread_id;
+
+    // 1. Push any unsynced local turns from OTHER CLIs in this cwd (in case a prior session crashed before Stop)
+    for (const disc of discoverOtherNativeSessions(
+      provider,
+      cwd,
+      this.discovery,
+    )) {
+      await this.pushUnsyncedRunsFromLog({
+        provider: disc.provider,
+        cwd,
+        logPath: disc.logPath,
+        sessionId: disc.nativeSessionId,
+      });
+    }
+
+    // 2. Ask Splicedock for full or delta handoff context
+    const res = await this.callTool<{
+      injected?: boolean;
+      additionalContext?: string | null;
+    }>("herdr_handoff__handoff_get_prompt_context", {
+      provider,
+      cwd,
+      ...(this.threadIdOverride ? { threadId: this.threadIdOverride } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    });
+
+    return {
+      injected: Boolean(res.injected && res.additionalContext),
+      additionalContext: res.additionalContext ?? null,
+    };
+  }
+
+  async handleStop(
+    provider: ProviderKind,
+    payload: HookPayload,
+  ): Promise<{ pushedRuns: number }> {
+    const cwd = resolve(payload.cwd ?? process.cwd());
+    const sessionId = payload.session_id ?? payload.thread_id;
+    const discovered = discoverLatestNativeSession(
+      provider,
+      cwd,
+      this.discovery,
+    );
+    const logPath = payload.transcript_path ?? discovered?.logPath;
+    if (!logPath) return { pushedRuns: 0 };
+
+    const pushedRuns = await this.pushUnsyncedRunsFromLog({
+      provider,
+      cwd,
+      logPath,
+      sessionId: sessionId ?? discovered?.nativeSessionId,
+    });
+    return { pushedRuns };
+  }
+}

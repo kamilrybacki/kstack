@@ -16,6 +16,7 @@ import {
 } from "./orchestrator.js";
 import { PostgresThreadStore } from "./postgres-store.js";
 import { HttpStoreServer } from "./server.js";
+import { SplicedockHookClient } from "./splicedock-client.js";
 import { SqliteThreadStore } from "./sqlite-store.js";
 import { defaultStateDir, type ThreadStoreBackend } from "./store.js";
 import {
@@ -146,6 +147,76 @@ async function main(): Promise<void> {
   if (cmd === "hooks-config") {
     const cliPath = fileURLToPath(import.meta.url);
     console.log(JSON.stringify(buildHookSnippets(cliPath), null, 2));
+    return;
+  }
+
+  // Fast path: `--splicedock` hook talks directly to Splicedock MCP without opening local SQLite/Postgres
+  if (cmd === "hook" && flags.splicedock) {
+    const provider = asProvider(flags.provider);
+    const event = flags.event === "stop" ? "stop" : "prompt";
+    let rawStdin = "";
+    if (!process.stdin.isTTY) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      }
+      rawStdin = Buffer.concat(chunks).toString("utf8").trim();
+    }
+    let payload: HookPayload = {};
+    if (rawStdin) {
+      try {
+        payload = JSON.parse(rawStdin) as HookPayload;
+      } catch {
+        payload = {};
+      }
+    }
+    if (typeof flags.cwd === "string") payload.cwd = flags.cwd;
+    if (typeof flags["session-id"] === "string") {
+      payload.session_id = flags["session-id"];
+    }
+    if (typeof flags.transcript === "string") {
+      payload.transcript_path = flags.transcript;
+    }
+
+    try {
+      const client = new SplicedockHookClient({
+        url:
+          typeof flags["splicedock-url"] === "string"
+            ? flags["splicedock-url"]
+            : undefined,
+        stateDir:
+          typeof flags["state-dir"] === "string"
+            ? flags["state-dir"]
+            : undefined,
+        threadIdOverride:
+          typeof flags.thread === "string" ? flags.thread : undefined,
+      });
+
+      if (event === "stop") {
+        const stopRes = await client.handleStop(provider, payload);
+        if (flags.json) console.log(JSON.stringify(stopRes));
+        return;
+      }
+
+      const promptRes = await client.handlePromptSubmit(provider, payload);
+      if (promptRes.injected && promptRes.additionalContext) {
+        console.log(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "UserPromptSubmit",
+              additionalContext: promptRes.additionalContext,
+            },
+          }),
+        );
+      } else if (flags.json) {
+        console.log(JSON.stringify(promptRes));
+      }
+    } catch (err) {
+      // Fail open so hooks NEVER block Claude Code or Codex prompts
+      console.error(
+        `[herdr-handoff hook --splicedock] non-fatal error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     return;
   }
 
