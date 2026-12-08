@@ -1,0 +1,30 @@
+# use-jev
+
+Dedicated MCP server and CLI exposing typed decision tools powered by **Jev** (TypeSafe System One, `jev-latest`).
+
+When mounted behind Splicedock as `name: use_jev` (`type: mcp_proxy`, `transport: streamable_http`), every agent gets:
+
+| Tool | Purpose |
+|---|---|
+| `use_jev__route_task` | **1-shot batched** routing: decides `model` (role + criticality + tier), execution `host` (`main-host` vs `laptop`), `sensitivity`, and ready `herdr_command` (`hc run --bg [--on main-host] <template>`) |
+| `use_jev__choose_model` | Decides provider, model, effort tier, fallback, reviewer, and escalation (with optional `budget_pressure` per provider) |
+| `use_jev__choose_host` | Decides whether a task belongs on `main-host` (inside homelab Linux: Ansible, Docker, systemd, NAS) or `laptop` (Windows workstation) or `either` |
+| `use_jev__classify_sensitivity` | Fail-closed data sensitivity tier (`open` / `standard` / `restricted`) |
+| `use_jev__select_context` | Evaluates conditional context fragments (`[{id, when, content?}]`) in a single batched `noul` request |
+| `use_jev__ask` | Low-level typed Jev call (`choice` / `score` / `noul`) with automatic secret redaction |
+
+## Local development
+
+```bash
+uv sync --dev
+uv run ruff check src tests
+uv run pytest -q
+uv run use-jev serve --transport http
+```
+
+## Environment variables
+
+- `TYPESAFE_API_KEY` — TypeSafe System One API key (falls back to `~/.config/jev/api_key`)
+- `JEV_BASE_URL` — defaults to `https://api.typesafe.ai`
+- `JEV_MODEL` — defaults to `jev-latest`
+- `USE_JEV_HOST` / `USE_JEV_PORT` — HTTP bind address (defaults to `0.0.0.0:8080`, endpoint `/mcp`, health `/healthz`)
