@@ -1,0 +1,23 @@
+{
+  "name": "herdr-handoff",
+  "version": "0.1.0",
+  "description": "Claude Code <-> Codex logical thread & context handoff layer above Herdr (hc), inspired by T3 Code",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "herdr-handoff": "dist/src/cli.js"
+  },
+  "main": "dist/src/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/src/cli.js",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
