@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch central kstack hook registry for changes
+
+[Path]
+PathChanged=%h/Code/kstack/hooks/registry.json
+Unit=kstack-hooks-sync.service
+
+[Install]
+WantedBy=default.target

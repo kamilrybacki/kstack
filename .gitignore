@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+graft/
+.ignore
+.env
+.env.*
+*.pem
+*.key

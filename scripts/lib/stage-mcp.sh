@@ -1,4 +1,4 @@
-# Sourced by agents-sync.sh / agents-check.sh (cwd = dotfiles root, $RS set).
+# Sourced by agents-sync.sh / agents-check.sh (cwd = kstack root, $RS set).
 # mcp_generate <claudecode|codexcli> [rulesync flags...]
 #   Copies the rulesync sources to a temp dir, pins the splicedock server to this
 #   host (claude-home.py render-mcp) and runs `rulesync generate -g` for the MCP

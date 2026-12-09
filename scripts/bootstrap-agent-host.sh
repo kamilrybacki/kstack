@@ -2,7 +2,7 @@
 # Reproduce the homelab agent setup (Claude Code + Codex) on ANY machine:
 # workstation, laptop, VM. Idempotent: safe to re-run after every git pull.
 #
-#   npm run agents:bootstrap              # from the dotfiles checkout
+#   npm run agents:bootstrap              # from the kstack checkout
 #   VAULT_ADDR=http://<vault>:8200 npm run agents:bootstrap   # also pull tokens from Vault
 #
 # What it does, in order:

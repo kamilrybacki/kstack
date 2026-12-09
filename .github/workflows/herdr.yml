@@ -1,0 +1,59 @@
+name: herdr
+
+on:
+  push:
+    branches: [main]
+    tags: ['herdr-handoff-v*.*.*']
+    paths: ['packages/herdr-*/**', '.github/workflows/herdr.yml']
+  pull_request:
+    paths: ['packages/herdr-*/**', '.github/workflows/herdr.yml']
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [herdr-work, herdr-handoff]
+    defaults:
+      run:
+        working-directory: packages/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  handoff-image:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/herdr-handoff-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/kamilrybacki/herdr-handoff
+          tags: |
+            type=match,pattern=herdr-handoff-(v.*),group=1
+      - uses: docker/build-push-action@v6
+        with:
+          context: packages/herdr-handoff
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -6,7 +6,7 @@
 # delete:false in rulesync.jsonc guarantees ~/.claude/rules/ (the vendored ECC
 # rules tree, copied by scripts/claude-home.py) is never pruned.
 set -euo pipefail
-cd "$(dirname "$0")/.."   # dotfiles root (holds .rulesync/ + rulesync.jsonc)
+cd "$(dirname "$0")/.."   # kstack root (holds .rulesync/ + rulesync.jsonc)
 
 RS=./node_modules/.bin/rulesync
 [ -x "$RS" ] || { echo "rulesync not installed — run: npm install" >&2; exit 1; }

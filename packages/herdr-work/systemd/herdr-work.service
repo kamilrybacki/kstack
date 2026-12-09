@@ -1,0 +1,20 @@
+[Unit]
+Description=Herdr Work — deterministic task orchestrator (Beads queue + use-jev routing + hc dispatch)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/node %h/Code/kstack/packages/herdr-work/dist/src/cli.js daemon --interval 15
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=WORK_HOST=main-host
+Environment=WORK_PARENT=orch
+Environment=WORK_MAX=3
+Environment=WORK_ATTEMPTS=3
+
+[Install]
+WantedBy=default.target

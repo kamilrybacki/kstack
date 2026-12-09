@@ -1,0 +1,30 @@
+name: harness
+
+on:
+  push:
+    branches: [main]
+    paths: ['jev/**', 'scripts/**', 'hooks/**', 'skills/**', '.github/workflows/harness.yml']
+  pull_request:
+    paths: ['jev/**', 'scripts/**', 'hooks/**', 'skills/**', '.github/workflows/harness.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  jev:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: python -m pytest -q jev/tests
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -c "import json; json.load(open('hooks/registry.json'))"
+      - run: for f in scripts/*.sh scripts/lib/*.sh jev/install.sh; do bash -n "$f"; done
+      - run: python3 -m py_compile scripts/hooks-sync.py scripts/claude-home.py

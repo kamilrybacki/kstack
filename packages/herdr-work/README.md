@@ -28,5 +28,5 @@ work once                             # jeden przebieg pętli orkiestratora
 ```bash
 systemctl --user status herdr-work.service
 journalctl --user -u herdr-work.service -f
-cd ~/Code/herdr-work && npm test
+cd ~/Code/kstack/packages/herdr-work && npm test
 ```

@@ -24,7 +24,7 @@ MVP warstwy przekazywania rozmowy **Claude Code ↔ Codex** nad **Herdr (`hc`)**
 ## Instalacja i budowanie
 
 ```bash
-cd ~/Code/herdr-handoff
+cd ~/Code/kstack/packages/herdr-handoff
 npm install
 npm run build
 npm test
@@ -33,7 +33,7 @@ npm test
 Opcjonalnie dodaj lokalny symlink do `~/.local/bin`:
 
 ```bash
-ln -sf ~/Code/herdr-handoff/dist/src/cli.js ~/.local/bin/herdr-handoff
+ln -sf ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js ~/.local/bin/herdr-handoff
 ```
 
 ## Instrukcja użycia
@@ -41,42 +41,42 @@ ln -sf ~/Code/herdr-handoff/dist/src/cli.js ~/.local/bin/herdr-handoff
 ### 1. Utwórz logiczny wątek w katalogu/worktree
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js init --cwd /sciezka/do/repo --provider claude --id demo-thread
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js init --cwd /sciezka/do/repo --provider claude --id demo-thread
 ```
 
 ### 2. Wyślij turę do aktywnego CLI (np. Claude Code)
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js send demo-thread "Sprawdź testy i opisz błędy"
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js send demo-thread "Sprawdź testy i opisz błędy"
 ```
 
 ### 3. Przełącz się na Codex (pierwsze przełączenie = pełna historia pod budżetem)
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js switch demo-thread --to codex --prompt "Napraw błędy opisane wyżej"
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js switch demo-thread --to codex --prompt "Napraw błędy opisane wyżej"
 ```
 
 ### 4. Wróć do Claude Code (wznowienie = wyłącznie delta brakujących tur)
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js switch demo-thread --to claude --prompt "Zrób code review poprawek Codexa"
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js switch demo-thread --to claude --prompt "Zrób code review poprawek Codexa"
 ```
 
 ### 5. Sprawdź stan wątku, kursorów i handoffów
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js status demo-thread
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js status demo-thread
 ```
 
 ### 6. Integracja z terminalami `hc` i natywnymi logami sesji
 
 - Otwarcie/wznowienie interaktywnego terminala w `hc` w tym samym katalogu/worktree z etykietami `herdr.thread`, `herdr.provider`, `herdr.native_session`:
   ```bash
-  node ~/Code/herdr-handoff/dist/src/cli.js open demo-thread --provider codex
+  node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js open demo-thread --provider codex
   ```
 - Import strukturalnych tur z natywnego logu JSONL (Claude `~/.claude/projects/.../*.jsonl` lub Codex `~/.codex/sessions/.../rollout-*.jsonl`) bez czytania scrollbacku PTY:
   ```bash
-  node ~/Code/herdr-handoff/dist/src/cli.js sync demo-thread --provider claude --log ~/.claude/projects/.../<uuid>.jsonl
+  node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js sync demo-thread --provider claude --log ~/.claude/projects/.../<uuid>.jsonl
   ```
 
 ### 7. Rozstrzyganie niejednoznacznego dostarczenia (`uncertain`)
@@ -84,9 +84,9 @@ node ~/Code/herdr-handoff/dist/src/cli.js status demo-thread
 Jeśli proces CLI zostanie przerwany w trakcie tury i automatyczna sonda natywnego logu (`probeDelivery`) nie może jednoznacznie potwierdzić dostarczenia, `herdr-handoff` odmawia ślepego ponowienia (`ContextHandoffDeliveryUncertainError`, exit code `2`). Po sprawdzeniu sesji można ręcznie rozstrzygnąć status:
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as delivered
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as delivered
 # lub
-node ~/Code/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as unsent
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as unsent
 ```
 
 ## Zmienne środowiskowe
@@ -127,13 +127,13 @@ Zamiast ręcznego `init` / `sync` / `switch`, `herdr-handoff` działa automatycz
 Wygenerowanie gotowej konfiguracji hooków do dopisania w `~/.claude/settings.json` i `~/.codex/hooks.json`:
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js hooks-config
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js hooks-config
 ```
 
 Dostępne jest też jednorazowe przejęcie z linii komend (bez hooków):
 
 ```bash
-node ~/Code/herdr-handoff/dist/src/cli.js takeover --to codex --cwd . --prompt "Przejmij pracę po Claude"
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js takeover --to codex --cwd . --prompt "Przejmij pracę po Claude"
 ```
 
 ## Współpraca dowolnych agentów (`claude`, `codex`, `agy`, `pi`, `opencode`, własne)
@@ -144,10 +144,10 @@ Dla agentów bez parsera natywnego logu JSONL (np. `agy`, `pi`, `opencode` lub d
 
 ```bash
 # 1. Przed wysłaniem tury — pobierz brakującą deltę (puste wyjście, jeśli brak nowych tur innych agentów)
-node ~/Code/herdr-handoff/dist/src/cli.js prompt-context --provider pi --cwd . --session-id pi-1
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js prompt-context --provider pi --cwd . --session-id pi-1
 
 # 2. Po zakończeniu tury — zapisz turę do wspólnej bazy i zatwierdź dostarczenie handoffu
-node ~/Code/herdr-handoff/dist/src/cli.js record-turn --provider pi --cwd . --session-id pi-1 \
+node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js record-turn --provider pi --cwd . --session-id pi-1 \
   --prompt "Napisz testy" --response "Dodano 6 testów, wszystkie przechodzą."
 ```
 
@@ -169,7 +169,7 @@ Przykładowa definicja backendu MCP w **Splicedock** (wspólny PostgreSQL, dost�
 ```json
 {
   "command": "node",
-  "args": ["/home/user/Code/herdr-handoff/dist/src/mcp-server.js"],
+  "args": ["~/Code/kstack/packages/herdr-handoff/dist/src/mcp-server.js"],
   "env": {
     "HERDR_HANDOFF_DATABASE_URL": "postgres://<user>:<pass>@<pg-host>:5432/<db>",
     "HERDR_HANDOFF_PG_SCHEMA": "herdr_handoff"
