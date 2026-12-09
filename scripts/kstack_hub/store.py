@@ -210,6 +210,8 @@ class FileStore:
                 if generation is None:
                     raise HubError('an applied result needs a generation')
                 status['applied'] = {'generation': generation, 'digest': _digest(result.get('digest')), 'at': at}
+                if result.get('fingerprint') is not None:
+                    status['applied']['fingerprint'] = _digest(result['fingerprint'])
                 status['last_error'] = None
             else:
                 status['last_error'] = _error(result.get('error'), at)

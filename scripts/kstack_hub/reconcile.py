@@ -61,7 +61,8 @@ def _error_code(reply):
 def reconcile_host(ctx, store, host_id, entry, harnesses):
     profile = profile_for(host_id, entry, harnesses)
     pre = _preflight(ctx, host_id, entry, profile)
-    digest = build_bundle(ctx['repo'], profile, 1, ctx['issued_at']).summary['digest']
+    rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at']).summary
+    digest, fingerprint = rendered['digest'], rendered['fingerprint']
     state = store.get(host_id)
     target = state['target']
     # Catch up a push whose result was never recorded (the hub stopped after the host applied it).
@@ -70,8 +71,9 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
         store.record_result(host_id, target['generation'], {'status': 'applied', 'digest': target['digest']})
         state = store.get(host_id)
     applied = state['applied']
-    if applied and applied['digest'] == digest and pre.get('digest') == digest:
-        return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest}
+    if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
+            and pre.get('digest') == digest):
+        return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
     override = state['subscription'].get('override_digest')
     if override and override != digest:
         raise HostError('pinned', 'an override digest pins this host to a different bundle')
@@ -81,16 +83,16 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
     verdict = classify(result, host_id, generation, digest)
     if verdict == 'applied':
-        store.record_result(host_id, generation, {'status': 'applied', 'digest': digest})
-        return {'status': 'applied', 'generation': generation, 'digest': digest}
+        store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
+        return {'status': 'applied', 'generation': generation, 'digest': digest, 'fingerprint': fingerprint}
     if verdict == 'rejected':
         code = _error_code(result.reply)
         return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply))
     probe = _status(ctx, host_id, entry, profile)
     if _valid_status(probe, host_id):
         if probe.reply['generation'] == generation and probe.reply.get('digest') == digest:
-            store.record_result(host_id, generation, {'status': 'applied', 'digest': digest})
-            return {'status': 'applied', 'generation': generation, 'digest': digest}
+            store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
+            return {'status': 'applied', 'generation': generation, 'digest': digest, 'fingerprint': fingerprint}
         message = f'push outcome {result.transport or "unclear"}; the host did not apply it'
         return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message)
     message = f'push outcome {result.transport or "unclear"}; status probe failed'

@@ -58,7 +58,12 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
     if len(raw) > protocol.MAX_HEADER:
         raise HubError('header exceeds the size limit')
     _check(protocol.check_header, json.loads(raw), tar, profile['host'])
+    # Everything the host is told to install, minus generation and issued_at: a change here must be
+    # pushed even when the tar digest is the same (hook entries, harnesses, home).
+    fingerprint = 'sha256:' + hashlib.sha256(_check(protocol.canonical, {
+        'host': profile['host'], 'op': op, 'digest': digest, 'managed': managed})).hexdigest()
     summary = {'host': profile['host'], 'op': op, 'generation': generation, 'digest': digest,
+               'fingerprint': fingerprint,
                'files': len(managed['files']), 'symlinks': len(managed['symlinks']),
                'entries': {h: len(e) for h, e in managed['entries'].items()}, 'notes': notes}
     return Bundle(raw, tar, summary)

@@ -266,7 +266,8 @@ def test_round_trip_in_sync_then_prune(lab):
     assert (home / '.pi/agent/extensions/router.ts').exists()
     assert len(lab.calls()) == 2  # preflight status + apply
     state = lab.store.get('main-host')
-    assert state['applied'] == {'generation': 1, 'digest': first['digest'], 'at': state['applied']['at']}
+    assert state['applied'] == {'generation': 1, 'digest': first['digest'], 'fingerprint': first['fingerprint'],
+                                'at': state['applied']['at']}
 
     proc, results = lab.reconcile()
     assert proc.returncode == 0 and results['main-host']['status'] == 'in_sync'
@@ -280,6 +281,23 @@ def test_round_trip_in_sync_then_prune(lab):
     assert results['main-host']['generation'] == 2 and results['main-host']['digest'] != first['digest']
     assert not (home / '.claude/skills/beta/SKILL.md').exists()  # the receiver keeps emptied dirs
     assert_shim_only(lab)
+
+
+def test_header_only_change_is_pushed(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    first = results['main-host']
+    hook = {'id': 'fixture-hook', 'event': 'stop', 'harnesses': ['claude'], 'command': 'true',
+            'timeout_sec': 5, 'fail_open': True, 'description': 'fixture'}
+    write(lab.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': [hook]}).encode())
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    second = results['main-host']
+    assert second['digest'] == first['digest']  # the tar is unchanged; only the header differs
+    assert second['status'] == 'applied' and second['generation'] == 2
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync' and results['main-host']['generation'] == 2
 
 
 def test_key_content_never_in_argv_or_output(lab):
