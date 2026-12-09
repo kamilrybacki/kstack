@@ -414,3 +414,40 @@ def test_decision_log_records_complexity_and_target(fake_jev, t3):
     assert row["provider"] and row["target"]
     assert "criticality" in row["probabilities"]
     assert "pace" in row and "used" in row
+
+
+def test_gemini_takes_research_overflow_only_when_its_quota_is_known():
+    burning = {"codex": {"level": 3}}
+    # Unknown Gemini quota is never treated as headroom.
+    assert model_route.plan("research", 2, False, burning)["target"]["providerInstanceId"] == "claudeAgent"
+    known = {**burning, "antigravity": {"level": 0, "source": "agy"}}
+    plan = model_route.plan("research", 2, False, known)
+    assert plan["target"] == model_route.GEMINI[2]
+    assert plan["fallback"]["providerInstanceId"] == "claudeAgent"
+    # A burning Gemini quota is no headroom either.
+    hot = {**burning, "antigravity": {"level": 3, "source": "agy"}}
+    assert model_route.plan("research", 2, False, hot)["target"]["providerInstanceId"] == "claudeAgent"
+
+
+def test_restricted_work_never_goes_to_gemini():
+    pressures = {"codex": {"level": 3}, "antigravity": {"level": 0, "source": "agy"}}
+    for role in ("research", "review", "implement", "design", "mechanical"):
+        plan = model_route.plan(role, 2, True, pressures)
+        for key in ("target", "fallback", "review", "escalate"):
+            assert (plan.get(key) or {}).get("providerInstanceId") != "antigravity", (role, key)
+    assert model_route.violates_restricted(model_route.GEMINI[1])
+
+
+def test_implement_reviewer_is_another_vendor_with_gemini_known():
+    pressures = {"antigravity": {"level": 0, "source": "agy"}}
+    for level in (0, 1, 2, 3):
+        plan = model_route.plan("implement", level, False, pressures)
+        if plan.get("review"):
+            assert (model_route.VENDORS.get(plan["review"]["providerInstanceId"])
+                    != model_route.VENDORS.get(plan["target"]["providerInstanceId"]))
+
+
+def test_gemini_xhigh_needs_confirmation():
+    assert model_route.confirmation_reason({"providerInstanceId": "antigravity",
+                                            "model": "gemini-4-neon-xhigh"})
+    assert model_route.confirmation_reason(model_route.GEMINI[3]) is None

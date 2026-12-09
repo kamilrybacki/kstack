@@ -36,6 +36,9 @@ THRESHOLDS = (80.0, 100.0, 130.0)
 USED_BURNING = 90.0
 # quota-axi provider -> T3 providerInstanceId
 PROVIDERS = {"claude": "claudeAgent", "codex": "codex", "opencode-go": "opencode"}
+# `agy usage --json` cache, written by herdr-work and by the agy-quota-refresh timer.
+AGY_CACHE_PATH = Path.home() / ".local" / "state" / "herdr-work" / "agy-quota.json"
+AGY_WINDOW_SECONDS = {"weekly": 7 * 86400, "5h": 5 * 3600}
 T3_WINDOWS = {
     "codex": {"primary", "secondary"},
     "claudeAgent": {"five_hour", "seven_day"},
@@ -174,6 +177,49 @@ def _t3_pressures(now: float) -> dict[str, dict]:
     return result
 
 
+def _t3_enabled(provider: str) -> bool:
+    directory = Path(os.environ.get("JEV_T3_PROVIDER_CACHE", T3_CACHE_DIR))
+    try:
+        data = json.loads((directory / f"{provider}.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("enabled") is True
+
+
+def _agy_pressure(now: float) -> dict | None:
+    """Gemini (Antigravity) pressure from a fresh `agy usage --json` cache, else None.
+
+    None means unknown, and the router never treats unknown as headroom. In a T3 thread
+    Gemini also needs T3's antigravity instance enabled, or delegate_task would fail.
+    """
+    path = Path(os.environ.get("JEV_AGY_QUOTA_CACHE", AGY_CACHE_PATH))
+    try:
+        age = now - path.stat().st_mtime
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if age > MAX_AGE_S or age < -60 or not isinstance(data, dict):
+        return None
+    if os.environ.get("T3CODE_THREAD_ID") and not _t3_enabled("antigravity"):
+        return None
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups")
+    windows = []
+    for group in groups if isinstance(groups, list) else []:
+        if not isinstance(group, dict) or "gemini" not in str(group.get("name", "")).lower():
+            continue
+        for bucket in group.get("buckets") or []:
+            remaining = bucket.get("remaining_fraction") if isinstance(bucket, dict) else None
+            if (isinstance(remaining, bool) or not isinstance(remaining, (int, float))
+                    or not math.isfinite(remaining) or not 0 <= remaining <= 1):
+                continue
+            kind = str(bucket.get("window", "")).lower()
+            windows.append({"id": f"gemini-{kind}", "percentUsed": round((1 - remaining) * 100, 1),
+                            "resetsAt": bucket.get("reset_time"),
+                            "windowSeconds": AGY_WINDOW_SECONDS.get(kind)})
+    worst = _worst(windows, now)
+    return {**worst, "source": "agy"} if worst else None
+
+
 def pressure(now: float | None = None) -> dict[str, dict]:
     """{providerInstanceId: {"level": 0-3, "window": id, "used": %, "projected": %}}."""
     now = time.time() if now is None else now
@@ -195,6 +241,9 @@ def pressure(now: float | None = None) -> dict[str, dict]:
     # T3's snapshots describe the actual instances routed by this server. Use
     # them only when fresh; otherwise retain quota-axi as the per-provider fallback.
     result.update(_t3_pressures(now))
+    agy = _agy_pressure(now)
+    if agy:
+        result["antigravity"] = agy
     _snapshot(result, now)
     return result
 

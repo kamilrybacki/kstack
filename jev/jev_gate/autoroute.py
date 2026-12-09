@@ -16,7 +16,7 @@
 
 Only top-level T3 threads are routed: T3CODE_THREAD_ID set and not a delegated child
 (`thread:delegated-task:...`), so a delegated worker is never re-routed. Restricted work
-is never delegated to opencode, Pi or Luna, even with an override phrase.
+is never delegated to opencode, Pi, Gemini (antigravity) or Luna, even with an override phrase.
 Both hooks fail open: any error or a missing decision means no opinion.
 """
 
@@ -149,7 +149,9 @@ def instruction(decision: dict) -> str:
             for provider, info in sorted(pace.items())
         ) + ".")
     if sensitivity == "restricted":
-        lines.append("Restricted: never delegate to opencode, Pi or Luna.")
+        lines.append("Restricted: never delegate to opencode, Pi, Gemini (antigravity) or Luna.")
+    if herdr and "antigravity" in json.dumps(decision.get("target")) + json.dumps(decision.get("fallback")):
+        lines.append("providerInstanceId antigravity means the herdr template `agy` (Gemini via Antigravity CLI).")
     lines.append("The user can turn this off for one prompt with 'bez routingu'.")
     return "\n".join(lines)
 
@@ -215,7 +217,7 @@ def check_delegate(tool_input: dict, state: dict | None) -> str | None:
     requested = tool_input.get("target") if isinstance(tool_input.get("target"), dict) else {}
     if state.get("sensitivity") == "restricted" and model_route.violates_restricted(requested):
         return ("auto-route: this work is restricted (secrets, infra config or network topology); "
-                "it must not go to opencode, Pi or Luna. Use a first-party Claude or GPT model.")
+                "it must not go to opencode, Pi, Gemini (antigravity) or Luna. Use a first-party Claude or GPT model.")
     if state.get("override") or state.get("role") not in model_route.DELEGATED_ROLES:
         return None
     allowed = [state.get(k) for k in ("target", "fallback", "review", "escalate") if state.get(k)]
