@@ -526,6 +526,18 @@ export class Orchestrator {
         );
       }
       await this.beads.close(issue.id, `done by supervisor ${latest.t.name} (attempt ${latest.attempt})`);
+      // Close and remove all hc terminals + Ovis tabs for the completed task so idle agents don't linger
+      for (const { t } of mine) {
+        if (t.state === "live") {
+          await this.hc.kill(t.address).catch(() => {});
+        }
+        if (this.hc.detachFromSpace) {
+          await this.hc.detachFromSpace(t.address).catch(() => {});
+        }
+        if (this.hc.rm) {
+          await this.hc.rm(t.address).catch(() => {});
+        }
+      }
       report.completed.push(issue.id);
       if (meta?.review) await this.queueReview(issue, text, meta);
       return;

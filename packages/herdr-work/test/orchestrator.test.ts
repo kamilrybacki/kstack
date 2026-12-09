@@ -222,6 +222,7 @@ describe("herdr-work orchestrator", () => {
     assert.deepEqual(r.completed, [id]);
     assert.equal(beads.issues.get(id)!.status, "closed");
     assert.match(beads.issues.get(id)!.notes!, /\[orch\] result[\s\S]*all green/);
+    assert.equal(hc.killed.length, 1);
   });
 
   it("fails over fallback -> escalate on failed attempts, then parks the task as blocked", async () => {
