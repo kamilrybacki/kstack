@@ -3,7 +3,6 @@
 !scripts/
 !hub/
 !hooks/registry.json
-!skills/
 !pi/extensions/
 scripts/tests/
 **/__pycache__/

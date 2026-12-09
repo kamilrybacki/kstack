@@ -171,7 +171,7 @@ def test_once_reports_each_host_and_never_key_material(lab):
     results = host_lines(proc.stdout)
     assert results['broken-host']['status'] == 'error'
     assert results['main-host']['status'] == 'applied'
-    assert (home / '.claude/skills/alpha/SKILL.md').exists()
+    assert (home / '.pi/agent/extensions/alpha.ts').exists()
     secret_lines = [line for key in (lab.ssh_key, lab.signing_key) for line in key.read_text().splitlines()
                     if line and 'PRIVATE KEY' not in line]
     seen = proc.stdout + proc.stderr

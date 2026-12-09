@@ -34,9 +34,9 @@ def hub(tmp_path):
                KSTACK_APPLY_STATE_DIR=str(tmp_path / 'apply'))
 
     repo = tmp_path / 'repo'
-    write(repo / 'skills/alpha/SKILL.md', b'alpha\n')
-    write(repo / 'skills/alpha/run.sh', b'#!/bin/sh\n', 0o755)
-    write(repo / 'skills/beta/SKILL.md', b'beta\n')
+    write(repo / 'pi/extensions/alpha.ts', b'alpha\n')
+    write(repo / 'pi/extensions/run.ts', b'#!/bin/sh\n', 0o755)
+    write(repo / 'pi/extensions/beta.ts', b'beta\n')
     write(repo / 'pi/extensions/router.ts', b'export {}\n')
     write(repo / 'hub/bundle.json', (ROOT / 'hub/bundle.json').read_bytes())
     registry = {'version': 1, 'hooks': [{
@@ -74,21 +74,21 @@ def test_render_apply_then_prune(hub):
     assert 'BEGIN' not in proc.stdout.decode() + proc.stderr.decode()
     proc, result = apply(bundle)
     assert proc.returncode == 0, result
-    assert (home / '.claude/skills/alpha/SKILL.md').read_bytes() == b'alpha\n'
-    assert (home / '.claude/skills/alpha/run.sh').stat().st_mode & 0o111
-    assert (home / '.claude/skills/beta/SKILL.md').exists()
+    assert (home / '.pi/agent/extensions/alpha.ts').read_bytes() == b'alpha\n'
+    assert (home / '.pi/agent/extensions/run.ts').stat().st_mode & 0o111
+    assert (home / '.pi/agent/extensions/beta.ts').exists()
     assert (home / '.pi/agent/extensions/router.ts').read_bytes() == b'export {}\n'
     command = shlex.join([f'{home}/.local/bin/fixture-hook', '--provider', 'claude']) + ' || :'
     assert command in (home / '.claude/settings.json').read_text()
     codex = shlex.join([f'{home}/.local/bin/fixture-hook', '--provider', 'codex']) + ' || :'
     assert codex in (home / '.codex/hooks.json').read_text()
 
-    shutil.rmtree(render.repo / 'skills/beta')
+    (render.repo / 'pi/extensions/beta.ts').unlink()
     bundle, _ = render(2)
     proc, result = apply(bundle)
     assert proc.returncode == 0, result
-    assert not (home / '.claude/skills/beta/SKILL.md').exists()
-    assert (home / '.claude/skills/alpha/SKILL.md').exists()
+    assert not (home / '.pi/agent/extensions/beta.ts').exists()
+    assert (home / '.pi/agent/extensions/alpha.ts').exists()
 
 
 def test_status_roundtrip_and_inspect(hub):
@@ -102,7 +102,7 @@ def test_status_roundtrip_and_inspect(hub):
     assert proc.returncode == 0, proc.stderr.decode()
     shown = json.loads(proc.stdout)
     assert shown['header']['generation'] == 5
-    assert 'skills/alpha/SKILL.md' in shown['members']
+    assert 'pi/extensions/alpha.ts' in shown['members']
 
 
 def test_render_to_stdout_matches_file(hub):

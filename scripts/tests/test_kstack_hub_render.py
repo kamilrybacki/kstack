@@ -47,6 +47,7 @@ def repo(tmp_path):
     write(root / 'skills/beta/__pycache__/x.cpython-310.pyc', b'junk')
     write(root / 'skills/beta/helper.pyc', b'junk')
     write(root / 'pi/extensions/router.ts', b'export {}\n')
+    write(root / 'pi/extensions/run.ts', b'#!/bin/sh\n', 0o755)
     write(root / 'pi/extensions/nested/skip.ts', b'nested\n')
     write(root / 'pi/extensions/readme.md', b'not ts\n')
     write(root / 'hooks/registry.json', json.dumps(registry(hook('$HOME/.local/bin/tool --provider {harness}'))).encode())
@@ -165,16 +166,22 @@ def test_real_registry_renders():
 
 # --- manifest ----------------------------------------------------------------
 
-def test_manifest_collects_skills_and_pi_extensions(repo):
+def test_manifest_collects_pi_extensions_and_not_skills(repo):
     files, symlinks = collect(repo, load_manifest(repo / 'hub/bundle.json'))
     assert symlinks == []
     pairs = {(item.source, item.target) for item in files}
     assert pairs == {
-        ('skills/alpha/SKILL.md', '.claude/skills/alpha/SKILL.md'),
-        ('skills/alpha/run.sh', '.claude/skills/alpha/run.sh'),
-        ('skills/beta/SKILL.md', '.claude/skills/beta/SKILL.md'),
         ('pi/extensions/router.ts', '.pi/agent/extensions/router.ts'),
+        ('pi/extensions/run.ts', '.pi/agent/extensions/run.ts'),
     }
+
+
+def test_recursive_root_skips_bytecode(repo):
+    manifest = validate_and_return({'version': 1, 'exclude': ['__pycache__', '*.pyc'], 'symlinks': [], 'files': [
+        {'root': 'skills', 'pattern': '*', 'recursive': True, 'target': '.local/share/skills'}]})
+    files, _ = collect(repo, manifest)
+    assert {item.source for item in files} == {
+        'skills/alpha/SKILL.md', 'skills/alpha/run.sh', 'skills/beta/SKILL.md'}
 
 
 def test_manifest_supports_symlink_mappings(repo):
@@ -203,7 +210,7 @@ def test_manifest_rejects_invalid(manifest):
 
 
 def test_manifest_rejects_repo_symlinks(repo):
-    (repo / 'skills/alpha/link.md').symlink_to('SKILL.md')
+    (repo / 'pi/extensions/link.ts').symlink_to('router.ts')
     with pytest.raises(HubError):
         collect(repo, load_manifest(repo / 'hub/bundle.json'))
 
@@ -219,7 +226,7 @@ def test_manifest_rejects_duplicate_targets(repo):
 def test_real_manifest_collects_from_this_repo():
     files, _ = collect(ROOT, load_manifest(ROOT / 'hub/bundle.json'))
     sources = {item.source for item in files}
-    assert 'skills/route/SKILL.md' in sources
+    assert not any(s.startswith('skills/') for s in sources)
     assert 'pi/extensions/jev-router.ts' in sources
     assert not any('__pycache__' in s or s.endswith('.pyc') for s in sources)
 
@@ -229,7 +236,7 @@ def test_real_manifest_collects_from_this_repo():
 def test_tar_is_deterministic_and_normalized(repo):
     files, _ = collect(repo, load_manifest(repo / 'hub/bundle.json'))
     first = build_tar(repo, [item.source for item in files])
-    os.utime(repo / 'skills/alpha/SKILL.md', (12345, 12345))
+    os.utime(repo / 'pi/extensions/router.ts', (12345, 12345))
     second = build_tar(repo, [item.source for item in reversed(files)])
     assert first == second
     members = protocol.validate_tar(first)
@@ -237,14 +244,14 @@ def test_tar_is_deterministic_and_normalized(repo):
         infos = archive.getmembers()
     names = [info.name for info in infos]
     assert names == sorted(names)
-    assert 'skills' in names and 'skills/alpha' in names
+    assert 'pi' in names and 'pi/extensions' in names
     for info in infos:
         assert info.mtime == 0 and info.uid == 0 and info.gid == 0 and info.uname == '' and info.gname == ''
         assert info.isfile() or info.isdir()
     modes = {info.name: info.mode for info in infos}
-    assert modes['skills/alpha/run.sh'] == 0o755 and modes['skills/alpha/SKILL.md'] == 0o644
-    assert modes['skills'] == 0o755
-    assert set(members) >= {'skills/alpha/SKILL.md', 'pi/extensions/router.ts'}
+    assert modes['pi/extensions/run.ts'] == 0o755 and modes['pi/extensions/router.ts'] == 0o644
+    assert modes['pi'] == 0o755
+    assert set(members) >= {'pi/extensions/router.ts', 'pi/extensions/run.ts'}
 
 
 def test_tar_handles_long_names(tmp_path):
@@ -278,7 +285,7 @@ def test_bundle_header_is_canonical_and_accepted(repo):
     assert set(header) == {'v', 'op', 'host', 'digest', 'generation', 'issued_at', 'managed'}
     assert header['op'] == 'apply' and header['generation'] == 7 and header['v'] == 1
     protocol.check_header(header, bundle.tar, 'main-host')
-    assert {'source': 'skills/beta/SKILL.md', 'target': '.claude/skills/beta/SKILL.md'} in header['managed']['files']
+    assert {'source': 'pi/extensions/run.ts', 'target': '.pi/agent/extensions/run.ts'} in header['managed']['files']
     assert header['managed']['entries']['claude'][0]['args'] == ['--provider', 'claude']
     assert header['managed']['entries']['claude'][0]['program'] == '/home/example/.local/bin/tool'
     again = build_bundle(repo, PROFILE, generation=7, issued_at='2026-01-01T00:00:00Z')

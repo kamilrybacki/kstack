@@ -22,7 +22,6 @@ WORKDIR /opt/kstack
 COPY scripts/ scripts/
 COPY hub/ hub/
 COPY hooks/registry.json hooks/registry.json
-COPY skills/ skills/
 COPY pi/extensions/ pi/extensions/
 
 USER 10001:10001

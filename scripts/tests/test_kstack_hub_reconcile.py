@@ -114,8 +114,8 @@ class Lab:
         self.store_dir = tmp_path / 'store'
         self.store = FileStore(self.store_dir)
         self.repo = tmp_path / 'repo'
-        write(self.repo / 'skills/alpha/SKILL.md', b'alpha\n')
-        write(self.repo / 'skills/beta/SKILL.md', b'beta\n')
+        write(self.repo / 'pi/extensions/alpha.ts', b'alpha\n')
+        write(self.repo / 'pi/extensions/beta.ts', b'beta\n')
         write(self.repo / 'pi/extensions/router.ts', b'export {}\n')
         write(self.repo / 'hub/bundle.json', (ROOT / 'hub/bundle.json').read_bytes())
         write(self.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': []}).encode())
@@ -261,8 +261,8 @@ def test_round_trip_in_sync_then_prune(lab):
     assert proc.returncode == 0, proc.stderr
     first = results['main-host']
     assert first['status'] == 'applied' and first['generation'] == 1
-    assert (home / '.claude/skills/alpha/SKILL.md').read_bytes() == b'alpha\n'
-    assert (home / '.claude/skills/beta/SKILL.md').exists()
+    assert (home / '.pi/agent/extensions/alpha.ts').read_bytes() == b'alpha\n'
+    assert (home / '.pi/agent/extensions/beta.ts').exists()
     assert (home / '.pi/agent/extensions/router.ts').exists()
     assert len(lab.calls()) == 2  # preflight status + apply
     state = lab.store.get('main-host')
@@ -275,11 +275,11 @@ def test_round_trip_in_sync_then_prune(lab):
     assert lab.store.get('main-host')['target']['generation'] == 1
     assert len(lab.calls()) == 3  # preflight only
 
-    shutil.rmtree(lab.repo / 'skills/beta')
+    (lab.repo / 'pi/extensions/beta.ts').unlink()
     proc, results = lab.reconcile()
     assert proc.returncode == 0 and results['main-host']['status'] == 'applied'
     assert results['main-host']['generation'] == 2 and results['main-host']['digest'] != first['digest']
-    assert not (home / '.claude/skills/beta/SKILL.md').exists()  # the receiver keeps emptied dirs
+    assert not (home / '.pi/agent/extensions/beta.ts').exists()
     assert_shim_only(lab)
 
 
@@ -318,9 +318,9 @@ def test_lost_ack_is_resolved_by_status_probe(lab):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert results['main-host']['status'] == 'applied' and results['main-host']['generation'] == 1
     assert len(lab.calls()) == 3  # preflight, apply (ack lost), status probe
-    assert (home / '.claude/skills/alpha/SKILL.md').exists()
+    assert (home / '.pi/agent/extensions/alpha.ts').exists()
     assert lab.store.get('main-host')['applied']['generation'] == 1
-    shutil.rmtree(lab.repo / 'skills/beta')
+    (lab.repo / 'pi/extensions/beta.ts').unlink()
     _, results = lab.reconcile()
     assert results['main-host']['generation'] == 2  # never resends 1
 
@@ -369,7 +369,7 @@ def test_one_failing_host_does_not_stop_another(lab):
     assert proc.returncode == 1
     assert results['broken-host']['status'] == 'error'
     assert results['main-host']['status'] == 'applied'
-    assert (home / '.claude/skills/alpha/SKILL.md').exists()
+    assert (home / '.pi/agent/extensions/alpha.ts').exists()
 
 
 def test_subscription_outside_inventory_is_reported_and_skipped(lab):
@@ -406,7 +406,7 @@ def test_lost_store_floors_at_host_high_water(lab):
     for path in lab.store_dir.iterdir():
         path.unlink()
     lab.store.set_subscription('main-host', ['claude', 'pi'])
-    shutil.rmtree(lab.repo / 'skills/beta')
+    (lab.repo / 'pi/extensions/beta.ts').unlink()
     proc, results = lab.reconcile()
     assert proc.returncode == 0 and results['main-host']['generation'] == 2
 

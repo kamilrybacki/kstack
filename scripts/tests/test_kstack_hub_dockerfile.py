@@ -59,6 +59,13 @@ def test_copies_everything_the_bundle_reads():
     assert not missing, f'not copied into the image: {sorted(missing)}'
 
 
+def test_image_does_not_carry_skills():
+    """Skills are served by splicedock: neither the image nor its build context includes them."""
+    assert not any(path == 'skills' or path.startswith('skills/') for path in _copied())
+    ignore = (ROOT / 'hub/Dockerfile.dockerignore').read_text(encoding='utf-8').split()
+    assert not any(line.startswith('!skills') for line in ignore)
+
+
 def test_dockerignore_keeps_secrets_and_state_out():
     ignore = (ROOT / 'hub/Dockerfile.dockerignore').read_text(encoding='utf-8').split()
     assert '**' in ignore or '*' in ignore, 'dockerignore must default-deny'
