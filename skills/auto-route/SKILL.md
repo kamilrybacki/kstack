@@ -2,7 +2,7 @@
 name: auto-route
 description: >
   Auto mode for T3 Code (like Nexos.ai "auto"): from this point in the session, every task the
-  user gives is classified by Jev with two questions — the role (design → Claude, implement →
+  user gives is classified by Jev with two questions — the role (design → Claude, research → GPT, implement →
   DeepSeek via opencode, review → GPT via codex, mechanical → free Pi) and the criticality of
   the feature (→ model tier T1–T3, lowered under subscription budget pressure) — and delegated with `delegate_task` to the matching
   provider, model and effort. Implementation gets a cross-vendor review except for trivial

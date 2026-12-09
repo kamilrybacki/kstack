@@ -7,6 +7,8 @@
             escalation (for a retry after a failed test or rejected review). Any delegation
             to Astra or Fable (delegate_task or the native Agent tool) asks the operator
             to confirm, and so does any top effort (xhigh, max), even with routing off.
+            On the native Agent tool: deny an explicit model above the routed tier
+            (haiku T1, sonnet T2, opus T3; unset = Haiku) and log every call.
   edit      PostToolUse on Edit/Write/MultiEdit/NotebookEdit: count inline edits.
   stop      Stop: when the prompt was routed to delegation (implement/review/mechanical),
             files were edited in this thread and delegate_task was never called, block the
@@ -35,6 +37,7 @@ MAX_PROMPT_CHARS = 1500
 OVERRIDE = re.compile(r"bez\s+routingu|bez\s+delegowania|auto-?route\s+off|no\s+auto-?route", re.IGNORECASE)
 DELEGATED_PREFIX = "thread:delegated-task:"
 DELEGATE_TOOL = "mcp__t3-code__delegate_task"
+AGENT_TOOL = "Agent"
 ROUTE_KEYS = ("role", "effort", "tier", "sensitivity", "target", "fallback", "review", "escalate")
 
 
@@ -112,7 +115,11 @@ def instruction(decision: dict) -> str:
     lines = [head]
     herdr = _is_herdr_top_level() and not os.environ.get("T3CODE_THREAD_ID")
     delegate_verb = "hc run --bg (see `hc --skill` / `hc templates`)" if herdr else "mcp__t3-code__delegate_task"
-    if role == "design":
+    if role == "research":
+        lines.append(f"Research: delegate it with {delegate_verb} target={_fmt(decision['target'])} "
+                     f"(capacity fallback {_fmt(decision['fallback'])}) and keep the brief short; "
+                     "do it inline only when it is a single quick lookup.")
+    elif role == "design":
         lines.append(f"Design/planning work: do it in this thread, or delegate it with {delegate_verb} "
                      f"target={_fmt(decision['target'])} (capacity fallback {_fmt(decision['fallback'])}).")
         if tier and tier < 3:
@@ -128,6 +135,9 @@ def instruction(decision: dict) -> str:
                          f"target={_fmt(decision['escalate'])}. Escalate no further without the user.")
         if not herdr:
             lines.append("A PreToolUse hook denies delegate_task to any other model for this prompt.")
+    if tier:
+        lines.append(f"A native Agent subagent may use at most model={model_route.AGENT_ALIAS[min(tier, 3)]} "
+                     "(unset = Haiku); a PreToolUse hook denies stronger models.")
     pressure = {k: v for k, v in (decision.get("budget") or {}).items() if v}
     if pressure:
         lines.append("Subscription budget pressure (0-3, already applied to the route): "
@@ -217,6 +227,44 @@ def check_delegate(tool_input: dict, state: dict | None) -> str | None:
             "Retry with the routed target; only the user can lift this (by saying 'bez routingu').")
 
 
+def agent_cap(state: dict | None) -> int | None:
+    """Highest Claude tier a native Agent subagent may use for this prompt, None = no cap."""
+    if not state or state.get("override"):
+        return None
+    return max(int(state.get("tier") or 0), 1)
+
+
+def check_agent(tool_input: dict, state: dict | None) -> str | None:
+    """Deny a native Agent call whose model sits above the routed tier.
+
+    An unset model uses the default subagent model (Haiku); a fork inherits the
+    thread's model. Both are allowed: only an explicit, stronger model is denied.
+    """
+    cap = agent_cap(state)
+    requested = model_route.agent_tier(tool_input.get("model"))
+    if cap is None or requested is None or requested <= cap:
+        return None
+    return (f"auto-route: Jev routed this prompt as role={state.get('role')}, tier=T{cap}. "
+            f"Agent model={tool_input.get('model')} is T{requested}. Leave `model` unset (default "
+            f"Haiku) or use model={model_route.AGENT_ALIAS[cap]}; for heavier work delegate to the "
+            f"routed target {_fmt(state.get('target'))}. Only the user can lift this ('bez routingu').")
+
+
+def _run_agent(payload: dict, harness: str, confirm: str | None) -> dict | None:
+    tool_input = payload.get("tool_input") or {}
+    routed = active()
+    state = load_state(payload.get("session_id") or "unknown") if routed else None
+    reason = check_agent(tool_input, state)
+    decision_log.record("autoroute-agent", harness=harness, active=routed, allowed=reason is None,
+                        model=tool_input.get("model"), subagent_type=tool_input.get("subagent_type"),
+                        role=(state or {}).get("role"), cap=agent_cap(state))
+    if reason:
+        return _deny(reason)
+    if confirm:
+        return _ask(f"auto-route: {confirm} needs the operator's confirmation.")
+    return None
+
+
 def _ask(reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                    "permissionDecisionReason": reason}}
@@ -234,6 +282,8 @@ def run_delegate(payload: dict, harness: str) -> dict | None:
     tool_input = payload.get("tool_input") or {}
     target = _requested_target(tool_input)
     confirm = model_route.confirmation_reason(target)
+    if payload.get("tool_name") == AGENT_TOOL:
+        return _run_agent(payload, harness, confirm)
     if not active() or payload.get("tool_name", DELEGATE_TOOL) != DELEGATE_TOOL:
         if confirm:
             return _ask(f"auto-route: {confirm} needs the operator's confirmation.")

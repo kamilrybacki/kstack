@@ -22,7 +22,7 @@ Treat context, tools, permissions and routing as per-turn decisions.
   classifies each prompt (role → model family, criticality → effort, sensitivity) and
   injects the route as context. In Claude Code a PreToolUse hook on
   `mcp__t3-code__delegate_task` denies delegation to a model other than the route's
-  target, fallback, reviewer or one-tier-up escalation. Tiers: T1 Haiku/Luna/flash,
+  target, fallback, reviewer or one-tier-up escalation. On the native `Agent` tool it denies a `model` above the routed tier (unset = Haiku), and logs every call. Research (find facts, compare tools, investigate a cause) is its own role and goes cross-vendor to GPT; design stays on Claude. Tiers: T1 Haiku/Luna/flash,
   T2 Sonnet/Terra, T3 Opus/Sol high; T4 (Astra, Fable, xhigh/max) always asks. The thread
   itself should run on Sonnet; Opus only for design. Subscription budget pressure (from the
   quota-axi cache) lowers non-critical tiers and swaps vendor when one is burning; critical
