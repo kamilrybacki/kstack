@@ -1,10 +1,13 @@
 """kstack-hub CLI: render (and sign) a bundle for one host, or inspect one."""
 import argparse
 import json
+import math
 import os
+import signal
 from pathlib import Path
 import sys
 import tempfile
+import threading
 
 from . import HubError
 from .bundle import build_bundle, envelope
@@ -12,6 +15,7 @@ from .profile import load_profile
 from .inventory import load_inventory
 from .push import DEFAULT_TIMEOUT
 from .reconcile import OK_STATUSES, reconcile as run_reconcile
+from .serve import run as run_serve
 from .sign import sign
 from .kubestore import KubeStore
 from .store import FileStore, utc_now
@@ -41,6 +45,16 @@ def _open_store(args):
     return FileStore(args.store)
 
 
+def _push_args(parser):
+    parser.add_argument('--inventory', required=True)
+    _store_args(parser)
+    parser.add_argument('--repo', default=str(REPO))
+    parser.add_argument('--source-sha', required=True)
+    parser.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
+    parser.add_argument('--ssh-key', default=os.environ.get('KSTACK_HUB_SSH_KEY'))
+    parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT)
+
+
 def _parser():
     parser = argparse.ArgumentParser(prog='kstack-hub')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -53,15 +67,13 @@ def _parser():
     render.add_argument('--repo', default=str(REPO))
     render.add_argument('--out', help='output file; stdout when omitted')
     rec = sub.add_parser('reconcile', help='push the rendered bundle to every enabled subscription (one shot)')
-    rec.add_argument('--inventory', required=True)
-    _store_args(rec)
-    rec.add_argument('--repo', default=str(REPO))
-    rec.add_argument('--source-sha', required=True)
-    rec.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
-    rec.add_argument('--ssh-key', default=os.environ.get('KSTACK_HUB_SSH_KEY'))
+    _push_args(rec)
     rec.add_argument('--host')
     rec.add_argument('--issued-at')
-    rec.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT)
+    srv = sub.add_parser('serve', help='reconcile every subscription each --interval seconds until SIGTERM')
+    _push_args(srv)
+    srv.add_argument('--interval', type=float, default=os.environ.get('KSTACK_HUB_INTERVAL') or '300')
+    srv.add_argument('--once', action='store_true', help='run one cycle and exit (1 when any host failed)')
     state = sub.add_parser('state', help='print stored subscription state')
     _store_args(state)
     state.add_argument('--host')
@@ -109,23 +121,47 @@ def inspect(args):
     print(json.dumps({'header': header, 'signature_bytes': len(signature), 'members': members}, indent=2, sort_keys=True))
 
 
-def reconcile(args):
+def _check_push_args(args):
     if args.timeout <= 0:
         raise HubError('timeout must be positive')
     if not args.signing_key:
         raise HubError('a signing key is required (--signing-key or KSTACK_HUB_SIGNING_KEY)')
     if not args.ssh_key:
         raise HubError('an SSH key is required (--ssh-key or KSTACK_HUB_SSH_KEY)')
+
+
+def _context(args, issued_at=None):
+    return {'repo': args.repo, 'source_sha': args.source_sha, 'signing_key': args.signing_key,
+            'ssh_key': args.ssh_key, 'issued_at': issued_at or utc_now(), 'timeout': args.timeout,
+            'env': dict(os.environ)}
+
+
+def _emit(record):
+    print(json.dumps(record, sort_keys=True), flush=True)
+
+
+def reconcile(args):
+    _check_push_args(args)
     store = _open_store(args)
     inventory = load_inventory(args.inventory)
-    ctx = {'repo': args.repo, 'source_sha': args.source_sha, 'signing_key': args.signing_key,
-           'ssh_key': args.ssh_key, 'issued_at': args.issued_at or utc_now(), 'timeout': args.timeout,
-           'env': dict(os.environ)}
+    ctx = _context(args, args.issued_at)
     failed = False
     for result in run_reconcile(store, inventory, ctx, only=args.host):
         failed = failed or result['status'] not in OK_STATUSES
-        print(json.dumps(result, sort_keys=True), flush=True)
+        _emit(result)
     return 1 if failed else 0
+
+
+def serve(args):
+    if not (math.isfinite(args.interval) and args.interval > 0):
+        raise HubError('interval must be positive')
+    _check_push_args(args)
+    store = _open_store(args)
+    stop = threading.Event()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: stop.set())
+    return run_serve(store, lambda: load_inventory(args.inventory), lambda: _context(args), args.interval,
+                     once=args.once, stop=stop, emit=_emit)
 
 
 def state(args):
@@ -144,7 +180,7 @@ def subscribe(args):
     _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable)
 
 
-COMMANDS = {'render': render, 'inspect': inspect, 'reconcile': reconcile, 'state': state, 'subscribe': subscribe}
+COMMANDS = {'render': render, 'inspect': inspect, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
 
 
 def main(argv=None):
