@@ -8,12 +8,13 @@ import type {
   HcPort,
   Issue,
   OrchestratorConfig,
+  QuotaPort,
   Route,
   RouterPort,
   Target,
   TermInfo,
 } from "./ports.js";
-import { detectInteractiveMenu, detectQuotaExhaustion } from "./quota.js";
+import { detectInteractiveMenu, detectQuotaExhaustion, isPromptReady } from "./quota.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TEMPLATES_DIR = join(REPO_ROOT, "templates");
@@ -112,14 +113,65 @@ function pickNextTarget(
   maxAttempts: number,
   usedProviders: Set<string>,
   preferDistinctProvider: boolean,
+  exhaustedProviders?: Map<string, string>,
 ): Target | undefined {
   if (attempt >= maxAttempts) return undefined;
-  const plan = [route?.target, route?.fallback, route?.escalate].filter(Boolean) as Target[];
+  const plan = buildCandidatePlan(route);
+  const isAvailable = (t: Target) => !exhaustedProviders?.has(t.provider.toLowerCase());
+
   if (preferDistinctProvider) {
-    const distinct = plan.find((t) => !usedProviders.has(t.provider));
+    const distinct = plan.find((t) => !usedProviders.has(t.provider) && isAvailable(t));
     if (distinct) return distinct;
   }
-  return plan[attempt];
+  const byIndex = plan[attempt];
+  if (byIndex && isAvailable(byIndex)) return byIndex;
+  return plan.find((t) => !usedProviders.has(t.provider) && isAvailable(t)) ?? plan.find(isAvailable);
+}
+
+function buildCandidatePlan(route: Route | null): Target[] {
+  const isRestricted = route?.sensitivity === "restricted";
+  const backups: Target[] = isRestricted
+    ? [
+        { provider: "codex", template: "codex" },
+        { provider: "claude", template: "claude" },
+      ]
+    : [
+        { provider: "codex", template: "codex" },
+        { provider: "opencode", template: "opencode" },
+        { provider: "pi", template: "pi" },
+        { provider: "claude", template: "claude" },
+      ];
+  const raw = [route?.target, route?.fallback, route?.escalate, ...backups].filter(Boolean) as Target[];
+  const seen = new Set<string>();
+  const out: Target[] = [];
+  for (const t of raw) {
+    const key = t.provider.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out;
+}
+
+function chooseAvailableTarget(
+  route: Route,
+  exhausted: Map<string, string>,
+): { target: Target | null; skipped: Array<{ provider: string; reason: string }> } {
+  const skipped: Array<{ provider: string; reason: string }> = [];
+  for (const cand of buildCandidatePlan(route)) {
+    const key = cand.provider.toLowerCase();
+    const reason = exhausted.get(key);
+    if (reason) {
+      skipped.push({ provider: cand.provider, reason });
+      continue;
+    }
+    return { target: cand, skipped };
+  }
+  return { target: null, skipped };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 export interface TickReport {
@@ -187,7 +239,17 @@ export class Orchestrator {
     private readonly hc: HcPort,
     private readonly cfg: OrchestratorConfig,
     private readonly handoff?: HandoffPort,
+    private readonly quota?: QuotaPort,
   ) {}
+
+  private async getExhausted(): Promise<Map<string, string>> {
+    if (!this.quota) return new Map();
+    try {
+      return await this.quota.exhausted();
+    } catch {
+      return new Map();
+    }
+  }
 
   /** The single entry point: a plain-language request becomes a queued Beads epic/task. */
   async submit(
@@ -301,8 +363,28 @@ export class Orchestrator {
         return;
       }
       const route = await this.router.route({ task: text, currentHost: this.cfg.currentHost });
+      const exhausted = await this.getExhausted();
+      const { target, skipped } = chooseAvailableTarget(route, exhausted);
+      if (!target) {
+        const summary = skipped.map((s) => `${s.provider}: ${s.reason}`).join("; ");
+        const marker = `[orch] preflight_waiting:`;
+        if (!(full.notes ?? "").includes(marker)) {
+          await this.beads.note(
+            issue.id,
+            `${marker} all eligible providers exhausted (${summary}); will auto-start when quota resets`,
+          );
+        }
+        return;
+      }
       await this.beads.note(issue.id, `[orch] route ${JSON.stringify(route)}`);
-      await this.launchSupervisor(issue.id, text, meta, route.target, 1, null);
+      if (skipped.length > 0) {
+        const summary = skipped.map((s) => `${s.provider} (${s.reason})`).join(", ");
+        await this.beads.note(
+          issue.id,
+          `[orch] preflight skipped ${summary}; selected ${target.provider}`,
+        );
+      }
+      await this.launchSupervisor(issue.id, text, meta, target, 1, null);
       report.released.push(issue.id);
       report.dispatched.push(issue.id);
       return;
@@ -393,17 +475,25 @@ export class Orchestrator {
     if (latest.t.state === "live") {
       await this.hc.kill(latest.t.address).catch(() => {});
     }
+    if (this.hc.detachFromSpace) {
+      await this.hc.detachFromSpace(latest.t.address).catch(() => {});
+    }
+    if (this.hc.rm) {
+      await this.hc.rm(latest.t.address).catch(() => {});
+    }
 
     const full = await this.beads.show(issue.id);
     const { text, meta } = decodeDescription(full.description);
     const route = parseRoute(full.notes);
     const usedProviders = parseUsedProviders(full.notes);
+    const exhausted = await this.getExhausted();
     const next = pickNextTarget(
       route,
       latest.attempt,
       this.cfg.maxAttempts,
       usedProviders,
       isQuota,
+      exhausted,
     );
 
     if (!next || !meta) {
@@ -443,14 +533,32 @@ export class Orchestrator {
     }
 
     const route = await this.router.route({ task: text, currentHost: this.cfg.currentHost });
+    const exhausted = await this.getExhausted();
+    const { target, skipped } = chooseAvailableTarget(route, exhausted);
     await this.beads.note(candidate.id, `[orch] route ${JSON.stringify(route)}`);
+    if (!target) {
+      const summary = skipped.map((s) => `${s.provider}: ${s.reason}`).join("; ");
+      await this.beads.note(
+        candidate.id,
+        `[orch] preflight_waiting: all eligible providers exhausted (${summary}); will auto-start when quota resets`,
+      );
+      report.skipped.push(candidate.id);
+      return;
+    }
+    if (skipped.length > 0) {
+      const summary = skipped.map((s) => `${s.provider} (${s.reason})`).join(", ");
+      await this.beads.note(
+        candidate.id,
+        `[orch] preflight skipped ${summary}; selected ${target.provider}`,
+      );
+    }
     if (route.remote) {
       await this.beads.note(
         candidate.id,
         `[orch] use-jev prefers host ${route.host}, no remote machine registered in hc: running supervisor on ${this.cfg.currentHost}`,
       );
     }
-    await this.launchSupervisor(candidate.id, text, meta, route.target, 1, null);
+    await this.launchSupervisor(candidate.id, text, meta, target, 1, null);
     report.dispatched.push(candidate.id);
   }
 
@@ -554,10 +662,33 @@ export class Orchestrator {
     );
 
     if (firstMessageSent === false) {
-      await this.beads.note(
-        id,
-        `[orch] prompt_pending attempt=${attempt} terminal=${address}: first_message not sent yet (booting or menu); will auto-deliver once ready`,
-      );
+      const waitMs = this.cfg.promptReadyWaitMs ?? 0;
+      let delivered = false;
+      if (waitMs > 0) {
+        const stepMs = Math.min(1500, waitMs);
+        const deadline = Date.now() + waitMs;
+        while (Date.now() <= deadline) {
+          const tail = (await this.hc.tail(address, 30).catch(() => "")).trim();
+          if (detectInteractiveMenu(tail) || detectQuotaExhaustion(tail)) break;
+          if (isPromptReady(tail)) {
+            await this.hc.send(address, prompt);
+            await this.beads.note(
+              id,
+              `[orch] prompt_sent attempt=${attempt} terminal=${address} (immediate post-boot delivery)`,
+            );
+            delivered = true;
+            break;
+          }
+          if (Date.now() + stepMs > deadline) break;
+          await sleep(stepMs);
+        }
+      }
+      if (!delivered) {
+        await this.beads.note(
+          id,
+          `[orch] prompt_pending attempt=${attempt} terminal=${address}: first_message not sent yet (booting or menu); will auto-deliver once ready`,
+        );
+      }
     } else {
       await this.beads.note(
         id,

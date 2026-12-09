@@ -95,6 +95,11 @@ export interface HandoffPort {
   }): Promise<string | null>;
 }
 
+export interface QuotaPort {
+  /** Map of exhausted provider name (lowercase) -> human-readable reason. */
+  exhausted(): Promise<Map<string, string>> | Map<string, string>;
+}
+
 export interface OrchestratorConfig {
   maxParallel: number;
   /** Total attempts per task, counting the first one. */
@@ -102,4 +107,6 @@ export interface OrchestratorConfig {
   currentHost: string;
   /** hc terminal that receives the children's completion notes (the one you type tasks into). */
   parentTerminal?: string;
+  /** Max ms to wait right after hc run when first_message wasn't sent yet (0 disables in fast tests). */
+  promptReadyWaitMs?: number;
 }

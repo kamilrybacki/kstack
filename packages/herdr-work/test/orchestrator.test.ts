@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   decodeDescription,
@@ -11,11 +14,17 @@ import type {
   HandoffPort,
   HcPort,
   Issue,
+  QuotaPort,
   Route,
   RouterPort,
   TermInfo,
 } from "../src/ports.js";
-import { detectInteractiveMenu, detectQuotaExhaustion } from "../src/quota.js";
+import {
+  detectInteractiveMenu,
+  detectQuotaExhaustion,
+  getExhaustedProviders,
+  isPromptReady,
+} from "../src/quota.js";
 
 class FakeBeads implements BeadsPort {
   issues = new Map<string, Issue>();
@@ -66,10 +75,11 @@ const ROUTE: Route = {
 
 class FakeRouter implements RouterPort {
   calls = 0;
+  next?: Route;
   constructor(private readonly fixed: Route = ROUTE) {}
   async route(): Promise<Route> {
     this.calls++;
-    return this.fixed;
+    return this.next ?? this.fixed;
   }
 }
 
@@ -133,7 +143,15 @@ class FakeHandoff implements HandoffPort {
   }
 }
 
-function setup(over: { maxParallel?: number; maxAttempts?: number; parentTerminal?: string } = {}) {
+function setup(
+  over: {
+    maxParallel?: number;
+    maxAttempts?: number;
+    parentTerminal?: string;
+    promptReadyWaitMs?: number;
+    quota?: QuotaPort;
+  } = {},
+) {
   const beads = new FakeBeads();
   const hc = new FakeHc();
   const router = new FakeRouter();
@@ -147,8 +165,10 @@ function setup(over: { maxParallel?: number; maxAttempts?: number; parentTermina
       maxAttempts: over.maxAttempts ?? 3,
       currentHost: "main-host",
       parentTerminal: over.parentTerminal,
+      promptReadyWaitMs: over.promptReadyWaitMs ?? 0,
     },
     handoff,
+    over.quota,
   );
   return { beads, hc, router, handoff, orch };
 }
@@ -389,5 +409,97 @@ describe("herdr-work orchestrator", () => {
     assert.equal(beads.issues.get(id)!.status, "closed");
     assert.equal(beads.issues.get("sub-open")!.status, "closed");
     assert.deepEqual(hc.killed, [addr]);
+  });
+
+  it("preflight quota check skips exhausted providers BEFORE spawning a terminal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "herdr-work-quota-"));
+    const cachePath = join(dir, "quotas.json");
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        providers: [
+          {
+            provider: "claude",
+            windows: [
+              { id: "five_hour", kind: "session", percentUsed: 0, percentRemaining: 100 },
+              {
+                id: "seven_day",
+                kind: "weekly",
+                percentUsed: 100,
+                percentRemaining: 0,
+                resetsAt: "2099-01-01T00:00:00Z",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const exhausted = getExhaustedProviders({ cachePath, nowMs: Date.parse("2026-12-09T12:00:00Z") });
+    assert.equal(exhausted.has("claude"), true);
+    assert.match(exhausted.get("claude")!, /weekly 100% used/);
+
+    const { orch, beads, hc, router } = setup({
+      quota: { exhausted: () => exhausted },
+    });
+    router.next = {
+      sensitivity: "restricted",
+      target: { provider: "claude", template: "claude" },
+      fallback: { provider: "codex", template: "codex" },
+    };
+
+    const id = await orch.submit("Check architecture", { cwd: "/work/ddu" });
+    const r = await orch.tick();
+    assert.deepEqual(r.dispatched, [id]);
+    assert.equal(hc.runs.length, 1);
+    assert.equal(hc.runs[0]!.template, "codex");
+    assert.match(beads.issues.get(id)!.notes!, /\[orch\] preflight skipped claude .* selected codex/);
+  });
+
+  it("preflight waits without spawning when all eligible providers are exhausted", async () => {
+    const exhausted = new Map([
+      ["claude", "weekly 100% used"],
+      ["codex", "session 100% used"],
+    ]);
+    const { orch, beads, hc, router } = setup({
+      quota: { exhausted: () => exhausted },
+    });
+    router.next = {
+      sensitivity: "restricted",
+      target: { provider: "claude", template: "claude" },
+      fallback: { provider: "codex", template: "codex" },
+    };
+
+    const id = await orch.submit("Restricted audit", { cwd: "/work/ddu" });
+    const r = await orch.tick();
+    assert.deepEqual(r.dispatched, []);
+    assert.equal(hc.runs.length, 0);
+    assert.match(beads.issues.get(id)!.notes!, /\[orch\] preflight_waiting:/);
+  });
+
+  it("detects Claude interactive limit dialog and delivers prompt immediately after boot when ready", async () => {
+    assert.equal(
+      detectQuotaExhaustion(
+        "What do you want to do?\n ❯ 1. Stop and wait for limit to reset\n   2. Switch to usage credits",
+      ),
+      "claude_limit_dialog",
+    );
+    assert.equal(isPromptReady("Welcome back Kamil!\n❯\n  bypass permissions on"), true);
+    assert.equal(
+      isPromptReady("What do you want to do?\n ❯ 1. Stop and wait for limit to reset"),
+      false,
+    );
+
+    const { orch, beads, hc } = setup({ promptReadyWaitMs: 50 });
+    hc.nextFirstMessageSent = false;
+    hc.outputByAddr.set("t101", "Welcome back Kamil!\n❯\n");
+
+    const id = await orch.submit("Immediate prompt test", { cwd: "/work/app" });
+    await orch.tick();
+
+    // Prompt was delivered immediately inside launchSupervisor without waiting for a second tick!
+    assert.equal(hc.sent.length, 1);
+    assert.match(hc.sent[0]!.text, /Immediate prompt test/);
+    assert.match(beads.issues.get(id)!.notes!, /immediate post-boot delivery/);
   });
 });
