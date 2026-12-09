@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BeadsPort, Issue, Route, RouterPort, Target } from "./ports.js";
+import type { BeadsPort, HandoffPort, Issue, Route, RouterPort, Target } from "./ports.js";
 
 export const DEFAULT_SPLICEDOCK_URL =
   "https://splicedock-mcp.example.invalid/mcp?profile=workspace";
@@ -81,8 +81,10 @@ export class SplicedockBeads implements BeadsPort {
   async ready(a: { labels: string[]; limit: number }) {
     return asArray(await this.sd.call("beads__ready", { ...a, unassigned: true }));
   }
-  async list(a: { labels: string[]; status: string }) {
-    return asArray(await this.sd.call("beads__list", { ...a, limit: 100 }));
+  async list(a: { labels: string[]; status?: string }) {
+    const args: Record<string, unknown> = { labels: a.labels, limit: 100 };
+    if (a.status) args.status = a.status;
+    return asArray(await this.sd.call("beads__list", args));
   }
   async show(id: string) {
     return (await this.sd.call("beads__show", { issue_id: id })) as Issue;
@@ -144,5 +146,36 @@ export class UseJevRouter implements RouterPort {
       host: r.host,
       remote: r.host_routing?.remote === true,
     };
+  }
+}
+
+export class SplicedockHandoff implements HandoffPort {
+  constructor(private readonly sd: SplicedockClient) {}
+
+  async initThread(a: {
+    threadId: string;
+    cwd: string;
+    provider: string;
+    parentTerminal?: string;
+  }): Promise<void> {
+    await this.sd.call("herdr_handoff__handoff_init_thread", {
+      threadId: a.threadId,
+      cwd: a.cwd,
+      provider: a.provider,
+      ...(a.parentTerminal ? { parentTerminal: a.parentTerminal } : {}),
+    });
+  }
+
+  async getPromptContext(a: {
+    threadId: string;
+    cwd: string;
+    provider: string;
+  }): Promise<string | null> {
+    const res = (await this.sd.call("herdr_handoff__handoff_get_prompt_context", {
+      threadId: a.threadId,
+      cwd: a.cwd,
+      provider: a.provider,
+    })) as { injected?: boolean; additionalContext?: string | null };
+    return res?.injected && res.additionalContext ? res.additionalContext : null;
   }
 }

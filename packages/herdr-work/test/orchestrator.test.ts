@@ -8,12 +8,14 @@ import {
 } from "../src/orchestrator.js";
 import type {
   BeadsPort,
+  HandoffPort,
   HcPort,
   Issue,
   Route,
   RouterPort,
   TermInfo,
 } from "../src/ports.js";
+import { detectQuotaExhaustion } from "../src/quota.js";
 
 class FakeBeads implements BeadsPort {
   issues = new Map<string, Issue>();
@@ -31,9 +33,9 @@ class FakeBeads implements BeadsPort {
       .filter((i) => i.status === "open" && a.labels.every((l) => i.labels?.includes(l)))
       .slice(0, a.limit);
   }
-  async list(a: { labels: string[]; status: string }) {
+  async list(a: { labels: string[]; status?: string }) {
     return [...this.issues.values()].filter(
-      (i) => i.status === a.status && a.labels.every((l) => i.labels?.includes(l)),
+      (i) => (!a.status || i.status === a.status) && a.labels.every((l) => i.labels?.includes(l)),
     );
   }
   async show(id: string) {
@@ -74,6 +76,8 @@ class FakeRouter implements RouterPort {
 class FakeHc implements HcPort {
   terms = new Map<string, TermInfo>();
   runs: Array<{ template: string; name: string; cwd: string; parent?: string; prompt: string; labels: Record<string, string> }> = [];
+  killed: string[] = [];
+  outputByAddr = new Map<string, string>();
   output = "all green";
   private n = 0;
 
@@ -89,11 +93,31 @@ class FakeHc implements HcPort {
     this.terms.set(a.name, { address, name: a.name, state: "live", status: null, turn: 0, exitCode: null });
     return { address };
   }
-  async tail() {
-    return this.output;
+  async tail(address: string) {
+    return this.outputByAddr.get(address) ?? this.output;
+  }
+  async kill(address: string) {
+    this.killed.push(address);
+    for (const t of this.terms.values()) {
+      if (t.address === address) {
+        t.state = "finished";
+        t.exitCode = 143;
+      }
+    }
   }
   set(name: string, patch: Partial<TermInfo>) {
     Object.assign(this.terms.get(name)!, patch);
+  }
+}
+
+class FakeHandoff implements HandoffPort {
+  inits: Array<{ threadId: string; cwd: string; provider: string }> = [];
+  context = "<herdr_handoff_context>Prior supervisor progress</herdr_handoff_context>";
+  async initThread(a: { threadId: string; cwd: string; provider: string }) {
+    this.inits.push(a);
+  }
+  async getPromptContext() {
+    return this.context;
   }
 }
 
@@ -101,13 +125,20 @@ function setup(over: { maxParallel?: number; maxAttempts?: number; parentTermina
   const beads = new FakeBeads();
   const hc = new FakeHc();
   const router = new FakeRouter();
-  const orch = new Orchestrator(beads, router, hc, {
-    maxParallel: over.maxParallel ?? 3,
-    maxAttempts: over.maxAttempts ?? 3,
-    currentHost: "main-host",
-    parentTerminal: over.parentTerminal,
-  });
-  return { beads, hc, router, orch };
+  const handoff = new FakeHandoff();
+  const orch = new Orchestrator(
+    beads,
+    router,
+    hc,
+    {
+      maxParallel: over.maxParallel ?? 3,
+      maxAttempts: over.maxAttempts ?? 3,
+      currentHost: "main-host",
+      parentTerminal: over.parentTerminal,
+    },
+    handoff,
+  );
+  return { beads, hc, router, handoff, orch };
 }
 
 describe("herdr-work orchestrator", () => {
@@ -248,5 +279,52 @@ describe("herdr-work orchestrator", () => {
     assert.deepEqual(r.skipped, ["task-x"]);
     assert.equal(hc.runs.length, 0);
     assert.equal(beads.issues.get("task-x")!.status, "open");
+  });
+
+  it("detects quota exhaustion on a live supervisor, kills it, and swaps to another harness with Beads checkpoints + herdr-handoff", async () => {
+    assert.equal(detectQuotaExhaustion("You've hit your weekly limit · resets 2pm"), "claude_weekly_limit");
+    assert.equal(detectQuotaExhaustion("Error: insufficient_quota"), "openai_quota");
+    assert.equal(detectQuotaExhaustion("All tests passed"), null);
+
+    const { orch, beads, hc, handoff } = setup({ maxAttempts: 3, parentTerminal: "orch" });
+    const epicId = await orch.submit("Build OAuth2 login flow", { cwd: "/work/app" });
+    await orch.tick();
+
+    // Verify initial supervisor got atomic Beads subtask instructions & herdr-handoff init
+    assert.equal(hc.runs.length, 1);
+    assert.equal(hc.runs[0]!.labels["herdr.role"], "supervisor");
+    assert.match(hc.runs[0]!.prompt, new RegExp(`parent:${epicId}`));
+    assert.equal(handoff.inits.length, 1);
+
+    // Simulate supervisor creating 2 atomic subtasks: 1 closed checkpoint, 1 still open
+    beads.issues.set("sub-1", {
+      id: "sub-1",
+      title: "Add OAuth config schema",
+      status: "closed",
+      labels: [`parent:${epicId}`, "subtask"],
+    });
+    beads.issues.set("sub-2", {
+      id: "sub-2",
+      title: "Implement callback handler",
+      status: "open",
+      labels: [`parent:${epicId}`, "subtask"],
+    });
+
+    // Supervisor #1 (opencode) hits quota while still live
+    const term1 = hc.terms.get(hc.runs[0]!.name)!;
+    hc.outputByAddr.set(term1.address, "Error: You've hit your weekly limit · resets 2pm");
+
+    const swapReport = await orch.tick();
+    assert.deepEqual(swapReport.swappedOnQuota, [epicId]);
+    assert.deepEqual(swapReport.retried, [epicId]);
+    assert.deepEqual(hc.killed, [term1.address]);
+
+    // Replacement supervisor launched on a DIFFERENT harness (codex) with Beads checkpoints + handoff
+    assert.equal(hc.runs.length, 2);
+    assert.equal(hc.runs[1]!.template, "codex");
+    assert.match(hc.runs[1]!.prompt, /PRZEJĘCIE NADZORU/);
+    assert.match(hc.runs[1]!.prompt, /✓ sub-1: Add OAuth config schema/);
+    assert.match(hc.runs[1]!.prompt, /○ sub-2: Implement callback handler/);
+    assert.match(hc.runs[1]!.prompt, /Prior supervisor progress/);
   });
 });

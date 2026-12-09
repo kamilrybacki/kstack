@@ -17,7 +17,7 @@ export interface BeadsPort {
     labels: string[];
   }): Promise<string>;
   ready(a: { labels: string[]; limit: number }): Promise<Issue[]>;
-  list(a: { labels: string[]; status: string }): Promise<Issue[]>;
+  list(a: { labels: string[]; status?: string }): Promise<Issue[]>;
   show(id: string): Promise<Issue>;
   /** Atomic claim (CAS). Throws when somebody else already holds the task. */
   claim(id: string): Promise<void>;
@@ -72,6 +72,21 @@ export interface HcPort {
     parent?: string;
   }): Promise<{ address: string }>;
   tail(address: string, lines: number): Promise<string>;
+  kill(address: string): Promise<void>;
+}
+
+export interface HandoffPort {
+  initThread(a: {
+    threadId: string;
+    cwd: string;
+    provider: string;
+    parentTerminal?: string;
+  }): Promise<void>;
+  getPromptContext(a: {
+    threadId: string;
+    cwd: string;
+    provider: string;
+  }): Promise<string | null>;
 }
 
 export interface OrchestratorConfig {

@@ -73,4 +73,8 @@ export class HcCli implements HcPort {
     const out = await this.exec(["read", address]);
     return out.split("\n").slice(-lines).join("\n");
   }
+
+  async kill(address: string): Promise<void> {
+    await this.exec(["kill", address]);
+  }
 }

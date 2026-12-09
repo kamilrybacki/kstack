@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { HcCli, resolveHc } from "./hc.js";
 import { decodeDescription, Orchestrator, ORCH_LABEL } from "./orchestrator.js";
 import type { OrchestratorConfig } from "./ports.js";
-import { SplicedockBeads, SplicedockClient, UseJevRouter } from "./splicedock.js";
+import { SplicedockBeads, SplicedockClient, SplicedockHandoff, UseJevRouter } from "./splicedock.js";
 import { runTui } from "./tui.js";
 
 const execFileP = promisify(execFile);
@@ -56,7 +56,12 @@ function build(over: Partial<OrchestratorConfig> = {}) {
     currentHost: process.env.WORK_HOST ?? "main-host",
     ...over,
   };
-  return { beads, hc, cfg, orch: new Orchestrator(beads, new UseJevRouter(sd), hc, cfg) };
+  return {
+    beads,
+    hc,
+    cfg,
+    orch: new Orchestrator(beads, new UseJevRouter(sd), hc, cfg, new SplicedockHandoff(sd)),
+  };
 }
 
 function checkDir(dir: string): string {

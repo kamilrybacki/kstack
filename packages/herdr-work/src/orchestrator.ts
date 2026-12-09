@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type {
   BeadsPort,
+  HandoffPort,
   HcPort,
   Issue,
   OrchestratorConfig,
@@ -9,6 +10,7 @@ import type {
   Target,
   TermInfo,
 } from "./ports.js";
+import { detectQuotaExhaustion } from "./quota.js";
 
 export const ORCH_LABEL = "orch";
 
@@ -62,17 +64,51 @@ function parseRoute(notes: string | null | undefined): Route | null {
   }
 }
 
+function parseUsedProviders(notes: string | null | undefined): Set<string> {
+  const used = new Set<string>();
+  for (const line of (notes ?? "").split("\n")) {
+    const m = /\[orch\] dispatched attempt=\d+(?: role=\S+)? provider=([a-z0-9._-]+)/.exec(line);
+    if (m?.[1]) used.add(m[1]);
+  }
+  return used;
+}
+
+function pickNextTarget(
+  route: Route | null,
+  attempt: number,
+  maxAttempts: number,
+  usedProviders: Set<string>,
+  preferDistinctProvider: boolean,
+): Target | undefined {
+  if (attempt >= maxAttempts) return undefined;
+  const plan = [route?.target, route?.fallback, route?.escalate].filter(Boolean) as Target[];
+  if (preferDistinctProvider) {
+    const distinct = plan.find((t) => !usedProviders.has(t.provider));
+    if (distinct) return distinct;
+  }
+  return plan[attempt];
+}
+
 export interface TickReport {
   dispatched: string[];
   completed: string[];
   retried: string[];
+  swappedOnQuota: string[];
   failed: string[];
   released: string[];
   skipped: string[];
 }
 
 export function emptyReport(): TickReport {
-  return { dispatched: [], completed: [], retried: [], failed: [], released: [], skipped: [] };
+  return {
+    dispatched: [],
+    completed: [],
+    retried: [],
+    swappedOnQuota: [],
+    failed: [],
+    released: [],
+    skipped: [],
+  };
 }
 
 type Verdict = "running" | "done" | "failed" | "blocked";
@@ -85,15 +121,42 @@ function verdict(t: TermInfo): Verdict {
   return "running";
 }
 
+function formatBeadsCheckpoints(parentId: string, subtasks: Issue[]): string {
+  if (subtasks.length === 0) {
+    return `Brak jeszcze utworzonych subtasków w Beads dla parent:${parentId}. Sprawdź git status/diff i utwórz atomowe subtaski przed dalszą pracą.`;
+  }
+  const closed = subtasks.filter((s) => s.status === "closed");
+  const inProg = subtasks.filter((s) => s.status === "in_progress");
+  const open = subtasks.filter((s) => s.status === "open" || s.status === "blocked");
+
+  const lines: string[] = [
+    `Stan checkpointów w Beads (parent:${parentId} — ${closed.length}/${subtasks.length} zamkniętych):`,
+  ];
+  if (closed.length > 0) {
+    lines.push("  [DONE — NIE powtarzaj]:");
+    for (const s of closed) lines.push(`    ✓ ${s.id}: ${s.title}`);
+  }
+  if (inProg.length > 0) {
+    lines.push("  [IN_PROGRESS — zweryfikuj stan w repo i dokończ]:");
+    for (const s of inProg) lines.push(`    ● ${s.id}: ${s.title}`);
+  }
+  if (open.length > 0) {
+    lines.push("  [OPEN — kolejne do delegowania]:");
+    for (const s of open) lines.push(`    ○ ${s.id}: ${s.title}`);
+  }
+  return lines.join("\n");
+}
+
 export class Orchestrator {
   constructor(
     private readonly beads: BeadsPort,
     private readonly router: RouterPort,
     private readonly hc: HcPort,
     private readonly cfg: OrchestratorConfig,
+    private readonly handoff?: HandoffPort,
   ) {}
 
-  /** The single entry point: a plain-language request becomes a queued Beads task. */
+  /** The single entry point: a plain-language request becomes a queued Beads epic/task. */
   async submit(
     text: string,
     opts: { cwd: string; priority?: number; review?: boolean },
@@ -110,7 +173,14 @@ export class Orchestrator {
     });
   }
 
-  /** One reconciliation pass. Safe to run repeatedly and after a restart: all state lives in Beads + hc. */
+  /**
+   * One reconciliation pass.
+   * The deterministic daemon does NOT decompose or execute work itself:
+   * - picks a supervisor model based on current limits (`use_jev__route_task`)
+   * - launches the supervisor agent (which breaks the task into atomic Beads subtasks and delegates them)
+   * - monitors ONLY whether the supervisor finished, failed, or hit a quota/rate limit
+   * - on quota exhaustion or crash, swaps to another available supervisor harness with Beads checkpoints + herdr-handoff context
+   */
   async tick(): Promise<TickReport> {
     const report = emptyReport();
     const terminals = await this.hc.list();
@@ -140,10 +210,17 @@ export class Orchestrator {
     const latest = mine.at(-1);
 
     if (!latest) {
-      // Claimed but never launched (daemon died in between): hand it back to the queue.
-      await this.beads.note(issue.id, "[orch] released: claimed but no terminal was started");
+      await this.beads.note(issue.id, "[orch] released: claimed but no supervisor terminal was started");
       await this.beads.update(issue.id, { status: "open" });
       report.released.push(issue.id);
+      return;
+    }
+
+    // Always inspect recent terminal output to catch quota/rate-limit exhaustion even while terminal stays live!
+    const tail = (await this.hc.tail(latest.t.address, 25).catch(() => "")).trim();
+    const quotaHit = detectQuotaExhaustion(tail);
+    if (quotaHit) {
+      await this.swapSupervisor(issue, latest, `quota_exhausted:${quotaHit}`, true, report);
       return;
     }
 
@@ -156,7 +233,7 @@ export class Orchestrator {
       if (!(full.notes ?? "").includes(marker)) {
         await this.beads.note(
           issue.id,
-          `${marker} terminal=${latest.t.address}: the agent needs a person (hc attach ${latest.t.address})`,
+          `${marker} terminal=${latest.t.address}: supervisor needs a person (hc attach ${latest.t.address})`,
         );
       }
       return;
@@ -166,37 +243,70 @@ export class Orchestrator {
     const { text, meta } = decodeDescription(full.description);
 
     if (v === "done") {
-      const out = (await this.hc.tail(latest.t.address, 15).catch(() => "")).trim();
-      if (out) await this.beads.note(issue.id, `[orch] result (terminal ${latest.t.address}):\n${out.slice(-1500)}`);
-      await this.beads.close(issue.id, `done by ${latest.t.name} (attempt ${latest.attempt})`);
+      if (tail) {
+        await this.beads.note(
+          issue.id,
+          `[orch] result (supervisor ${latest.t.address}):\n${tail.slice(-1500)}`,
+        );
+      }
+      await this.beads.close(issue.id, `done by supervisor ${latest.t.name} (attempt ${latest.attempt})`);
       report.completed.push(issue.id);
       if (meta?.review) await this.queueReview(issue, text, meta);
       return;
     }
 
-    // failed
+    // Failed (non-zero exit or error status) -> swap supervisor to next model/harness
+    await this.swapSupervisor(issue, latest, `supervisor_failed`, false, report);
+  }
+
+  private async swapSupervisor(
+    issue: Issue,
+    latest: { t: TermInfo; attempt: number },
+    reason: string,
+    isQuota: boolean,
+    report: TickReport,
+  ): Promise<void> {
+    if (latest.t.state === "live") {
+      await this.hc.kill(latest.t.address).catch(() => {});
+    }
+
+    const full = await this.beads.show(issue.id);
+    const { text, meta } = decodeDescription(full.description);
     const route = parseRoute(full.notes);
-    const plan = [route?.target, route?.fallback, route?.escalate].filter(Boolean) as Target[];
-    const next = latest.attempt < this.cfg.maxAttempts ? plan[latest.attempt] : undefined;
+    const usedProviders = parseUsedProviders(full.notes);
+    const next = pickNextTarget(
+      route,
+      latest.attempt,
+      this.cfg.maxAttempts,
+      usedProviders,
+      isQuota,
+    );
+
     if (!next || !meta) {
-      await this.beads.note(issue.id, `[orch] failed after ${latest.attempt} attempt(s); needs a person (terminal ${latest.t.address})`);
+      await this.beads.note(
+        issue.id,
+        `[orch] supervisor stopped (${reason}) after ${latest.attempt} attempt(s); no fallback model left (terminal ${latest.t.address})`,
+      );
       await this.beads.update(issue.id, { status: "blocked" });
       report.failed.push(issue.id);
       return;
     }
+
     await this.beads.note(
       issue.id,
-      `[orch] attempt ${latest.attempt} failed (terminal ${latest.t.address}); retrying on ${next.provider}`,
+      `[orch] supervisor_swap reason=${reason} attempt=${latest.attempt}->${latest.attempt + 1} next_provider=${next.provider} old_terminal=${latest.t.address}`,
     );
-    await this.launch(issue.id, text, meta, next, latest.attempt + 1);
+
+    await this.launchSupervisor(issue.id, text, meta, next, latest.attempt + 1, reason);
     report.retried.push(issue.id);
+    if (isQuota) report.swappedOnQuota.push(issue.id);
   }
 
   private async dispatchNew(candidate: Issue, report: TickReport): Promise<void> {
     try {
       await this.beads.claim(candidate.id);
     } catch {
-      report.skipped.push(candidate.id); // someone else got it
+      report.skipped.push(candidate.id);
       return;
     }
     const full = await this.beads.show(candidate.id);
@@ -213,25 +323,87 @@ export class Orchestrator {
     if (route.remote) {
       await this.beads.note(
         candidate.id,
-        `[orch] use-jev prefers host ${route.host}, no remote machine is registered in hc: running on ${this.cfg.currentHost}`,
+        `[orch] use-jev prefers host ${route.host}, no remote machine registered in hc: running supervisor on ${this.cfg.currentHost}`,
       );
     }
-    await this.launch(candidate.id, text, meta, route.target, 1);
+    await this.launchSupervisor(candidate.id, text, meta, route.target, 1, null);
     report.dispatched.push(candidate.id);
   }
 
-  private async launch(
+  private async launchSupervisor(
     id: string,
     text: string,
     meta: TaskMeta,
     target: Target,
     attempt: number,
+    takeoverReason: string | null,
   ): Promise<void> {
     const name = terminalName(id, attempt);
-    const prompt =
-      `${text}\n\n---\nOrchestrator task ${id} (attempt ${attempt}). Work in ${meta.cwd}. ` +
-      `When finished, end your last message with a short summary of what changed and what you verified.`;
     const proj = basename(meta.cwd).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+
+    // 1. Ensure logical herdr-handoff thread exists (threadId = taskId)
+    if (this.handoff) {
+      await this.handoff
+        .initThread({
+          threadId: id,
+          cwd: meta.cwd,
+          provider: target.provider,
+          parentTerminal: this.cfg.parentTerminal,
+        })
+        .catch(() => {});
+    }
+
+    // 2. On supervisor takeover (attempt > 1), gather Beads checkpoints + herdr-handoff delta
+    let prompt: string;
+    if (attempt === 1) {
+      prompt = [
+        `Jesteś AGENTEM NADZORUJĄCYM (Supervisor) dla zadania ${id} w projekcie ${meta.cwd}.`,
+        ``,
+        `## Pierwotne zlecenie`,
+        text,
+        ``,
+        `## Obowiązkowy protokół pracy (Beads + atomowe checkpointy + delegacja)`,
+        `1. Rozbij zlecenie na BARDZO MAŁE, atomowe subtaski w Beads za pomocą \`beads__create\` z etykietami \`["parent:${id}", "subtask"]\` oraz zależnościami \`deps\`. Każdy subtask ma być na tyle mały, żeby w razie wyczerpania limitu kolejny agent mógł natychmiast przejąć pracę od ostatniego checkpointu.`,
+        `2. Deleguj poszczególne subtaski do workerów (sprawdź model przez \`use_jev__route_task\` i odpalaj przez \`hc run --bg --cwd ${meta.cwd} ...\`, używaj \`hc wait --children\` zamiast pollingu).`,
+        `3. Po KAŻDYM ukończonym subtasku natychmiast zapisz checkpoint:`,
+        `   - zamknij subtask przez \`beads__close\` z krótkim podsumowaniem zmian i testów,`,
+        `   - dopisz stan postępu do zadania nadrzędnego \`${id}\` przez \`beads__note\`,`,
+        `   - zapisz turę w \`herdr_handoff__handoff_record_turn\` (threadId: "${id}", provider: "${target.provider}", cwd: "${meta.cwd}").`,
+        `4. Gdy wszystkie subtaski są zamknięte i zweryfikowane, zakończ ostatnią wiadomość zwięzłym podsumowaniem co zostało zmienione i sprawdzone.`,
+      ].join("\n");
+    } else {
+      const subtasks = await this.beads
+        .list({ labels: [`parent:${id}`] })
+        .catch(() => [] as Issue[]);
+      const checkpointSummary = formatBeadsCheckpoints(id, subtasks);
+      const handoffCtx = this.handoff
+        ? await this.handoff
+            .getPromptContext({
+              threadId: id,
+              cwd: meta.cwd,
+              provider: target.provider,
+            })
+            .catch(() => null)
+        : null;
+
+      prompt = [
+        `PRZEJĘCIE NADZORU (Supervisor Takeover, próba #${attempt}, powód: ${takeoverReason ?? "failover"}) dla zadania ${id} w ${meta.cwd}.`,
+        `Poprzedni agent nadzorujący został podmieniony (limit / błąd). Twoim zadaniem jest zebrać stan dotychczasowych prac i kontynuować DOKŁADNIE od ostatniego checkpointu bez powtarzania ukończonych kroków.`,
+        ``,
+        `## Pierwotne zlecenie`,
+        text,
+        ``,
+        `## Checkpointy w Beads`,
+        checkpointSummary,
+        ...(handoffCtx ? ["", "## Kontekst przekazany przez herdr-handoff", handoffCtx] : []),
+        ``,
+        `## Jak kontynuować`,
+        `1. Zweryfikuj stan w repo (\`git status\`, \`git diff\`) i pełną listę subtasków (\`beads__list\` z \`labels: ["parent:${id}"]\`).`,
+        `2. NIE powtarzaj zamkniętych subtasków (✓). Dokończ ewentualny subtask \`in_progress\` i deleguj kolejne otwarte subtaski (lub rozbij pozostałą pracę na atomowe subtaski z \`labels: ["parent:${id}", "subtask"]\`).`,
+        `3. Po każdym subtasku aktualizuj checkpoint (\`beads__close\` + \`beads__note\` na \`${id}\` + \`herdr_handoff__handoff_record_turn\` z \`threadId: "${id}"\`).`,
+      ].join("\n");
+    }
+
     const { address } = await this.hc.run({
       template: target.template,
       prompt,
@@ -240,14 +412,16 @@ export class Orchestrator {
       labels: {
         "herdr.task": id,
         "herdr.orch": "1",
+        "herdr.role": "supervisor",
         "herdr.provider": target.provider,
         ...(proj ? { "herdr.project": proj } : {}),
       },
       parent: this.cfg.parentTerminal,
     });
+
     await this.beads.note(
       id,
-      `[orch] dispatched attempt=${attempt} provider=${target.provider} template=${target.template}` +
+      `[orch] dispatched attempt=${attempt} role=supervisor provider=${target.provider} template=${target.template}` +
         `${target.model ? ` model=${target.model}` : ""} terminal=${address} name=${name}`,
     );
   }
