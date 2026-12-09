@@ -38,7 +38,7 @@ export class HcCli implements HcPort {
   constructor(private readonly bin: string = resolveHc()) {}
 
   private async exec(args: string[]): Promise<string> {
-    const { stdout } = await execFileP(this.bin, args, { maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
+    const { stdout } = await execFileP(this.bin, args, { maxBuffer: 8 * 1024 * 1024, timeout: 90_000 });
     return stdout;
   }
 
