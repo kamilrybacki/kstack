@@ -23,3 +23,58 @@ def test_subscribe_accepts_dns_host_id(tmp_path):
     store = tmp_path / 'store'
     assert main(['subscribe', '--store', str(store), '--host', 'main-host', '--harnesses', 'claude,codex']) == 0
     assert FileStore(store).get('main-host')['subscription']['harnesses'] == ['claude', 'codex']
+
+
+TOKEN = 'fake-token-0123456789'
+
+
+@pytest.fixture
+def kube(tmp_path, monkeypatch):
+    """Point --store-kind kube at a FakeKube; the CLI builds the store through __main__.KubeStore."""
+    from kstack_hub import __main__ as cli
+    from kstack_hub.kubestore import KubeStore
+    from kube_fake import FakeKube
+    sa = tmp_path / 'sa'
+    sa.mkdir()
+    (sa / 'token').write_text(TOKEN)
+    (sa / 'namespace').write_text('kstack-hub\n')
+    with FakeKube(TOKEN) as fake:
+        monkeypatch.setattr(cli, 'KubeStore',
+                            lambda namespace=None: KubeStore(namespace=namespace, base_url=fake.url, sa_dir=sa))
+        yield fake
+
+
+def test_subscribe_and_state_with_kube_store(kube, capsys):
+    assert main(['subscribe', '--store-kind', 'kube', '--namespace', 'other-ns', '--host', 'main-host',
+                 '--harnesses', 'claude']) == 0
+    assert ('other-ns', 'main-host') in kube.objects
+    assert main(['state', '--store-kind', 'kube', '--namespace', 'other-ns', '--host', 'main-host']) == 0
+    assert '"claude"' in capsys.readouterr().out
+
+
+def test_kube_store_namespace_defaults_to_service_account(kube):
+    assert main(['subscribe', '--store-kind', 'kube', '--host', 'main-host', '--harnesses', 'claude']) == 0
+    assert ('kstack-hub', 'main-host') in kube.objects
+
+
+def test_store_kind_from_environment(kube, monkeypatch):
+    monkeypatch.setenv('KSTACK_HUB_STORE_KIND', 'kube')
+    monkeypatch.setenv('KSTACK_HUB_NAMESPACE', 'env-ns')
+    assert main(['subscribe', '--host', 'main-host', '--harnesses', 'claude']) == 0
+    assert ('env-ns', 'main-host') in kube.objects
+
+
+def test_kube_store_rejects_store_path(tmp_path, capsys):
+    code = main(['state', '--store-kind', 'kube', '--store', str(tmp_path / 'store')])
+    assert code == 1
+    assert '--store' in capsys.readouterr().err
+
+
+def test_file_store_requires_store_path(capsys):
+    assert main(['state', '--store-kind', 'file']) == 1
+    assert '--store' in capsys.readouterr().err
+
+
+def test_namespace_only_with_kube_store(tmp_path, capsys):
+    assert main(['state', '--store', str(tmp_path / 'store'), '--namespace', 'other-ns']) == 1
+    assert '--namespace' in capsys.readouterr().err

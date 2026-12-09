@@ -13,10 +13,32 @@ from .inventory import load_inventory
 from .push import DEFAULT_TIMEOUT
 from .reconcile import OK_STATUSES, reconcile as run_reconcile
 from .sign import sign
+from .kubestore import KubeStore
 from .store import FileStore, utc_now
 from kstack_apply import protocol
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def _store_args(parser):
+    parser.add_argument('--store-kind', choices=('file', 'kube'),
+                        default=os.environ.get('KSTACK_HUB_STORE_KIND') or 'file')
+    parser.add_argument('--store', help='file store directory (--store-kind file)')
+    parser.add_argument('--namespace', default=os.environ.get('KSTACK_HUB_NAMESPACE') or None,
+                        help='namespace of the KstackSubscription objects (--store-kind kube); '
+                             'defaults to the service account namespace')
+
+
+def _open_store(args):
+    if args.store_kind == 'kube':
+        if args.store:
+            raise HubError('--store is only for --store-kind file')
+        return KubeStore(namespace=args.namespace)
+    if args.namespace is not None:
+        raise HubError('--namespace is only for --store-kind kube')
+    if not args.store:
+        raise HubError('--store is required with --store-kind file')
+    return FileStore(args.store)
 
 
 def _parser():
@@ -32,7 +54,7 @@ def _parser():
     render.add_argument('--out', help='output file; stdout when omitted')
     rec = sub.add_parser('reconcile', help='push the rendered bundle to every enabled subscription (one shot)')
     rec.add_argument('--inventory', required=True)
-    rec.add_argument('--store', required=True)
+    _store_args(rec)
     rec.add_argument('--repo', default=str(REPO))
     rec.add_argument('--source-sha', required=True)
     rec.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
@@ -41,10 +63,10 @@ def _parser():
     rec.add_argument('--issued-at')
     rec.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT)
     state = sub.add_parser('state', help='print stored subscription state')
-    state.add_argument('--store', required=True)
+    _store_args(state)
     state.add_argument('--host')
     subscribe = sub.add_parser('subscribe', help='create or update a subscription')
-    subscribe.add_argument('--store', required=True)
+    _store_args(subscribe)
     subscribe.add_argument('--host', required=True)
     subscribe.add_argument('--harnesses', required=True, help='comma-separated harness names')
     subscribe.add_argument('--disable', action='store_true')
@@ -94,8 +116,8 @@ def reconcile(args):
         raise HubError('a signing key is required (--signing-key or KSTACK_HUB_SIGNING_KEY)')
     if not args.ssh_key:
         raise HubError('an SSH key is required (--ssh-key or KSTACK_HUB_SSH_KEY)')
+    store = _open_store(args)
     inventory = load_inventory(args.inventory)
-    store = FileStore(args.store)
     ctx = {'repo': args.repo, 'source_sha': args.source_sha, 'signing_key': args.signing_key,
            'ssh_key': args.ssh_key, 'issued_at': args.issued_at or utc_now(), 'timeout': args.timeout,
            'env': dict(os.environ)}
@@ -107,7 +129,7 @@ def reconcile(args):
 
 
 def state(args):
-    store = FileStore(args.store)
+    store = _open_store(args)
     if args.host:
         view = store.get(args.host)
         if view is None:
@@ -119,7 +141,7 @@ def state(args):
 
 def subscribe(args):
     harnesses = [h.strip() for h in args.harnesses.split(',') if h.strip()]
-    FileStore(args.store).set_subscription(args.host, harnesses, enabled=not args.disable)
+    _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable)
 
 
 COMMANDS = {'render': render, 'inspect': inspect, 'reconcile': reconcile, 'state': state, 'subscribe': subscribe}
