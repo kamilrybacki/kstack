@@ -190,7 +190,7 @@ def test_every_written_state_matches_crd(tmp_path, store):
     assert_conforms(directory, 'main-host')
     generation = store.allocate('main-host', D1, SHA, 'apply', NOW)
     assert_conforms(directory, 'main-host')
-    store.record_result('main-host', generation, {'status': 'applied', 'digest': D1})
+    store.record_result('main-host', generation, {'status': 'applied', 'digest': D1, 'fingerprint': D2})
     assert_conforms(directory, 'main-host')
     generation = store.allocate('main-host', D2, SHA, 'apply', NOW)
     store.record_result('main-host', generation, {'status': 'unknown', 'error': {'code': 'unknown', 'message': 'm'}})

@@ -60,6 +60,7 @@
                     "properties": {
                       "generation": {"type": "integer", "minimum": 1},
                       "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                      "fingerprint": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                       "at": {"type": "string"}
                     }
                   },
