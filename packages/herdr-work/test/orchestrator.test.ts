@@ -23,8 +23,11 @@ import type {
 import {
   detectInteractiveMenu,
   detectQuotaExhaustion,
+  formatLimitsText,
+  formatResetIn,
   getExhaustedProviders,
   isPromptReady,
+  readQuotaSnapshot,
 } from "../src/quota.js";
 
 class FakeBeads implements BeadsPort {
@@ -444,6 +447,12 @@ describe("herdr-work orchestrator", () => {
     const exhausted = getExhaustedProviders({ cachePath, nowMs: Date.parse("2026-12-09T12:00:00Z") });
     assert.equal(exhausted.has("claude"), true);
     assert.match(exhausted.get("claude")!, /weekly 100% used/);
+
+    const snap = readQuotaSnapshot(cachePath);
+    assert.equal(snap?.providers.length, 1);
+    const formatted = formatLimitsText(snap, Date.parse("2026-12-09T12:00:00Z"));
+    assert.match(formatted, /100%/);
+    assert.equal(formatResetIn("2026-12-09T13:15:00Z", Date.parse("2026-12-09T12:00:00Z")), "za 1h 15m");
 
     const { orch, beads, hc, router } = setup({
       quota: { exhausted: () => exhausted },

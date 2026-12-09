@@ -8,6 +8,12 @@ import {
   resolveProjectRef,
   type ProjectEntry,
 } from "./projects.js";
+import {
+  formatResetIn,
+  readQuotaSnapshot,
+  refreshQuotaSnapshot,
+  type QuotaSnapshot,
+} from "./quota.js";
 
 // ANSI helpers (zero runtime dependencies, works cleanly in hc + Ovis xterm.js)
 const ESC = "\x1b[";
@@ -101,14 +107,16 @@ export async function runTui(deps: {
   let projects: ProjectEntry[] = discoverProjects([cwd]);
   let rows: TaskRow[] = [];
   let selectedIdx = 0;
-  let mode: "input" | "list" | "project" = "input";
+  let mode: "input" | "list" | "project" | "limits" = "input";
   let inputBuf = "";
   let projQuery = "";
   let projIdx = 0;
   let atIdx = 0;
   let atDismissed = false;
   let pendingCancelId: string | null = null;
-  let toast = "Wpisz zadanie (lub @projekt) i Enter  •  Ctrl+G / /p: projekt  •  Tab: lista (x: anuluj)  •  /help";
+  let quotaSnap: QuotaSnapshot | null = readQuotaSnapshot();
+  let quotaRefreshing = false;
+  let toast = "Wpisz zadanie (lub @projekt) • Ctrl+G: projekt • /limits (l): limity • Tab: lista (x: anuluj) • /help";
   let toastIsError = false;
   let lastSync = "—";
   let selectedTail = "";
@@ -159,13 +167,72 @@ export async function runTui(deps: {
         ? `${FG.brightGreen}[INPUT]${RESET}`
         : mode === "project"
           ? `${FG.magenta}[PROJEKT]${RESET}`
-          : `${FG.brightCyan}[LISTA]${RESET}`;
+          : mode === "limits"
+            ? `${FG.yellow}[LIMITY]${RESET}`
+            : `${FG.brightCyan}[LISTA]${RESET}`;
     const activeProj = basename(cwd) || cwd;
     const sub =
       ` ${modeTag}  ${FG.gray}projekt:${RESET} ${BOLD}${FG.magenta}${activeProj}${RESET} ` +
       `${FG.gray}(${trunc(cwd, Math.max(12, cols - 32 - activeProj.length))})${RESET}`;
     lines.push(padRight(sub, cols));
     lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+
+    // Limits / Quotas full-panel view
+    if (mode === "limits") {
+      const snap = quotaSnap;
+      const snapTime = snap?.generatedAt ? snap.generatedAt.replace("T", " ").slice(0, 19) + " UTC" : "brak";
+      const statusTxt = quotaRefreshing
+        ? `${FG.yellow}Odświeżam przez quota-axi...${RESET}`
+        : `${FG.gray}snapshot: ${snapTime}  •  r: odśwież na żywo  •  Esc / l: wróć${RESET}`;
+      lines.push(` ${BOLD}${FG.yellow}Limity providerów${RESET}  ${statusTxt}`);
+      lines.push("");
+
+      const bodyH = Math.max(4, totalRows - 7);
+      const bodyLines: string[] = [];
+      if (!snap || snap.providers.length === 0) {
+        bodyLines.push(` ${FG.gray}Brak danych z quota-axi (~/.cache/quota-axi/quotas.json). Naciśnij 'r' aby odświeżyć.${RESET}`);
+      } else {
+        const nowMs = Date.now();
+        for (const p of snap.providers) {
+          const plan = p.plan ? `${FG.gray} (${p.plan})${RESET}` : "";
+          const badge =
+            p.status === "fresh"
+              ? `${FG.brightGreen}● fresh${RESET}`
+              : p.status === "auth_required"
+                ? `${FG.gray}○ ${p.error ?? "auth_required"}${RESET}`
+                : `${FG.yellow}▲ ${p.status}${p.error ? `: ${p.error}` : ""}${RESET}`;
+          bodyLines.push(` ${BOLD}${FG.white}${p.label}${RESET}${plan}  ${badge}`);
+
+          if (p.windows.length === 0) {
+            bodyLines.push(`   ${FG.gray}— brak aktywnych okien limitów${RESET}`);
+          } else {
+            for (const w of p.windows) {
+              const pct =
+                w.percentUsed ?? (w.percentRemaining !== null ? 100 - w.percentRemaining : 0);
+              const barW = 16;
+              const filled = Math.round((Math.max(0, Math.min(100, pct)) / 100) * barW);
+              const barColor = pct >= 90 ? FG.red : pct >= 70 ? FG.yellow : FG.brightGreen;
+              const bar = `${barColor}${"█".repeat(filled)}${FG.gray}${"░".repeat(barW - filled)}${RESET}`;
+              const resetStr = formatResetIn(w.resetsAt, nowMs);
+              const resetPart = resetStr ? `  ${FG.gray}(reset ${resetStr})${RESET}` : "";
+              bodyLines.push(
+                `   ${padRight(`${FG.white}${trunc(w.label, 14)}${RESET}`, 14)} ${bar} ${barColor}${String(pct).padStart(3)}%${RESET}${resetPart}`,
+              );
+            }
+          }
+          bodyLines.push("");
+        }
+      }
+
+      for (let i = 0; i < bodyH; i++) {
+        lines.push(bodyLines[i] ?? "");
+      }
+      lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+      const footer = ` ${FG.gray}Preflight orkiestratora automatycznie pomija providerów z oknem session/weekly ≥98%.${RESET}`;
+      lines.push(padRight(footer, cols));
+      stdout.write(`${HIDE_CURSOR}${CLEAR}${lines.slice(0, totalRows).join("\n")}`);
+      return;
+    }
 
     // Project picker full-panel view
     if (mode === "project") {
@@ -429,8 +496,14 @@ export async function runTui(deps: {
         return;
       }
       if (line === "/help") {
-        toast = "@projekt: podpowiedzi • Ctrl+G / /p: projekt • /cancel [id]: zatrzymaj • /tail • /r • !review • Tab: lista (x: anuluj)";
+        toast = "@projekt • Ctrl+G: projekt • /limits (l): limity • /cancel [id]: zatrzymaj • /tail • /r • !review • Tab: lista (x: anuluj)";
         toastIsError = false;
+        render();
+        return;
+      }
+      if (line === "/limits" || line === "/quotas" || line === "/l") {
+        quotaSnap = readQuotaSnapshot();
+        mode = "limits";
         render();
         return;
       }
@@ -551,6 +624,30 @@ export async function runTui(deps: {
         mode = "project";
       }
       render();
+      return;
+    }
+
+    if (mode === "limits") {
+      if (s === "\x1b" || s === "q" || s === "l" || s === "\t") {
+        mode = "input";
+        render();
+        return;
+      }
+      if (s === "r" && !quotaRefreshing) {
+        quotaRefreshing = true;
+        render();
+        void refreshQuotaSnapshot()
+          .then((snap) => {
+            quotaSnap = snap;
+            quotaRefreshing = false;
+            render();
+          })
+          .catch(() => {
+            quotaRefreshing = false;
+            render();
+          });
+        return;
+      }
       return;
     }
 
@@ -704,6 +801,12 @@ export async function runTui(deps: {
         render();
         return;
       }
+      if (s === "l") {
+        quotaSnap = readQuotaSnapshot();
+        mode = "limits";
+        render();
+        return;
+      }
       if (s === "i" || s === "n") {
         mode = "input";
         render();
@@ -783,5 +886,132 @@ export async function runTui(deps: {
 
   render();
   void refresh(false);
+  await donePromise;
+}
+
+/** Standalone live-refreshing ANSI dashboard for the pinned `⚡ Limity` tab in Ovis. */
+export async function runLimitsTui(): Promise<void> {
+  const stdout = process.stdout;
+  const stdin = process.stdin;
+  let snap: QuotaSnapshot | null = readQuotaSnapshot();
+  let refreshing = false;
+  let disposed = false;
+
+  function render(): void {
+    if (disposed) return;
+    const cols = Math.max(48, stdout.columns || 100);
+    const totalRows = Math.max(16, stdout.rows || 30);
+    const lines: string[] = [];
+
+    const titleLeft = `${BOLD}${FG.yellow} ⚡ PROVIDER LIMITS${RESET}`;
+    const snapTime = snap?.generatedAt ? snap.generatedAt.replace("T", " ").slice(0, 19) + " UTC" : "brak";
+    const right = refreshing
+      ? `${FG.yellow}odświeżam quota-axi...${RESET} `
+      : `${FG.gray}snapshot ${snapTime}${RESET} `;
+    const gap = Math.max(1, cols - visLen(titleLeft) - visLen(right));
+    lines.push(`${BG.header}${titleLeft}${" ".repeat(gap)}${right}${RESET}`);
+    lines.push(
+      padRight(
+        ` ${FG.gray}r: odśwież na żywo (quota-axi)  •  auto-sync co 60s  •  preflight pomija ≥98%${RESET}`,
+        cols,
+      ),
+    );
+    lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+
+    const bodyLines: string[] = [""];
+    if (!snap || snap.providers.length === 0) {
+      bodyLines.push(` ${FG.gray}Brak danych z quota-axi (~/.cache/quota-axi/quotas.json). Naciśnij 'r' aby pobrać.${RESET}`);
+    } else {
+      const nowMs = Date.now();
+      for (const p of snap.providers) {
+        const plan = p.plan ? `${FG.gray} (${p.plan})${RESET}` : "";
+        const badge =
+          p.status === "fresh"
+            ? `${FG.brightGreen}● fresh${RESET}`
+            : p.status === "auth_required"
+              ? `${FG.gray}○ ${p.error ?? "auth_required"}${RESET}`
+              : `${FG.yellow}▲ ${p.status}${p.error ? `: ${p.error}` : ""}${RESET}`;
+        bodyLines.push(` ${BOLD}${FG.white}${p.label}${RESET}${plan}  ${badge}`);
+
+        if (p.windows.length === 0) {
+          bodyLines.push(`   ${FG.gray}— brak aktywnych okien limitów${RESET}`);
+        } else {
+          for (const w of p.windows) {
+            const pct =
+              w.percentUsed ?? (w.percentRemaining !== null ? 100 - w.percentRemaining : 0);
+            const barW = Math.min(24, Math.max(12, Math.floor(cols * 0.22)));
+            const filled = Math.round((Math.max(0, Math.min(100, pct)) / 100) * barW);
+            const barColor = pct >= 90 ? FG.red : pct >= 70 ? FG.yellow : FG.brightGreen;
+            const bar = `${barColor}${"█".repeat(filled)}${FG.gray}${"░".repeat(barW - filled)}${RESET}`;
+            const resetStr = formatResetIn(w.resetsAt, nowMs);
+            const resetPart = resetStr ? `  ${FG.gray}(reset ${resetStr})${RESET}` : "";
+            bodyLines.push(
+              `   ${padRight(`${FG.white}${trunc(w.label, 14)}${RESET}`, 14)} ${bar} ${barColor}${String(pct).padStart(3)}%${RESET}${resetPart}`,
+            );
+          }
+        }
+        bodyLines.push("");
+      }
+    }
+
+    const bodyH = Math.max(4, totalRows - 4);
+    for (let i = 0; i < bodyH; i++) lines.push(bodyLines[i] ?? "");
+    lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+
+    stdout.write(`${HIDE_CURSOR}${CLEAR}${lines.slice(0, totalRows).join("\n")}`);
+  }
+
+  async function doLiveRefresh(): Promise<void> {
+    if (refreshing || disposed) return;
+    refreshing = true;
+    render();
+    try {
+      snap = await refreshQuotaSnapshot();
+    } finally {
+      refreshing = false;
+      render();
+    }
+  }
+
+  let resolveDone!: () => void;
+  const donePromise = new Promise<void>((r) => (resolveDone = r));
+
+  const cacheTimer = setInterval(() => {
+    snap = readQuotaSnapshot();
+    render();
+  }, 15_000);
+
+  const liveTimer = setInterval(() => {
+    void doLiveRefresh();
+  }, 300_000);
+
+  function cleanup(): void {
+    if (disposed) return;
+    disposed = true;
+    clearInterval(cacheTimer);
+    clearInterval(liveTimer);
+    stdout.off("resize", render);
+    stdin.off("data", onData);
+    if (stdin.isTTY) stdin.setRawMode(false);
+    stdin.pause();
+    stdout.write(`${SHOW_CURSOR}${ALT_OFF}`);
+    resolveDone();
+  }
+
+  function onData(chunk: Buffer): void {
+    const s = chunk.toString("utf8");
+    if (s === "\x03" || s === "q") return cleanup();
+    if (s === "r" || s === "R") void doLiveRefresh();
+  }
+
+  stdout.write(ALT_ON);
+  if (stdin.isTTY) stdin.setRawMode(true);
+  stdin.resume();
+  stdin.on("data", onData);
+  stdout.on("resize", render);
+  process.once("SIGINT", cleanup);
+  process.once("SIGTERM", cleanup);
+
+  render();
   await donePromise;
 }

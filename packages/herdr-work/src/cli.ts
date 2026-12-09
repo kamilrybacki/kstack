@@ -7,9 +7,9 @@ import { promisify } from "node:util";
 import { HcCli, resolveHc } from "./hc.js";
 import { decodeDescription, Orchestrator, ORCH_LABEL } from "./orchestrator.js";
 import type { OrchestratorConfig } from "./ports.js";
-import { QuotaAxiCache } from "./quota.js";
+import { formatLimitsText, QuotaAxiCache, readQuotaSnapshot, refreshQuotaSnapshot } from "./quota.js";
 import { SplicedockBeads, SplicedockClient, SplicedockHandoff, UseJevRouter } from "./splicedock.js";
-import { runTui } from "./tui.js";
+import { runLimitsTui, runTui } from "./tui.js";
 
 const execFileP = promisify(execFile);
 
@@ -22,6 +22,7 @@ const HELP = `work - one entry point for orchestrating agent work
   work tui [--cwd DIR]   Explicitly launch the TUI dashboard
   work repl              Plain line-oriented prompt (no ANSI TUI)
   work ls                Tasks and their agents
+  work limits [--refresh] Show quota limits across all providers (quota-axi)
   work cancel <taskId>   Stop and cancel a task (kills hc terminals, removes Ovis tab, closes Beads task & subtasks)
   work open              Start the 'orch' hc terminal running the TUI (hc attach orch / Ovis)
   work daemon [--interval S] [--max N] [--attempts N]
@@ -39,7 +40,7 @@ function parseArgs(argv: string[]) {
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--") && !["review"].includes(key)) {
+      if (next !== undefined && !next.startsWith("--") && !["review", "refresh", "watch"].includes(key)) {
         flags[key] = next;
         i++;
       } else flags[key] = true;
@@ -169,6 +170,12 @@ async function main(): Promise<void> {
   if (!cmd) return void console.log(HELP);
 
   if (cmd === "ls") return void console.log(await listTasks());
+
+  if (cmd === "limits" || cmd === "quotas") {
+    if (flags.watch) return runLimitsTui();
+    const snap = flags.refresh ? await refreshQuotaSnapshot() : readQuotaSnapshot();
+    return void console.log(formatLimitsText(snap));
+  }
 
   if (cmd === "cancel" || cmd === "stop" || cmd === "rm") {
     const taskId = pos[1];

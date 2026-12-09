@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { QuotaPort } from "./ports.js";
+
+const execFileP = promisify(execFile);
 
 /**
  * Deterministic detectors for terminal screen conditions and pre-dispatch quota limits:
@@ -138,6 +142,119 @@ export function getExhaustedProviders(opts?: {
   }
 
   return result;
+}
+
+export interface QuotaSnapshotWindow {
+  id: string;
+  label: string;
+  kind: string;
+  percentUsed: number | null;
+  percentRemaining: number | null;
+  resetsAt: string | null;
+}
+
+export interface QuotaSnapshotProvider {
+  provider: string;
+  label: string;
+  plan: string | null;
+  status: string;
+  stale: boolean;
+  error: string | null;
+  windows: QuotaSnapshotWindow[];
+}
+
+export interface QuotaSnapshot {
+  generatedAt: string | null;
+  cachePath: string;
+  providers: QuotaSnapshotProvider[];
+}
+
+export function defaultQuotaCachePath(): string {
+  return process.env.WORK_QUOTA_CACHE ?? join(homedir(), ".cache", "quota-axi", "quotas.json");
+}
+
+export function readQuotaSnapshot(cachePath = defaultQuotaCachePath()): QuotaSnapshot | null {
+  if (!existsSync(cachePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as QuotaAxiFile;
+    const providers: QuotaSnapshotProvider[] = (parsed.providers ?? [])
+      .filter((p) => Boolean(p.provider))
+      .map((p) => ({
+        provider: p.provider!.toLowerCase(),
+        label: (p as { label?: string }).label ?? p.provider!,
+        plan: (p as { plan?: string }).plan ?? null,
+        status: p.state?.status ?? "unknown",
+        stale: p.state?.stale === true,
+        error: p.state?.error ?? null,
+        windows: (p.windows ?? []).map((w) => ({
+          id: w.id ?? w.label ?? "window",
+          label: w.label ?? w.id ?? w.kind ?? "window",
+          kind: w.kind ?? "unknown",
+          percentUsed: typeof w.percentUsed === "number" ? w.percentUsed : null,
+          percentRemaining: typeof w.percentRemaining === "number" ? w.percentRemaining : null,
+          resetsAt: w.resetsAt ?? null,
+        })),
+      }));
+    return {
+      generatedAt: parsed.generatedAt ?? null,
+      cachePath,
+      providers,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshQuotaSnapshot(cachePath = defaultQuotaCachePath()): Promise<QuotaSnapshot | null> {
+  const localBin = join(homedir(), ".local", "bin", "quota-axi");
+  const bin = existsSync(localBin) ? localBin : "quota-axi";
+  try {
+    await execFileP(bin, ["--json"], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
+  } catch {
+    // quota-axi may still have refreshed partial providers or be unavailable; fall back to cache read
+  }
+  return readQuotaSnapshot(cachePath);
+}
+
+export function formatResetIn(resetsAt: string | null, nowMs = Date.now()): string {
+  if (!resetsAt) return "";
+  const ms = Date.parse(resetsAt) - nowMs;
+  if (Number.isNaN(ms)) return "";
+  if (ms <= 0) return "zresetowane";
+  const mins = Math.round(ms / 60_000);
+  if (mins < 60) return `za ${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (hrs < 24) return remM > 0 ? `za ${hrs}h ${remM}m` : `za ${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return remH > 0 ? `za ${days}d ${remH}h` : `za ${days}d`;
+}
+
+export function formatLimitsText(snap: QuotaSnapshot | null, nowMs = Date.now()): string {
+  if (!snap) return "Brak cache quota-axi (~/.cache/quota-axi/quotas.json). Uruchom: work limits --refresh";
+  const lines: string[] = [];
+  lines.push(`Limity providerów (snapshot: ${snap.generatedAt ?? "nieznany"})`);
+  lines.push("─".repeat(64));
+  for (const p of snap.providers) {
+    const plan = p.plan ? ` (${p.plan})` : "";
+    const st = p.error ? `${p.status}: ${p.error}` : p.status;
+    lines.push(`${p.label}${plan}  [${st}]`);
+    if (p.windows.length === 0) {
+      lines.push("  (brak okien limitów)");
+      continue;
+    }
+    for (const w of p.windows) {
+      const pct = w.percentUsed ?? (w.percentRemaining !== null ? 100 - w.percentRemaining : 0);
+      const filled = Math.round(Math.max(0, Math.min(100, pct)) / 10);
+      const bar = "█".repeat(filled) + "░".repeat(10 - filled);
+      const reset = formatResetIn(w.resetsAt, nowMs);
+      lines.push(
+        `  ${w.label.padEnd(14)} [${bar}] ${String(pct).padStart(3)}%${reset ? `  (reset ${reset})` : ""}`,
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 export class QuotaAxiCache implements QuotaPort {
