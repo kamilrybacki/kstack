@@ -173,36 +173,151 @@ export function defaultQuotaCachePath(): string {
   return process.env.WORK_QUOTA_CACHE ?? join(homedir(), ".cache", "quota-axi", "quotas.json");
 }
 
-export function readQuotaSnapshot(cachePath = defaultQuotaCachePath()): QuotaSnapshot | null {
-  if (!existsSync(cachePath)) return null;
-  try {
-    const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as QuotaAxiFile;
-    const providers: QuotaSnapshotProvider[] = (parsed.providers ?? [])
-      .filter((p) => Boolean(p.provider))
-      .map((p) => ({
-        provider: p.provider!.toLowerCase(),
-        label: (p as { label?: string }).label ?? p.provider!,
-        plan: (p as { plan?: string }).plan ?? null,
-        status: p.state?.status ?? "unknown",
-        stale: p.state?.stale === true,
-        error: p.state?.error ?? null,
-        windows: (p.windows ?? []).map((w) => ({
-          id: w.id ?? w.label ?? "window",
-          label: w.label ?? w.id ?? w.kind ?? "window",
-          kind: w.kind ?? "unknown",
-          percentUsed: typeof w.percentUsed === "number" ? w.percentUsed : null,
-          percentRemaining: typeof w.percentRemaining === "number" ? w.percentRemaining : null,
-          resetsAt: w.resetsAt ?? null,
-        })),
-      }));
-    return {
-      generatedAt: parsed.generatedAt ?? null,
-      cachePath,
-      providers,
-    };
-  } catch {
-    return null;
+const HIDE_IF_UNAUTH = new Set(["cursor", "copilot", "grok"]);
+
+function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
+  const home = homedir();
+  const out: QuotaSnapshotProvider[] = [];
+
+  // 0. Codex fallback (in case quotas.json only refreshed claude)
+  const codexAuthPath = join(home, ".codex", "auth.json");
+  if (existsSync(codexAuthPath)) {
+    out.push({
+      provider: "codex",
+      label: "Codex",
+      plan: "oauth",
+      status: "auth_required",
+      stale: false,
+      error: "token wygasł w quota-axi — uruchom 'codex login' aby zobaczyć okna limitów",
+      windows: [],
+    });
   }
+
+  // 1. OpenCode (~/.config/opencode/opencode.json + ~/.local/share/opencode/auth.json)
+  const ocCfgPath = join(home, ".config", "opencode", "opencode.json");
+  const ocAuthPath = join(home, ".local", "share", "opencode", "auth.json");
+  if (existsSync(ocCfgPath) || existsSync(ocAuthPath)) {
+    let model = "";
+    try {
+      const cfg = JSON.parse(readFileSync(ocCfgPath, "utf8")) as { model?: string };
+      model = cfg.model ?? "";
+    } catch {
+      /* ignore */
+    }
+    const authed = existsSync(ocAuthPath);
+    out.push({
+      provider: "opencode",
+      label: "OpenCode",
+      plan: model || null,
+      status: authed ? "ready" : "auth_required",
+      stale: false,
+      error: authed ? "brak API limitów (opencode-go)" : "brak auth.json",
+      windows: [],
+    });
+  }
+
+  // 2. Pi / LiteLLM (~/.pi/agent/models.json)
+  const piModelsPath = join(home, ".pi", "agent", "models.json");
+  if (existsSync(piModelsPath)) {
+    let summary = "litellm";
+    try {
+      const m = JSON.parse(readFileSync(piModelsPath, "utf8")) as {
+        providers?: Record<string, { models?: unknown[] }>;
+      };
+      const entries = Object.entries(m.providers ?? {});
+      const count = entries.reduce((acc, [, v]) => acc + (Array.isArray(v.models) ? v.models.length : 0), 0);
+      summary = `${entries.map(([k]) => k).join(" + ")} (${count} modeli)`;
+    } catch {
+      /* ignore */
+    }
+    out.push({
+      provider: "pi",
+      label: "Pi (LiteLLM)",
+      plan: summary,
+      status: "ready",
+      stale: false,
+      error: "gateway 10.0.0.60:30400 (brak okna limitów)",
+      windows: [],
+    });
+  }
+
+  // 3. Antigravity (~/.gemini/antigravity-cli/antigravity-oauth-token)
+  const agyTokenPath = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  if (existsSync(agyTokenPath)) {
+    out.push({
+      provider: "agy",
+      label: "Antigravity",
+      plan: "oauth",
+      status: "ready",
+      stale: false,
+      error: "brak publicznego API limitów",
+      windows: [],
+    });
+  }
+
+  return out;
+}
+
+export function readQuotaSnapshot(
+  cachePath = defaultQuotaCachePath(),
+  opts?: { includeUnconfigured?: boolean; includeLocalHarnesses?: boolean },
+): QuotaSnapshot | null {
+  const includeUnconfigured = opts?.includeUnconfigured === true;
+  const includeLocal = opts?.includeLocalHarnesses !== false;
+
+  let generatedAt: string | null = null;
+  let providers: QuotaSnapshotProvider[] = [];
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as QuotaAxiFile;
+      generatedAt = parsed.generatedAt ?? null;
+      providers = (parsed.providers ?? [])
+        .filter((p) => Boolean(p.provider))
+        .map((p) => {
+          const prov = p.provider!.toLowerCase();
+          const status = p.state?.status ?? "unknown";
+          const rawErr = p.state?.error ?? null;
+          const error =
+            prov === "codex" && status === "auth_required"
+              ? "token wygasł — uruchom 'codex login' aby zobaczyć limity"
+              : rawErr;
+          return {
+            provider: prov,
+            label: (p as { label?: string }).label ?? p.provider!,
+            plan: (p as { plan?: string }).plan ?? null,
+            status,
+            stale: p.state?.stale === true,
+            error,
+            windows: (p.windows ?? []).map((w) => ({
+              id: w.id ?? w.label ?? "window",
+              label: w.label ?? w.id ?? w.kind ?? "window",
+              kind: w.kind ?? "unknown",
+              percentUsed: typeof w.percentUsed === "number" ? w.percentUsed : null,
+              percentRemaining: typeof w.percentRemaining === "number" ? w.percentRemaining : null,
+              resetsAt: w.resetsAt ?? null,
+            })),
+          };
+        })
+        .filter(
+          (p) =>
+            includeUnconfigured ||
+            !(HIDE_IF_UNAUTH.has(p.provider) && p.status === "auth_required" && p.windows.length === 0),
+        );
+    } catch {
+      /* fall through */
+    }
+  }
+
+  if (includeLocal) {
+    const existing = new Set(providers.map((p) => p.provider));
+    for (const loc of discoverLocalHarnesses()) {
+      if (!existing.has(loc.provider)) providers.push(loc);
+    }
+  }
+
+  if (!generatedAt && providers.length === 0) return null;
+  return { generatedAt, cachePath, providers };
 }
 
 export async function refreshQuotaSnapshot(cachePath = defaultQuotaCachePath()): Promise<QuotaSnapshot | null> {

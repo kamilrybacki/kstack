@@ -448,7 +448,7 @@ describe("herdr-work orchestrator", () => {
     assert.equal(exhausted.has("claude"), true);
     assert.match(exhausted.get("claude")!, /weekly 100% used/);
 
-    const snap = readQuotaSnapshot(cachePath);
+    const snap = readQuotaSnapshot(cachePath, { includeLocalHarnesses: false });
     assert.equal(snap?.providers.length, 1);
     const formatted = formatLimitsText(snap, Date.parse("2026-12-09T12:00:00Z"));
     assert.match(formatted, /100%/);
