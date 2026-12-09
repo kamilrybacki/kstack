@@ -1,6 +1,6 @@
 [project]
 name = "use-jev"
-version = "0.1.1"
+version = "0.1.2"
 description = "Dedicated MCP server and CLI exposing typed Jev (TypeSafe System One) decision tools (use_jev__*)."
 readme = "README.md"
 requires-python = ">=3.12"
