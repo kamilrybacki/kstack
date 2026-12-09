@@ -1,0 +1,499 @@
+import { existsSync, statSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { decodeDescription, ORCH_LABEL, type Orchestrator } from "./orchestrator.js";
+import type { BeadsPort, HcPort, Issue, TermInfo } from "./ports.js";
+
+// ANSI helpers (zero runtime dependencies, works cleanly in hc + Ovis xterm.js)
+const ESC = "\x1b[";
+const ALT_ON = "\x1b[?1049h";
+const ALT_OFF = "\x1b[?1049l";
+const CLEAR = `${ESC}2J${ESC}H`;
+const HIDE_CURSOR = `${ESC}?25l`;
+const SHOW_CURSOR = `${ESC}?25h`;
+const RESET = `${ESC}0m`;
+const BOLD = `${ESC}1m`;
+const DIM = `${ESC}2m`;
+const INV = `${ESC}7m`;
+
+const FG = {
+  cyan: `${ESC}36m`,
+  brightCyan: `${ESC}96m`,
+  green: `${ESC}32m`,
+  brightGreen: `${ESC}92m`,
+  yellow: `${ESC}33m`,
+  red: `${ESC}31m`,
+  magenta: `${ESC}35m`,
+  gray: `${ESC}90m`,
+  white: `${ESC}97m`,
+};
+
+const BG = {
+  header: `${ESC}48;5;236m`,
+  selected: `${ESC}48;5;238m`,
+  input: `${ESC}48;5;235m`,
+};
+
+// Strip ANSI codes when measuring visible width
+const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
+function visLen(s: string): number {
+  return s.replace(ANSI_RE, "").length;
+}
+
+function trunc(s: string, max: number): string {
+  if (max <= 0) return "";
+  if (s.length <= max) return s;
+  if (max <= 1) return s.slice(0, max);
+  return `${s.slice(0, max - 1)}…`;
+}
+
+function padRight(s: string, width: number): string {
+  const len = visLen(s);
+  if (len >= width) return s;
+  return s + " ".repeat(width - len);
+}
+
+interface TaskRow {
+  issue: Issue;
+  cwd: string;
+  term: TermInfo | null;
+  notes: string;
+}
+
+function statusBadge(status: string, term: TermInfo | null): string {
+  if (status === "in_progress") {
+    if (term?.status === "blocked") return `${FG.red}▲ blocked${RESET}`;
+    if (term?.status === "error") return `${FG.red}✖ error${RESET}`;
+    return `${FG.brightCyan}● running${RESET}`;
+  }
+  if (status === "open") return `${FG.yellow}○ queued${RESET}`;
+  if (status === "blocked") return `${FG.red}▲ blocked${RESET}`;
+  if (status === "closed") return `${FG.green}✓ done${RESET}`;
+  return `${FG.gray}${status}${RESET}`;
+}
+
+function formatTerm(t: TermInfo | null): string {
+  if (!t) return `${FG.gray}—${RESET}`;
+  const st = t.status ? `/${t.status}` : "";
+  const color =
+    t.state === "finished"
+      ? t.exitCode === 0
+        ? FG.green
+        : FG.red
+      : t.status === "blocked" || t.status === "error"
+        ? FG.red
+        : FG.cyan;
+  return `${color}${t.address}${RESET} ${FG.gray}${t.state}${st}${RESET}`;
+}
+
+export async function runTui(deps: {
+  orch: Orchestrator;
+  beads: BeadsPort;
+  hc: HcPort;
+  initialCwd?: string;
+}): Promise<void> {
+  let cwd = resolve(deps.initialCwd ?? process.cwd());
+  let rows: TaskRow[] = [];
+  let selectedIdx = 0;
+  let mode: "input" | "list" = "input";
+  let inputBuf = "";
+  let toast = "Wpisz zadanie i naciśnij Enter  •  Tab: lista  •  /cd DIR  •  /help";
+  let toastIsError = false;
+  let lastSync = "—";
+  let selectedTail = "";
+  let refreshing = false;
+  let disposed = false;
+
+  const stdout = process.stdout;
+  const stdin = process.stdin;
+
+  function render(): void {
+    if (disposed) return;
+    const cols = Math.max(48, stdout.columns || 100);
+    const totalRows = Math.max(16, stdout.rows || 30);
+    const lines: string[] = [];
+
+    // Counts
+    const cRun = rows.filter((r) => r.issue.status === "in_progress").length;
+    const cQueue = rows.filter((r) => r.issue.status === "open").length;
+    const cBlock = rows.filter(
+      (r) => r.issue.status === "blocked" || r.term?.status === "blocked",
+    ).length;
+    const cDone = rows.filter((r) => r.issue.status === "closed").length;
+
+    // 1. Header bar
+    const titleLeft = `${BOLD}${FG.brightCyan} ◈ HERDR ORCHESTRATOR${RESET}`;
+    const badges =
+      `${FG.brightCyan}● ${cRun}${RESET}  ` +
+      `${FG.yellow}○ ${cQueue}${RESET}  ` +
+      `${FG.red}▲ ${cBlock}${RESET}  ` +
+      `${FG.green}✓ ${cDone}${RESET}  ` +
+      `${FG.gray}sync ${lastSync}${RESET} `;
+    const gap = Math.max(1, cols - visLen(titleLeft) - visLen(badges));
+    lines.push(`${BG.header}${titleLeft}${" ".repeat(gap)}${badges}${RESET}`);
+
+    // 2. Subheader (cwd + mode indicator)
+    const modeTag =
+      mode === "input"
+        ? `${FG.brightGreen}[INPUT]${RESET}`
+        : `${FG.brightCyan}[LIST]${RESET}`;
+    const sub = ` ${modeTag}  ${FG.gray}cwd:${RESET} ${FG.white}${trunc(cwd, cols - 22)}${RESET}`;
+    lines.push(padRight(sub, cols));
+    lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+
+    // Compute layout heights:
+    // header(3) + tableHeader(1) + divider(1) + details(detailsH) + divider(1) + toast(1) + input(2) = totalRows
+    const detailsH = Math.min(7, Math.max(4, Math.floor(totalRows * 0.28)));
+    const tableH = Math.max(3, totalRows - 9 - detailsH);
+
+    // 3. Table header
+    const idW = 11;
+    const stW = 11;
+    const termW = 18;
+    const projW = Math.min(18, Math.max(10, Math.floor(cols * 0.16)));
+    const taskW = Math.max(12, cols - idW - stW - termW - projW - 6);
+    const hdr =
+      ` ${BOLD}${FG.gray}` +
+      padRight("ID", idW) +
+      " " +
+      padRight("STATUS", stW) +
+      " " +
+      padRight("TERMINAL", termW) +
+      " " +
+      padRight("PROJECT", projW) +
+      " " +
+      padRight("TASK", taskW) +
+      RESET;
+    lines.push(hdr);
+
+    // 4. Table rows
+    if (rows.length === 0) {
+      lines.push(` ${FG.gray}Brak zadań. Wpisz zlecenie na dole i naciśnij Enter.${RESET}`);
+      for (let i = 1; i < tableH; i++) lines.push("");
+    } else {
+      selectedIdx = Math.max(0, Math.min(selectedIdx, rows.length - 1));
+      const start = Math.max(
+        0,
+        Math.min(selectedIdx - Math.floor(tableH / 2), Math.max(0, rows.length - tableH)),
+      );
+      const visible = rows.slice(start, start + tableH);
+      for (let i = 0; i < tableH; i++) {
+        const r = visible[i];
+        if (!r) {
+          lines.push("");
+          continue;
+        }
+        const isSel = start + i === selectedIdx;
+        const proj = basename(r.cwd) || r.cwd;
+        const rowStr =
+          `${isSel ? BG.selected : ""}` +
+          `${isSel ? FG.brightCyan + "▸" : " "}${RESET}${isSel ? BG.selected : ""}` +
+          padRight(`${FG.white}${trunc(r.issue.id, idW)}${RESET}${isSel ? BG.selected : ""}`, idW) +
+          " " +
+          padRight(`${statusBadge(r.issue.status, r.term)}${isSel ? BG.selected : ""}`, stW) +
+          " " +
+          padRight(`${formatTerm(r.term)}${isSel ? BG.selected : ""}`, termW) +
+          " " +
+          padRight(`${FG.magenta}${trunc(proj, projW)}${RESET}${isSel ? BG.selected : ""}`, projW) +
+          " " +
+          `${FG.white}${trunc(r.issue.title, taskW)}${RESET}`;
+        lines.push(`${isSel ? BG.selected : ""}${padRight(rowStr, cols)}${RESET}`);
+      }
+    }
+
+    // 5. Details panel for selected task
+    const sel = rows[selectedIdx];
+    const detTitle = sel
+      ? `─ ${FG.brightCyan}${sel.issue.id}${RESET}${FG.gray} (${sel.cwd}) `
+      : `─ Szczegóły `;
+    const remDash = Math.max(0, cols - visLen(detTitle));
+    lines.push(`${FG.gray}${detTitle}${"─".repeat(remDash)}${RESET}`);
+
+    const detailLines: string[] = [];
+    if (sel) {
+      const noteLines = sel.notes
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-detailsH);
+      if (selectedTail) {
+        detailLines.push(`${FG.cyan}[tail ${sel.term?.address ?? ""}]${RESET}`);
+        for (const l of selectedTail.split("\n").slice(-(detailsH - 1))) {
+          detailLines.push(`${FG.gray}${trunc(l, cols - 2)}${RESET}`);
+        }
+      } else if (noteLines.length > 0) {
+        for (const l of noteLines) {
+          detailLines.push(`${FG.gray}${trunc(l, cols - 2)}${RESET}`);
+        }
+      } else {
+        detailLines.push(`${FG.gray}Oczekuje na przydział przez herdr-work.service (co 15 s)...${RESET}`);
+      }
+    } else {
+      detailLines.push(`${FG.gray}Wskazówka: dopisz " !review" na końcu zadania, aby zakolejkować automatyczne review.${RESET}`);
+      detailLines.push(`${FG.gray}Komendy: /cd <katalog>  •  /ls  •  /tail  •  /quit   |   Tryb listy (Tab): ↑/↓, t (tail), r (refresh)${RESET}`);
+    }
+    for (let i = 0; i < detailsH; i++) {
+      lines.push(` ${detailLines[i] ?? ""}`);
+    }
+
+    // 6. Divider + toast
+    lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+    const toastColor = toastIsError ? FG.red : FG.gray;
+    lines.push(` ${toastColor}${trunc(toast, cols - 2)}${RESET}`);
+
+    // 7. Prompt bar
+    const promptPrefix = mode === "input" ? `${BOLD}${FG.brightGreen}work❯ ${RESET}` : `${FG.gray}work❯ ${RESET}`;
+    const maxInput = Math.max(10, cols - 9);
+    const shownInput = inputBuf.length > maxInput ? inputBuf.slice(inputBuf.length - maxInput) : inputBuf;
+    const cursorBlock = mode === "input" ? `${INV} ${RESET}` : "";
+    lines.push(`${BG.input} ${promptPrefix}${BG.input}${FG.white}${shownInput}${cursorBlock}${RESET}${BG.input}${" ".repeat(Math.max(0, cols - 8 - shownInput.length - (mode === "input" ? 1 : 0)))}${RESET}`);
+
+    stdout.write(`${HIDE_CURSOR}${CLEAR}${lines.slice(0, totalRows).join("\n")}`);
+  }
+
+  async function refresh(showMsg = false): Promise<void> {
+    if (refreshing || disposed) return;
+    refreshing = true;
+    try {
+      const terms = await deps.hc.list();
+      const loaded: TaskRow[] = [];
+      for (const status of ["in_progress", "open", "blocked", "closed"]) {
+        const list = await deps.beads.list({ labels: [ORCH_LABEL], status });
+        const slice = status === "closed" ? list.slice(-5).reverse() : list;
+        for (const issue of slice) {
+          const full = await deps.beads.show(issue.id).catch(() => issue);
+          const meta = decodeDescription(full.description).meta;
+          const term = terms.filter((t) => t.name?.startsWith(`w-${issue.id}`)).at(-1) ?? null;
+          loaded.push({
+            issue: full,
+            cwd: meta?.cwd ?? "?",
+            term,
+            notes: full.notes ?? "",
+          });
+        }
+      }
+      rows = loaded;
+      const now = new Date();
+      lastSync = now.toTimeString().slice(0, 8);
+      if (showMsg) {
+        toast = `Odświeżono (${rows.length} zadań)`;
+        toastIsError = false;
+      }
+    } catch (e) {
+      toast = `Błąd odświeżania: ${e instanceof Error ? e.message : String(e)}`;
+      toastIsError = true;
+    } finally {
+      refreshing = false;
+      render();
+    }
+  }
+
+  async function loadSelectedTail(): Promise<void> {
+    const sel = rows[selectedIdx];
+    if (!sel?.term) {
+      toast = "Wybrane zadanie nie ma jeszcze terminala hc.";
+      toastIsError = true;
+      render();
+      return;
+    }
+    try {
+      selectedTail = (await deps.hc.tail(sel.term.address, 8)).trim();
+      toast = `Podgląd ${sel.term.address} (hc attach ${sel.term.address} aby przejąć)`;
+      toastIsError = false;
+    } catch (e) {
+      toast = `Nie udało się odczytać ${sel.term.address}: ${e instanceof Error ? e.message : String(e)}`;
+      toastIsError = true;
+    }
+    render();
+  }
+
+  async function handleSubmitLine(raw: string): Promise<void> {
+    const line = raw.trim();
+    if (!line) return;
+    selectedTail = "";
+    try {
+      if (line === "/quit" || line === "/exit") {
+        cleanup();
+        return;
+      }
+      if (line === "/help") {
+        toast = "/cd DIR • /r (odśwież) • /tail • /quit • dopisz ' !review' na końcu zadania • Tab: tryb listy";
+        toastIsError = false;
+        render();
+        return;
+      }
+      if (line === "/r" || line === "/ls" || line === "/refresh") {
+        await refresh(true);
+        return;
+      }
+      if (line === "/tail") {
+        await loadSelectedTail();
+        return;
+      }
+      if (line.startsWith("/cd ")) {
+        const target = resolve(cwd, line.slice(4).trim());
+        if (!existsSync(target) || !statSync(target).isDirectory()) {
+          throw new Error(`Nie jest katalogiem: ${target}`);
+        }
+        cwd = target;
+        toast = `Ustawiono katalog roboczy: ${cwd}`;
+        toastIsError = false;
+        render();
+        return;
+      }
+      if (line.startsWith("/")) {
+        throw new Error(`Nieznana komenda: ${line} (wpisz /help)`);
+      }
+
+      const review = / !review$/.test(line);
+      const text = review ? line.replace(/ !review$/, "") : line;
+      toast = "Dodaję zadanie do Beads...";
+      toastIsError = false;
+      render();
+      const id = await deps.orch.submit(text, { cwd, review });
+      toast = `✓ Zakolejkowano ${id} (${basename(cwd)}${review ? ", +review" : ""}) — daemon przydzieli model przez use-jev`;
+      toastIsError = false;
+      await refresh(false);
+    } catch (e) {
+      toast = `Błąd: ${e instanceof Error ? e.message : String(e)}`;
+      toastIsError = true;
+      render();
+    }
+  }
+
+  const timer = setInterval(() => {
+    void refresh(false);
+  }, 5_000);
+
+  let resolveDone!: () => void;
+  const donePromise = new Promise<void>((r) => {
+    resolveDone = r;
+  });
+
+  function cleanup(): void {
+    if (disposed) return;
+    disposed = true;
+    clearInterval(timer);
+    stdout.off("resize", render);
+    stdin.off("data", onData);
+    if (stdin.isTTY) stdin.setRawMode(false);
+    stdin.pause();
+    stdout.write(`${SHOW_CURSOR}${ALT_OFF}`);
+    resolveDone();
+  }
+
+  function onData(chunk: Buffer): void {
+    const s = chunk.toString("utf8");
+
+    // Ctrl+C always exits cleanly
+    if (s === "\x03") {
+      cleanup();
+      return;
+    }
+
+    // Tab toggles between input and list mode
+    if (s === "\t") {
+      mode = mode === "input" ? "list" : "input";
+      selectedTail = "";
+      render();
+      return;
+    }
+
+    // Escape switches to list mode
+    if (s === "\x1b") {
+      mode = "list";
+      render();
+      return;
+    }
+
+    // Arrow keys work in both modes for navigating the table
+    if (s === "\x1b[A") {
+      if (rows.length > 0) {
+        selectedIdx = Math.max(0, selectedIdx - 1);
+        selectedTail = "";
+        render();
+      }
+      return;
+    }
+    if (s === "\x1b[B") {
+      if (rows.length > 0) {
+        selectedIdx = Math.min(rows.length - 1, selectedIdx + 1);
+        selectedTail = "";
+        render();
+      }
+      return;
+    }
+
+    if (mode === "list") {
+      if (s === "q") return cleanup();
+      if (s === "i" || s === "n") {
+        mode = "input";
+        render();
+        return;
+      }
+      if (s === "k" && rows.length > 0) {
+        selectedIdx = Math.max(0, selectedIdx - 1);
+        selectedTail = "";
+        render();
+        return;
+      }
+      if (s === "j" && rows.length > 0) {
+        selectedIdx = Math.min(rows.length - 1, selectedIdx + 1);
+        selectedTail = "";
+        render();
+        return;
+      }
+      if (s === "r") {
+        void refresh(true);
+        return;
+      }
+      if (s === "t" || s === "\r" || s === "\n") {
+        void loadSelectedTail();
+        return;
+      }
+      return;
+    }
+
+    // Input mode
+    if (s === "\r" || s === "\n") {
+      const line = inputBuf;
+      inputBuf = "";
+      render();
+      void handleSubmitLine(line);
+      return;
+    }
+    if (s === "\x7f" || s === "\b") {
+      if (inputBuf.length > 0) {
+        inputBuf = inputBuf.slice(0, -1);
+        render();
+      }
+      return;
+    }
+    if (s === "\x15") {
+      // Ctrl+U clears line
+      inputBuf = "";
+      render();
+      return;
+    }
+    // Ignore other escape sequences
+    if (s.startsWith("\x1b")) return;
+
+    // Append printable text (including pasted multi-char chunks, stripping newlines)
+    const clean = s.replace(/[\r\n]/g, " ");
+    if (clean) {
+      inputBuf += clean;
+      render();
+    }
+  }
+
+  stdout.write(ALT_ON);
+  if (stdin.isTTY) stdin.setRawMode(true);
+  stdin.resume();
+  stdin.on("data", onData);
+  stdout.on("resize", render);
+  process.once("SIGINT", cleanup);
+  process.once("SIGTERM", cleanup);
+
+  render();
+  void refresh(false);
+  await donePromise;
+}

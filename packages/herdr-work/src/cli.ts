@@ -8,6 +8,7 @@ import { HcCli, resolveHc } from "./hc.js";
 import { decodeDescription, Orchestrator, ORCH_LABEL } from "./orchestrator.js";
 import type { OrchestratorConfig } from "./ports.js";
 import { SplicedockBeads, SplicedockClient, UseJevRouter } from "./splicedock.js";
+import { runTui } from "./tui.js";
 
 const execFileP = promisify(execFile);
 
@@ -16,10 +17,11 @@ const HELP = `work - one entry point for orchestrating agent work
   work "<what you want done>" [--cwd DIR] [--review] [--priority N]
         Queue a task. The daemon picks it up, asks use-jev which model/host fits,
         and starts it in an hc terminal in DIR (default: the current directory).
-  work                   Interactive prompt (type tasks; /help for commands)
+  work                   Full-screen TUI dashboard (live tasks + input prompt)
+  work tui [--cwd DIR]   Explicitly launch the TUI dashboard
+  work repl              Plain line-oriented prompt (no ANSI TUI)
   work ls                Tasks and their agents
-  work open              Start the 'orch' hc terminal (an interactive prompt) that
-                         receives completion notes; attach: hc attach orch, or Ovis
+  work open              Start the 'orch' hc terminal running the TUI (hc attach orch / Ovis)
   work daemon [--interval S] [--max N] [--attempts N]
                          Dispatch and monitor queued tasks (run by systemd)
   work once              One dispatch/monitor pass, then exit
@@ -143,7 +145,12 @@ async function main(): Promise<void> {
 
   if (flags.help || cmd === "help") return void console.log(HELP);
   if (cmd === "daemon") return daemon(flags);
-  if (cmd === "repl" || (!cmd && process.stdin.isTTY)) return repl();
+  if (cmd === "tui" || (!cmd && process.stdin.isTTY)) {
+    const { orch, beads, hc } = build();
+    const cwd = typeof flags.cwd === "string" ? checkDir(flags.cwd) : process.cwd();
+    return runTui({ orch, beads, hc, initialCwd: cwd });
+  }
+  if (cmd === "repl") return repl();
   if (!cmd) return void console.log(HELP);
 
   if (cmd === "ls") return void console.log(await listTasks());
@@ -163,8 +170,8 @@ async function main(): Promise<void> {
     const exists = (JSON.parse(stdout) as { terminals?: Array<{ name?: string }> }).terminals?.some((t) => t.name === name);
     if (exists) return void console.log(`Terminal '${name}' already runs: hc attach ${name}`);
     const entry = process.argv[1]!;
-    const out = await execFileP(hc, ["run", "--bg", "--json", "--no-parent", "--keep", "--name", name, "--cwd", process.cwd(), "--", process.execPath, entry, "repl"]);
-    return void console.log(`Started '${name}': ${out.stdout.trim()}\nAttach: hc attach ${name} (or open it in Ovis)`);
+    const out = await execFileP(hc, ["run", "--bg", "--json", "--no-parent", "--keep", "--name", name, "--cwd", process.cwd(), "--", process.execPath, entry, "tui"]);
+    return void console.log(`Started '${name}' (TUI): ${out.stdout.trim()}\nAttach: hc attach ${name} (or open it in Ovis)`);
   }
 
   // Anything else is a task: `work "do X"`
