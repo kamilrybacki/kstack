@@ -33,9 +33,15 @@ def _copied():
     return paths
 
 
-def test_entrypoint_runs_serve():
+def test_entrypoint_runs_serve_under_tini():
+    # tini as PID 1 reaps the ssh children reconcile spawns and forwards SIGTERM to serve.
     entry = [rest for word, rest in _instructions() if word == 'ENTRYPOINT']
-    assert entry and json.loads(entry[-1]) == ['python3', 'scripts/kstack-hub', 'serve']
+    assert entry and json.loads(entry[-1]) == ['/usr/bin/tini', '--', 'python3', 'scripts/kstack-hub', 'serve']
+
+
+def test_installs_tini():
+    runs = ' '.join(rest for word, rest in _instructions() if word == 'RUN')
+    assert 'apt-get install' in runs and ' tini' in runs
 
 
 def test_runs_as_numeric_non_root_user():
