@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# agent-trust: pre-accept the folder-trust prompt for Claude Code and Codex
+# agent-trust: pre-accept the folder-trust prompt for Claude Code, Codex and agy
 # in the given directories (default: $PWD), plus each one's git toplevel.
 #
 # Why: a headless/delegated agent started in a folder that was never opened
 # interactively stops on "Do you trust this folder?" with "No, exit" selected,
 # so the first task message (Enter) exits the agent. Trust does not inherit
 # from a trusted parent dir. Claude records trust per path in ~/.claude.json
-# (projects[<path>].hasTrustDialogAccepted); Codex in ~/.codex/config.toml.
+# (projects[<path>].hasTrustDialogAccepted); Codex in ~/.codex/config.toml;
+# agy (Antigravity) in ~/.gemini/antigravity-cli/settings.json (trustedWorkspaces).
 #
 # Idempotent. Never trusts $HOME or / (home trust is session-only by design).
 # Usage: agent-trust [dir...]    (quiet; exit 0 even on soft failures)
@@ -14,6 +15,7 @@ set -u
 
 CLAUDE_JSON="${HOME}/.claude.json"
 CODEX_TOML="${HOME}/.codex/config.toml"
+AGY_SETTINGS="${HOME}/.gemini/antigravity-cli/settings.json"
 LOCK="${HOME}/.cache/agent-trust.lock"
 mkdir -p "$(dirname "$LOCK")"
 
@@ -59,6 +61,25 @@ seed_codex() {
   done
 }
 
+seed_agy() {
+  [ -f "$AGY_SETTINGS" ] || return 0
+  command -v jq >/dev/null || return 0
+  local paths_json missing tmp
+  paths_json="$(printf '%s\n' "$@" | jq -R . | jq -s .)"
+  missing="$(jq --argjson ps "$paths_json" \
+    '(.trustedWorkspaces // []) as $t | [$ps[] | select(. as $p | $t | index($p) | not)] | length' \
+    "$AGY_SETTINGS" 2>/dev/null)" || return 0
+  [ "$missing" = "0" ] && return 0
+  tmp="$(mktemp "${AGY_SETTINGS}.agent-trust.XXXXXX")" || return 0
+  if jq --argjson ps "$paths_json" \
+      '.trustedWorkspaces = (((.trustedWorkspaces // []) + $ps) | unique)' \
+      "$AGY_SETTINGS" >"$tmp" && [ -s "$tmp" ]; then
+    chmod 600 "$tmp" && mv -f "$tmp" "$AGY_SETTINGS"
+  else
+    rm -f "$tmp"
+  fi
+}
+
 # --scan: every repo directly under the code roots, plus all their git worktrees.
 # Run by agent-trust.timer as a safety net for spawners we cannot wrap (ovis, T3).
 # Default root is $HOME/Code. AGENT_TRUST_ROOTS (colon-separated) replaces it;
@@ -89,6 +110,7 @@ main() {
     flock -w 10 9 || exit 0
     seed_claude "${paths[@]}"
     seed_codex "${paths[@]}"
+    seed_agy "${paths[@]}"
   ) 9>"$LOCK"
 }
 
