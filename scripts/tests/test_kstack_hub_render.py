@@ -101,6 +101,19 @@ def test_entries_substitute_home_and_harness():
     validate_entries(entries)
 
 
+def test_entries_keep_home_with_spaces_and_quotes_as_one_argument():
+    home = '/home/ex ample/it\'s "q"'
+    entries, _ = render_entries(registry(hook('node $HOME/x/cli.js $HOME')), ['claude'], home)
+    assert entries['claude'][0]['args'] == [home + '/x/cli.js', home]
+    validate_entries(entries)
+
+
+@pytest.mark.parametrize('command', ['tool $HOMEFOO', 'tool x$HOME', 'tool $HOME_DIR/x'])
+def test_entries_reject_home_not_at_token_boundary(command):
+    with pytest.raises(HubError):
+        render_entries(registry(hook(command)), ['claude'], '/home/example')
+
+
 def test_entries_filter_by_both_harness_lists():
     hooks = registry(hook('tool a', harnesses=['claude']), dict(hook('tool b', harnesses=['codex', 'pi']), id='other'))
     entries, notes = render_entries(hooks, ['claude', 'pi'], '/home/example')

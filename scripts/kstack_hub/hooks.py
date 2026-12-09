@@ -12,16 +12,25 @@ FORBIDDEN = set('$`;|&<>\n\r')
 def _argv(command, harness, home):
     if not isinstance(command, str):
         raise HubError('hook command must be a string')
-    text = command.replace('{harness}', harness).replace('$HOME', home)
-    if FORBIDDEN & set(text):
+    text = command.replace('{harness}', harness)
+    if (FORBIDDEN - {'$'}) & set(text):
         raise HubError('hook command uses shell syntax beyond $HOME and {harness}')
     try:
-        argv = shlex.split(text)
+        tokens = shlex.split(text)
     except ValueError as exc:
         raise HubError('hook command does not parse') from exc
-    if not argv:
+    if not tokens:
         raise HubError('hook command is empty')
-    return argv
+    # Substitute after splitting, so a home with spaces or quotes stays one argument.
+    return [_expand_home(token, home) for token in tokens]
+
+
+def _expand_home(token, home):
+    if token == '$HOME' or token.startswith('$HOME/'):
+        token = home + token[len('$HOME'):]
+    elif '$' in token:
+        raise HubError('hook command uses shell syntax beyond $HOME and {harness}')
+    return token
 
 
 def _check_hook(hook, seen):
