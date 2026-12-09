@@ -1,0 +1,17 @@
+{
+  "name": "herdr-work",
+  "version": "0.1.0",
+  "description": "Single entry point for orchestrating agent work on Herdr: tasks go to Beads, use-jev routes them, a deterministic daemon dispatches them to hc terminals",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "work": "dist/src/cli.js" },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/src/cli.js",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
