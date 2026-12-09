@@ -51,5 +51,6 @@ def test_codex_gets_prompt_and_delegate_hooks_only():
     group = new["hooks"]["PreToolUse"][0]
     assert group["matcher"] == "mcp__t3-code__delegate_task"  # no native Agent tool in Codex
     cmd = group["hooks"][0]
+    assert "jev-bridge" in cmd["command"]
     assert "--harness codex" in cmd["command"] and cmd["command"].endswith("autoroute delegate")
     assert cmd["timeout"] == 5000

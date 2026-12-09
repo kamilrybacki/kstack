@@ -5,6 +5,8 @@
   "scripts": {
     "agents:bootstrap": "bash scripts/bootstrap-agent-host.sh",
     "agents:sync": "bash scripts/agents-sync.sh",
+    "hooks:sync": "python3 scripts/hooks-sync.py",
+    "hooks:check": "python3 scripts/hooks-sync.py --check",
     "agents:check": "bash scripts/agents-check.sh"
   },
   "devDependencies": {

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch central dotfiles hook registry for changes
+
+[Path]
+PathChanged=%h/Code/dotfiles/hooks/registry.json
+Unit=dotfiles-hooks-sync.service
+
+[Install]
+WantedBy=default.target

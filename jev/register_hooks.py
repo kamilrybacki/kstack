@@ -1,4 +1,4 @@
-"""Idempotently register jev-gate hooks in Claude Code and Codex CLI configs.
+"""Idempotently register jev-bridge hooks in Claude Code and Codex CLI configs.
 
 Writes a timestamped backup next to each file before changing it.
 Usage: register_hooks.py [--dry-run] [--remove]
@@ -12,8 +12,8 @@ import sys
 import time
 from pathlib import Path
 
-MARKER = "jev-gate"
-GATE = Path.home() / ".local" / "bin" / "jev-gate"
+MARKERS = ("jev-bridge", "jev-gate")
+GATE = Path.home() / ".local" / "bin" / "jev-bridge"
 TARGETS = {
     "claude": {
         "path": Path.home() / ".claude" / "settings.json",
@@ -62,7 +62,11 @@ def _entries(harness: str, cfg: dict) -> dict[str, list[dict]]:
 def _strip(groups: list[dict]) -> list[dict]:
     kept = []
     for group in groups:
-        hooks = [h for h in group.get("hooks", []) if MARKER not in h.get("command", "")]
+        hooks = [
+            h
+            for h in group.get("hooks", [])
+            if not any(m in h.get("command", "") for m in MARKERS)
+        ]
         if hooks:
             kept.append({**group, "hooks": hooks})
     return kept

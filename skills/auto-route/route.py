@@ -4,7 +4,7 @@
 Usage: route.py "<task>" [--deliverable D] [--scope S] [--history H] [--file PATH ...]
        (or the task on stdin)
 
-Thin wrapper over `jev-gate model-route` (jev/jev_gate/model_route.py), the same routing the
+Thin wrapper over `jev-bridge model-route` (jev/jev_gate/model_route.py), the same routing the
 auto-route hooks use, so the skill and the hook enforcement never disagree:
   role        answer -> reply directly, design -> Claude, implement -> DeepSeek via opencode,
               review -> GPT via codex, mechanical -> Pi
@@ -20,8 +20,8 @@ JEV_TIMEOUT_S = "40"
 
 if __name__ == "__main__":
     try:
-        sys.exit(subprocess.run(["jev-gate", "--timeout", JEV_TIMEOUT_S, "model-route", *sys.argv[1:]],
+        sys.exit(subprocess.run(["jev-bridge", "--timeout", JEV_TIMEOUT_S, "model-route", *sys.argv[1:]],
                                 check=False).returncode)
     except OSError as exc:
-        print(f'{{"error": "jev-gate not runnable: {exc}"}}')
+        print(f'{{"error": "jev-bridge not runnable: {exc}"}}')
         sys.exit(1)

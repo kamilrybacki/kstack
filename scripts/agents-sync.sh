@@ -94,4 +94,8 @@ if command -v claude >/dev/null; then
   echo "optimaizr: Claude Code plugin present"
 fi
 
+# Central hook registry (hooks/registry.json) → Claude Code, Codex, Pi, OpenCode.
+# Idempotent; preserves non-managed hooks (jev-bridge, graft, user custom hooks).
+python3 scripts/hooks-sync.py
+
 echo "agents synced."

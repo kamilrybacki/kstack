@@ -47,10 +47,21 @@ def _config() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _is_herdr_top_level() -> bool:
+    """True for a top-level Herdr terminal (t<digits>); child terminals (e.g. t1b) are skipped."""
+    tid = os.environ.get("HC_TERMINAL_ID", "").strip()
+    if not tid:
+        return False
+    if os.environ.get("HC_PARENT_TERMINAL_ID") or os.environ.get("JEV_DELEGATED"):
+        return False
+    return bool(re.fullmatch(r"t\d+", tid))
+
+
 def active() -> bool:
-    """Route only top-level T3 threads, unless disabled in the config file."""
+    """Route only top-level T3 threads or top-level Herdr terminals, unless disabled in config."""
     thread = os.environ.get("T3CODE_THREAD_ID", "")
-    if not thread or thread.startswith(DELEGATED_PREFIX):
+    is_t3 = bool(thread) and not thread.startswith(DELEGATED_PREFIX)
+    if not is_t3 and not _is_herdr_top_level():
         return False
     return _config().get("enabled", True) is not False
 
@@ -99,21 +110,24 @@ def instruction(decision: dict) -> str:
                     f"still applies: target={_fmt(carried.get('target'))}, reviewer {_fmt(carried.get('review'))}.")
         return head + " Reply directly in this thread; no delegation needed."
     lines = [head]
+    herdr = _is_herdr_top_level() and not os.environ.get("T3CODE_THREAD_ID")
+    delegate_verb = "hc run --bg (see `hc --skill` / `hc templates`)" if herdr else "mcp__t3-code__delegate_task"
     if role == "design":
-        lines.append(f"Design/planning work: do it in this thread, or delegate it with delegate_task "
+        lines.append(f"Design/planning work: do it in this thread, or delegate it with {delegate_verb} "
                      f"target={_fmt(decision['target'])} (capacity fallback {_fmt(decision['fallback'])}).")
         if tier and tier < 3:
             lines.append(f"T{tier} is enough here: if this thread runs on Opus, delegate the work to that "
                          "target instead of doing it inline, and keep the brief short.")
     else:
-        lines.append(f"Delegate the work with mcp__t3-code__delegate_task, target={_fmt(decision['target'])} "
+        lines.append(f"Delegate the work with {delegate_verb}, target={_fmt(decision['target'])} "
                      f"(only if that provider is unavailable or out of quota: {_fmt(decision['fallback'])}).")
         if decision.get("review"):
             lines.append(f"Then an adversarial review of the result with target={_fmt(decision['review'])}.")
         if decision.get("escalate"):
             lines.append(f"If the result fails its tests or the review rejects it, retry once one tier up: "
                          f"target={_fmt(decision['escalate'])}. Escalate no further without the user.")
-        lines.append("A PreToolUse hook denies delegate_task to any other model for this prompt.")
+        if not herdr:
+            lines.append("A PreToolUse hook denies delegate_task to any other model for this prompt.")
     pressure = {k: v for k, v in (decision.get("budget") or {}).items() if v}
     if pressure:
         lines.append("Subscription budget pressure (0-3, already applied to the route): "

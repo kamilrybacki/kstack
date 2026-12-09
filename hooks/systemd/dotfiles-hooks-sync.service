@@ -1,0 +1,8 @@
+[Unit]
+Description=Sync central dotfiles hook registry to Claude, Codex, Pi, and OpenCode
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Code/dotfiles/scripts/hooks-sync.py
+StandardOutput=journal
+StandardError=journal

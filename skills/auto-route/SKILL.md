@@ -39,7 +39,7 @@ fix small findings.
    then falls back to `restricted`. (Paths only, never contents.)
 
    It prints `{role, effort, tier, sensitivity, target, fallback, review, escalate, budget, reasons, probabilities}`.
-   `route.py` is a thin wrapper over `jev-gate model-route`, the same code the hooks use.
+   `route.py` is a thin wrapper over `jev-bridge model-route`, the same code the hooks use.
    Role `answer` means: reply directly, no target.
 
    **In T3 top-level threads the hooks already did this step:** the prompt arrives with an
@@ -118,7 +118,7 @@ Decision rule (in `route.py`):
   Mechanical needs P ≥ 0.7, otherwise implement.
 - Criticality = the lowest level whose cumulative probability (ignoring `other`) reaches
   0.5 (the median). `critical` also needs P(critical) ≥ 0.5, otherwise material. P(other) ≥ 0.5 or no answer → limited.
-- Sensitivity from `jev-gate route`; unreachable or unsure → restricted.
+- Sensitivity from `jev-bridge route`; unreachable or unsure → restricted.
 
 ## Runtime rules
 

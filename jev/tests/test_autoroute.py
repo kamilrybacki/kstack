@@ -24,6 +24,9 @@ def _answers(role_crit):
 @pytest.fixture()
 def t3(monkeypatch, tmp_path):
     monkeypatch.setenv("T3CODE_THREAD_ID", "0b6f6a1e-1111-2222-3333-444455556666")
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    monkeypatch.delenv("HC_PARENT_TERMINAL_ID", raising=False)
+    monkeypatch.delenv("JEV_DELEGATED", raising=False)
     monkeypatch.setenv("JEV_AUTOROUTE_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("JEV_AUTOROUTE_CONFIG", str(tmp_path / "auto-route.json"))
     monkeypatch.setenv("JEV_QUOTA_CACHE", str(tmp_path / "no-quotas.json"))
@@ -52,6 +55,17 @@ def test_inactive_outside_t3_and_in_delegated_threads(monkeypatch, t3):
     assert not autoroute.active()
     monkeypatch.setenv("T3CODE_THREAD_ID", "abc")
     (t3 / "auto-route.json").write_text(json.dumps({"enabled": False}))
+    assert not autoroute.active()
+
+
+def test_herdr_top_level_and_child_terminals(monkeypatch, t3):
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7")
+    assert autoroute.active()
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7b")
+    assert not autoroute.active()
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7")
+    monkeypatch.setenv("HC_PARENT_TERMINAL_ID", "t1")
     assert not autoroute.active()
 
 

@@ -14,11 +14,11 @@ Principle: **the context window is assembled on purpose, not accumulated by acci
 Treat context, tools, permissions and routing as per-turn decisions.
 
 **What is wired in:**
-- **No exec gate.** Since 2026-10-29 jev-gate does not hook shell commands and never
-  blocks an operation (operator decision). `jev-gate exec` and `policy.json` remain in
+- **No exec gate.** Since 2026-10-29 jev-bridge does not hook shell commands and never
+  blocks an operation (operator decision). `jev-bridge exec` and `policy.json` remain in
   the repo but are not registered; `register_hooks.py` removes any old registration.
 - **Auto-route** (T3 top-level threads only; delegated children and plain terminals are
-  skipped). A UserPromptSubmit hook (`jev-gate autoroute prompt`, Claude Code + Codex)
+  skipped). A UserPromptSubmit hook (`jev-bridge autoroute prompt`, Claude Code + Codex)
   classifies each prompt (role → model family, criticality → effort, sensitivity) and
   injects the route as context. In Claude Code a PreToolUse hook on
   `mcp__t3-code__delegate_task` denies delegation to a model other than the route's
@@ -37,9 +37,9 @@ Treat context, tools, permissions and routing as per-turn decisions.
   re-appear on every matching prompt, so compaction cannot drop them. A durable,
   area-specific gotcha belongs in a fragment (with a precise `when:`), not in this
   global file.
-- **Typed decisions on demand:** `jev-gate ask` (stdin `{"state", "questions"}`) on
+- **Typed decisions on demand:** `jev-bridge ask` (stdin `{"state", "questions"}`) on
   workstations, or the splicedock tool **`jev__ask`** (any MCP client).
-- **Sensitivity routing:** `jev-gate route --task … --file …` returns `open` /
+- **Sensitivity routing:** `jev-bridge route --task … --file …` returns `open` /
   `standard` / `restricted`. Secrets, `.env`, infra config and network topology are
   **restricted**: they go to first-party frontier models only, never to cheap or open
   endpoints. When unsure, treat it as restricted.
@@ -59,4 +59,4 @@ Treat context, tools, permissions and routing as per-turn decisions.
 **Using Jev well:** give every `choice` an `other` escape option. Never reuse a threshold
 tuned on a `noul` for a `choice`. Treat `score` levels as ordered, not metric. Batch all
 questions about one state into one request. **Never put secrets in `state`**:
-`jev-gate` redacts, but `jev__ask` sends what you give it.
+`jev-bridge` redacts, but `jev__ask` sends what you give it.

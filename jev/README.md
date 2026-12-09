@@ -1,4 +1,4 @@
-# jev-gate — Jev decision layer for every agent harness
+# jev-bridge — Jev decision layer for every agent harness
 
 Implements the harness-level ideas from *Jev Engineering for Coding Agents*
 (TypeSafe, Sept 2026) on top of TypeSafe's System One API (`jev-latest`).
@@ -7,11 +7,11 @@ at the harness's high-frequency decision points.
 
 | Paper section | Here | Harnesses |
 |---|---|---|
-| §IV-A programmable permissions | `jev-gate exec` PreToolUse hook + `policy.json` | **not registered** since 2026-10-29 (operator: jev-gate must never block) |
-| §VIII conditional instructions | `jev-gate context` UserPromptSubmit hook + `fragments/*.md` | Claude Code, Codex CLI |
-| §IX security-aware routing (Table IV) | `jev-gate route` → `open`/`standard`/`restricted` | any dispatcher |
-| model auto-route (skill `auto-route`) | `jev-gate model-route`; hooks `jev-gate autoroute prompt` (UserPromptSubmit, injects route) and `autoroute delegate` (PreToolUse on `mcp__t3-code__delegate_task`, denies an off-route model; also on `Agent`: Astra, Fable or effort xhigh/max always ask the operator to confirm) | T3 top-level threads: Claude Code (both), Codex (prompt only) |
-| generic typed decisions | `jev-gate ask`, splicedock `jev__ask` | any MCP client |
+| §IV-A programmable permissions | `jev-bridge exec` PreToolUse hook + `policy.json` | **not registered** since 2026-10-29 (operator: jev-bridge must never block) |
+| §VIII conditional instructions | `jev-bridge context` UserPromptSubmit hook + `fragments/*.md` | Claude Code, Codex CLI |
+| §IX security-aware routing (Table IV) | `jev-bridge route` → `open`/`standard`/`restricted` | any dispatcher |
+| model auto-route (skill `auto-route`) | `jev-bridge model-route`; hooks `jev-bridge autoroute prompt` (UserPromptSubmit, injects route) and `autoroute delegate` (PreToolUse on `mcp__t3-code__delegate_task`, denies an off-route model; also on `Agent`: Astra, Fable or effort xhigh/max always ask the operator to confirm) | T3 top-level threads: Claude Code (both), Codex (prompt only) |
+| generic typed decisions | `jev-bridge ask`, splicedock `jev__ask` | any MCP client |
 
 ## Safety properties
 
