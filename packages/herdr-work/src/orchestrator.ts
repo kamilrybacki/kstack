@@ -526,16 +526,21 @@ export class Orchestrator {
         );
       }
       await this.beads.close(issue.id, `done by supervisor ${latest.t.name} (attempt ${latest.attempt})`);
-      // Close and remove all hc terminals + Ovis tabs for the completed task so idle agents don't linger
-      for (const { t } of mine) {
-        if (t.state === "live") {
-          await this.hc.kill(t.address).catch(() => {});
-        }
-        if (this.hc.detachFromSpace) {
-          await this.hc.detachFromSpace(t.address).catch(() => {});
-        }
-        if (this.hc.rm) {
-          await this.hc.rm(t.address).catch(() => {});
+      // Only auto-close subtask workers; NEVER kill top-level interactive supervisor terminals the user may still be using!
+      const isSubtask = (full.labels ?? issue.labels ?? []).some(
+        (l) => l === "subtask" || l.startsWith("parent:"),
+      );
+      if (isSubtask) {
+        for (const { t } of mine) {
+          if (t.state === "live") {
+            await this.hc.kill(t.address).catch(() => {});
+          }
+          if (this.hc.detachFromSpace) {
+            await this.hc.detachFromSpace(t.address).catch(() => {});
+          }
+          if (this.hc.rm) {
+            await this.hc.rm(t.address).catch(() => {});
+          }
         }
       }
       report.completed.push(issue.id);

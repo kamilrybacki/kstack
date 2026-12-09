@@ -529,6 +529,13 @@ export async function runTui(deps: {
         cleanup();
         return;
       }
+      // Ignore incoming hc/herdr-handoff parent notifications so they are NEVER queued as new tasks!
+      if (/^\[(herdr-handoff|herdr|hc|orch)\]/i.test(line)) {
+        toast = `Powiadomienie: ${trunc(line, 90)}`;
+        toastIsError = false;
+        render();
+        return;
+      }
       if (line === "/help") {
         toast = "@projekt • #claude/#codex/#opencode/#pi • /prefer <p|auto> • /limits (l) • /history (h) • /cancel [id] • Tab: lista (m, h, x)";
         toastIsError = false;
