@@ -2,6 +2,12 @@ import { existsSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { decodeDescription, ORCH_LABEL, type Orchestrator } from "./orchestrator.js";
 import type { BeadsPort, HcPort, Issue, TermInfo } from "./ports.js";
+import {
+  discoverProjects,
+  filterProjects,
+  resolveProjectRef,
+  type ProjectEntry,
+} from "./projects.js";
 
 // ANSI helpers (zero runtime dependencies, works cleanly in hc + Ovis xterm.js)
 const ESC = "\x1b[";
@@ -92,11 +98,14 @@ export async function runTui(deps: {
   initialCwd?: string;
 }): Promise<void> {
   let cwd = resolve(deps.initialCwd ?? process.cwd());
+  let projects: ProjectEntry[] = discoverProjects([cwd]);
   let rows: TaskRow[] = [];
   let selectedIdx = 0;
-  let mode: "input" | "list" = "input";
+  let mode: "input" | "list" | "project" = "input";
   let inputBuf = "";
-  let toast = "Wpisz zadanie i naciśnij Enter  •  Tab: lista  •  /cd DIR  •  /help";
+  let projQuery = "";
+  let projIdx = 0;
+  let toast = "Wpisz zadanie (+ opcjonalnie @projekt) i Enter  •  Ctrl+P: wybór projektu  •  Tab: lista  •  /help";
   let toastIsError = false;
   let lastSync = "—";
   let selectedTail = "";
@@ -131,14 +140,75 @@ export async function runTui(deps: {
     const gap = Math.max(1, cols - visLen(titleLeft) - visLen(badges));
     lines.push(`${BG.header}${titleLeft}${" ".repeat(gap)}${badges}${RESET}`);
 
-    // 2. Subheader (cwd + mode indicator)
+    // 2. Subheader (active project + mode indicator)
     const modeTag =
       mode === "input"
         ? `${FG.brightGreen}[INPUT]${RESET}`
-        : `${FG.brightCyan}[LIST]${RESET}`;
-    const sub = ` ${modeTag}  ${FG.gray}cwd:${RESET} ${FG.white}${trunc(cwd, cols - 22)}${RESET}`;
+        : mode === "project"
+          ? `${FG.magenta}[PROJEKT]${RESET}`
+          : `${FG.brightCyan}[LISTA]${RESET}`;
+    const activeProj = basename(cwd) || cwd;
+    const sub =
+      ` ${modeTag}  ${FG.gray}projekt:${RESET} ${BOLD}${FG.magenta}${activeProj}${RESET} ` +
+      `${FG.gray}(${trunc(cwd, Math.max(12, cols - 32 - activeProj.length))})${RESET}`;
     lines.push(padRight(sub, cols));
     lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+
+    // Project picker full-panel view
+    if (mode === "project") {
+      const filtered = filterProjects(projects, projQuery);
+      projIdx = Math.max(0, Math.min(projIdx, Math.max(0, filtered.length - 1)));
+      const listH = Math.max(4, totalRows - 7);
+      lines.push(
+        ` ${BOLD}${FG.magenta}Wybierz projekt${RESET} ${FG.gray}(${filtered.length}/${projects.length}) — wpisz filtr, ↑/↓ wybór, Enter zatwierdź, Esc anuluj${RESET}`,
+      );
+      const start = Math.max(
+        0,
+        Math.min(projIdx - Math.floor(listH / 2), Math.max(0, filtered.length - listH)),
+      );
+      const visible = filtered.slice(start, start + listH);
+      if (visible.length === 0) {
+        lines.push(` ${FG.gray}Brak pasujących projektów dla "${projQuery}".${RESET}`);
+        for (let i = 1; i < listH; i++) lines.push("");
+      } else {
+        const nameW = Math.min(28, Math.max(16, Math.floor(cols * 0.25)));
+        const srcW = 7;
+        const pathW = Math.max(12, cols - nameW - srcW - 6);
+        for (let i = 0; i < listH; i++) {
+          const p = visible[i];
+          if (!p) {
+            lines.push("");
+            continue;
+          }
+          const isSel = start + i === projIdx;
+          const isCurr = p.path === cwd;
+          const badge =
+            p.source === "nas"
+              ? `${FG.cyan}[nas]${RESET}`
+              : p.source === "local"
+                ? `${FG.green}[loc]${RESET}`
+                : `${FG.yellow}[hc] ${RESET}`;
+          const mark = isCurr ? `${FG.brightGreen}●${RESET}` : " ";
+          const rowStr =
+            `${isSel ? BG.selected : ""}` +
+            `${isSel ? FG.brightCyan + "▸" : " "}${RESET}${isSel ? BG.selected : ""}` +
+            `${mark} ` +
+            padRight(`${FG.white}${trunc(p.name, nameW)}${RESET}${isSel ? BG.selected : ""}`, nameW) +
+            " " +
+            padRight(`${badge}${isSel ? BG.selected : ""}`, srcW) +
+            " " +
+            `${FG.gray}${trunc(p.path, pathW)}${RESET}`;
+          lines.push(`${isSel ? BG.selected : ""}${padRight(rowStr, cols)}${RESET}`);
+        }
+      }
+      lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+      const filterPrompt = `${BOLD}${FG.magenta}filtr❯ ${RESET}`;
+      lines.push(
+        `${BG.input} ${filterPrompt}${BG.input}${FG.white}${projQuery}${INV} ${RESET}${BG.input}${" ".repeat(Math.max(0, cols - 10 - projQuery.length))}${RESET}`,
+      );
+      stdout.write(`${HIDE_CURSOR}${CLEAR}${lines.slice(0, totalRows).join("\n")}`);
+      return;
+    }
 
     // Compute layout heights:
     // header(3) + tableHeader(1) + divider(1) + details(detailsH) + divider(1) + toast(1) + input(2) = totalRows
@@ -316,8 +386,16 @@ export async function runTui(deps: {
         return;
       }
       if (line === "/help") {
-        toast = "/cd DIR • /r (odśwież) • /tail • /quit • dopisz ' !review' na końcu zadania • Tab: tryb listy";
+        toast = "Ctrl+P lub /p: wybór projektu • @projekt <zadanie> • /cd DIR • /tail • /r • !review • Tab: lista";
         toastIsError = false;
+        render();
+        return;
+      }
+      if (line === "/p" || line === "/project" || line === "/projects") {
+        projects = discoverProjects([cwd]);
+        projQuery = "";
+        projIdx = Math.max(0, projects.findIndex((p) => p.path === cwd));
+        mode = "project";
         render();
         return;
       }
@@ -344,13 +422,29 @@ export async function runTui(deps: {
         throw new Error(`Nieznana komenda: ${line} (wpisz /help)`);
       }
 
-      const review = / !review$/.test(line);
-      const text = review ? line.replace(/ !review$/, "") : line;
-      toast = "Dodaję zadanie do Beads...";
+      // Support inline `@projectName <task>` shorthand!
+      let targetCwd = cwd;
+      let taskLine = line;
+      const atMatch = taskLine.match(/^@([a-zA-Z0-9._-]+)\s+(.+)$/);
+      if (atMatch) {
+        projects = discoverProjects([cwd]);
+        const matched = resolveProjectRef(atMatch[1]!, projects);
+        if (!matched) {
+          throw new Error(
+            `Nie znaleziono projektu "@${atMatch[1]}" — naciśnij Ctrl+P aby wybrać z listy.`,
+          );
+        }
+        targetCwd = matched.path;
+        taskLine = atMatch[2]!.trim();
+      }
+
+      const review = / !review$/.test(taskLine);
+      const text = review ? taskLine.replace(/ !review$/, "") : taskLine;
+      toast = `Dodaję zadanie do Beads (${basename(targetCwd)})...`;
       toastIsError = false;
       render();
-      const id = await deps.orch.submit(text, { cwd, review });
-      toast = `✓ Zakolejkowano ${id} (${basename(cwd)}${review ? ", +review" : ""}) — daemon przydzieli model przez use-jev`;
+      const id = await deps.orch.submit(text, { cwd: targetCwd, review });
+      toast = `✓ Zakolejkowano ${id} → ${basename(targetCwd)}${review ? " (+review)" : ""} — daemon przydzieli model przez use-jev`;
       toastIsError = false;
       await refresh(false);
     } catch (e) {
@@ -390,6 +484,70 @@ export async function runTui(deps: {
       return;
     }
 
+    // Ctrl+P opens/closes the interactive project picker from any mode
+    if (s === "\x10") {
+      if (mode === "project") {
+        mode = "input";
+      } else {
+        projects = discoverProjects([cwd]);
+        projQuery = "";
+        projIdx = Math.max(0, projects.findIndex((p) => p.path === cwd));
+        mode = "project";
+      }
+      render();
+      return;
+    }
+
+    if (mode === "project") {
+      const filtered = filterProjects(projects, projQuery);
+      if (s === "\x1b" || s === "\t") {
+        mode = "input";
+        render();
+        return;
+      }
+      if (s === "\x1b[A") {
+        projIdx = Math.max(0, projIdx - 1);
+        render();
+        return;
+      }
+      if (s === "\x1b[B") {
+        projIdx = Math.min(Math.max(0, filtered.length - 1), projIdx + 1);
+        render();
+        return;
+      }
+      if (s === "\r" || s === "\n") {
+        const picked = filtered[projIdx];
+        if (picked) {
+          cwd = picked.path;
+          toast = `✓ Aktywny projekt: ${picked.name} (${picked.path})`;
+          toastIsError = false;
+        }
+        mode = "input";
+        render();
+        return;
+      }
+      if (s === "\x7f" || s === "\b") {
+        projQuery = projQuery.slice(0, -1);
+        projIdx = 0;
+        render();
+        return;
+      }
+      if (s === "\x15") {
+        projQuery = "";
+        projIdx = 0;
+        render();
+        return;
+      }
+      if (s.startsWith("\x1b")) return;
+      const clean = s.replace(/[\r\n]/g, "");
+      if (clean) {
+        projQuery += clean;
+        projIdx = 0;
+        render();
+      }
+      return;
+    }
+
     // Tab toggles between input and list mode
     if (s === "\t") {
       mode = mode === "input" ? "list" : "input";
@@ -425,6 +583,14 @@ export async function runTui(deps: {
 
     if (mode === "list") {
       if (s === "q") return cleanup();
+      if (s === "p") {
+        projects = discoverProjects([cwd]);
+        projQuery = "";
+        projIdx = Math.max(0, projects.findIndex((p) => p.path === cwd));
+        mode = "project";
+        render();
+        return;
+      }
       if (s === "i" || s === "n") {
         mode = "input";
         render();

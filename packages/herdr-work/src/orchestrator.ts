@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type {
   BeadsPort,
   HcPort,
@@ -100,11 +101,12 @@ export class Orchestrator {
     const clean = text.trim();
     if (!clean) throw new Error("Empty task");
     const title = clean.length > 80 ? `${clean.slice(0, 77)}...` : clean;
+    const proj = basename(opts.cwd).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
     return this.beads.create({
       title,
       description: encodeDescription(clean, { cwd: opts.cwd, review: opts.review }),
       priority: opts.priority ?? 2,
-      labels: [ORCH_LABEL],
+      labels: proj ? [ORCH_LABEL, `project:${proj}`] : [ORCH_LABEL],
     });
   }
 
@@ -229,12 +231,18 @@ export class Orchestrator {
     const prompt =
       `${text}\n\n---\nOrchestrator task ${id} (attempt ${attempt}). Work in ${meta.cwd}. ` +
       `When finished, end your last message with a short summary of what changed and what you verified.`;
+    const proj = basename(meta.cwd).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
     const { address } = await this.hc.run({
       template: target.template,
       prompt,
       name,
       cwd: meta.cwd,
-      labels: { "herdr.task": id, "herdr.orch": "1", "herdr.provider": target.provider },
+      labels: {
+        "herdr.task": id,
+        "herdr.orch": "1",
+        "herdr.provider": target.provider,
+        ...(proj ? { "herdr.project": proj } : {}),
+      },
       parent: this.cfg.parentTerminal,
     });
     await this.beads.note(
