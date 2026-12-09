@@ -64,10 +64,106 @@ def _error(error, at):
     return {'code': error['code'], 'message': message, 'at': at}
 
 
-class FileStore:
-    def __init__(self, directory, clock=utc_now):
-        self.directory = Path(directory)
+def view(obj):
+    """The store-independent view of a KstackSubscription object. A missing status reads as empty."""
+    status = obj.get('status') or {}
+    return {'subscription': dict(obj['spec']), 'target': status.get('target'), 'applied': status.get('applied'),
+            'last_error': status.get('last_error'), 'resource_version': obj['metadata']['resourceVersion']}
+
+
+def new_object(host):
+    return {'apiVersion': API_VERSION, 'kind': KIND, 'metadata': {'name': host},
+            'spec': {'harnesses': [], 'enabled': False, 'override_digest': None},
+            'status': {'target': None, 'applied': None, 'last_error': None}}
+
+
+class SubscriptionStore:
+    """Validation and state changes shared by every backend.
+
+    A backend implements `_read(host) -> obj | None`, `list()` and
+    `_update(host, change, part, expected=None, create=False) -> result`, where `change(obj)` edits a
+    copy of the object and `part` is 'spec' or 'status': the only part of the object the backend
+    must persist (a Kubernetes API server writes the status subresource separately).
+    """
+
+    def __init__(self, clock=utc_now):
         self.clock = clock
+
+    def get(self, host):
+        obj = self._read(_host(host))
+        return None if obj is None else view(obj)
+
+    def set_subscription(self, host, harnesses, enabled=True, expected=None):
+        harnesses = _harnesses(harnesses)
+        if not isinstance(enabled, bool):
+            raise HubError('subscription enabled must be a boolean')
+
+        def change(obj):
+            obj['spec'].update(harnesses=harnesses, enabled=enabled)
+        self._update(_host(host), change, 'spec', expected, create=True)
+
+    def set_override(self, host, digest, expected=None):
+        digest = _digest(digest, nullable=True)
+
+        def change(obj):
+            obj['spec']['override_digest'] = digest
+        self._update(_host(host), change, 'spec', expected)
+
+    def allocate(self, host, digest, source_sha, op, issued_at, minimum=0, expected=None):
+        """Persist a new target and return its generation: above every earlier one and `minimum`."""
+        _digest(digest)
+        if not isinstance(source_sha, str) or not SOURCE_SHA.fullmatch(source_sha):
+            raise HubError('source sha must be a full lowercase git object id')
+        if op not in OPS:
+            raise HubError('target op must be apply or rollback')
+        if not isinstance(issued_at, str) or not issued_at:
+            raise HubError('issued_at must be a timestamp string')
+        if type(minimum) is not int or minimum < 0:
+            raise HubError('minimum generation must be a non-negative integer')
+
+        def change(obj):
+            status = _status(obj)
+            seen = [minimum] + [status[k]['generation'] for k in ('target', 'applied') if status[k]]
+            generation = max(seen) + 1
+            status['target'] = {'generation': generation, 'digest': digest, 'source_sha': source_sha,
+                                'op': op, 'issued_at': issued_at}
+            return generation
+        return self._update(_host(host), change, 'status', expected)
+
+    def record_result(self, host, generation, result, expected=None):
+        """Record the outcome of pushing target `generation` (None: a failure before any target)."""
+        if not isinstance(result, dict) or result.get('status') not in STATUSES:
+            raise HubError('result status must be one of ' + ', '.join(STATUSES))
+        at = self.clock()
+
+        def change(obj):
+            status = _status(obj)
+            if generation is not None:
+                if status['target'] is None or status['target']['generation'] != generation:
+                    raise HubError(f'generation {generation} is not the current target for {host}')
+            if result['status'] == 'applied':
+                if generation is None:
+                    raise HubError('an applied result needs a generation')
+                status['applied'] = {'generation': generation, 'digest': _digest(result.get('digest')), 'at': at}
+                if result.get('fingerprint') is not None:
+                    status['applied']['fingerprint'] = _digest(result['fingerprint'])
+                status['last_error'] = None
+            else:
+                status['last_error'] = _error(result.get('error'), at)
+        self._update(_host(host), change, 'status', expected)
+
+
+def _status(obj):
+    """obj's status with every field present (an API server omits status until the first write)."""
+    status = obj.get('status') or {}
+    obj['status'] = {key: status.get(key) for key in ('target', 'applied', 'last_error')}
+    return obj['status']
+
+
+class FileStore(SubscriptionStore):
+    def __init__(self, directory, clock=utc_now):
+        super().__init__(clock)
+        self.directory = Path(directory)
 
     # --- reading -------------------------------------------------------------------------------
 
@@ -91,16 +187,6 @@ class FileStore:
             raise HubError(f'store state for {host} is corrupt') from exc
         return obj
 
-    @staticmethod
-    def _view(obj):
-        status = obj['status']
-        return {'subscription': dict(obj['spec']), 'target': status['target'], 'applied': status['applied'],
-                'last_error': status['last_error'], 'resource_version': obj['metadata']['resourceVersion']}
-
-    def get(self, host):
-        obj = self._read(host)
-        return None if obj is None else self._view(obj)
-
     def list(self):
         if not self.directory.is_dir():
             return []
@@ -109,8 +195,10 @@ class FileStore:
 
     # --- writing -------------------------------------------------------------------------------
 
-    def _update(self, host, change, expected=None, create=False):
-        """Lock, read, CAS-check, apply `change(obj) -> result`, write atomically. Returns result."""
+    def _update(self, host, change, part, expected=None, create=False):
+        """Lock, read, CAS-check, apply `change(obj) -> result`, write atomically. Returns result.
+
+        A file holds the whole object, so `part` does not matter here."""
         _host(host)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.directory, 0o700)
@@ -121,10 +209,8 @@ class FileStore:
             if obj is None:
                 if not create:
                     raise HubError(f'no subscription for host {host}')
-                obj = {'apiVersion': API_VERSION, 'kind': KIND,
-                       'metadata': {'name': host, 'resourceVersion': '0'},
-                       'spec': {'harnesses': [], 'enabled': False, 'override_digest': None},
-                       'status': {'target': None, 'applied': None, 'last_error': None}}
+                obj = new_object(host)
+                obj['metadata']['resourceVersion'] = '0'
             version = obj['metadata']['resourceVersion']
             if expected is not None and str(expected) != version:
                 raise Conflict(f'store state for {host} changed (resource_version {version})')
@@ -155,62 +241,3 @@ class FileStore:
             os.fsync(directory)
         finally:
             os.close(directory)
-
-    def set_subscription(self, host, harnesses, enabled=True, expected=None):
-        harnesses = _harnesses(harnesses)
-        if not isinstance(enabled, bool):
-            raise HubError('subscription enabled must be a boolean')
-
-        def change(obj):
-            obj['spec'].update(harnesses=harnesses, enabled=enabled)
-        self._update(host, change, expected, create=True)
-
-    def set_override(self, host, digest, expected=None):
-        digest = _digest(digest, nullable=True)
-
-        def change(obj):
-            obj['spec']['override_digest'] = digest
-        self._update(host, change, expected)
-
-    def allocate(self, host, digest, source_sha, op, issued_at, minimum=0, expected=None):
-        """Persist a new target and return its generation: above every earlier one and `minimum`."""
-        _digest(digest)
-        if not isinstance(source_sha, str) or not SOURCE_SHA.fullmatch(source_sha):
-            raise HubError('source sha must be a full lowercase git object id')
-        if op not in OPS:
-            raise HubError('target op must be apply or rollback')
-        if not isinstance(issued_at, str) or not issued_at:
-            raise HubError('issued_at must be a timestamp string')
-        if type(minimum) is not int or minimum < 0:
-            raise HubError('minimum generation must be a non-negative integer')
-
-        def change(obj):
-            status = obj['status']
-            seen = [minimum] + [status[k]['generation'] for k in ('target', 'applied') if status[k]]
-            generation = max(seen) + 1
-            status['target'] = {'generation': generation, 'digest': digest, 'source_sha': source_sha,
-                                'op': op, 'issued_at': issued_at}
-            return generation
-        return self._update(host, change, expected)
-
-    def record_result(self, host, generation, result, expected=None):
-        """Record the outcome of pushing target `generation` (None: a failure before any target)."""
-        if not isinstance(result, dict) or result.get('status') not in STATUSES:
-            raise HubError('result status must be one of ' + ', '.join(STATUSES))
-        at = self.clock()
-
-        def change(obj):
-            status = obj['status']
-            if generation is not None:
-                if status['target'] is None or status['target']['generation'] != generation:
-                    raise HubError(f'generation {generation} is not the current target for {host}')
-            if result['status'] == 'applied':
-                if generation is None:
-                    raise HubError('an applied result needs a generation')
-                status['applied'] = {'generation': generation, 'digest': _digest(result.get('digest')), 'at': at}
-                if result.get('fingerprint') is not None:
-                    status['applied']['fingerprint'] = _digest(result['fingerprint'])
-                status['last_error'] = None
-            else:
-                status['last_error'] = _error(result.get('error'), at)
-        self._update(host, change, expected)
