@@ -1,0 +1,4 @@
+{
+  "$comment": "Host overlay, selected by `hostname -s` (override: CLAUDE_HOME_HOST). main-host runs the local splicedock aggregator on :8788 (profile `default` = all tools; it rejects any Authorization header). Hosts without an overlay use the public edge.",
+  "splicedockUrl": "http://localhost:8788/mcp?profile=default"
+}
