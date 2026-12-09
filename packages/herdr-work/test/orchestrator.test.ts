@@ -15,7 +15,7 @@ import type {
   RouterPort,
   TermInfo,
 } from "../src/ports.js";
-import { detectQuotaExhaustion } from "../src/quota.js";
+import { detectInteractiveMenu, detectQuotaExhaustion } from "../src/quota.js";
 
 class FakeBeads implements BeadsPort {
   issues = new Map<string, Issue>();
@@ -76,8 +76,11 @@ class FakeRouter implements RouterPort {
 class FakeHc implements HcPort {
   terms = new Map<string, TermInfo>();
   runs: Array<{ template: string; name: string; cwd: string; parent?: string; prompt: string; labels: Record<string, string> }> = [];
+  sent: Array<{ address: string; text: string }> = [];
+  attached: Array<{ address: string; cwd: string; tabName: string }> = [];
   killed: string[] = [];
   outputByAddr = new Map<string, string>();
+  nextFirstMessageSent: boolean | undefined = true;
   output = "all green";
   private n = 0;
 
@@ -91,7 +94,16 @@ class FakeHc implements HcPort {
     const address = `t${100 + ++this.n}`;
     this.runs.push(a);
     this.terms.set(a.name, { address, name: a.name, state: "live", status: null, turn: 0, exitCode: null });
-    return { address };
+    const firstMessageSent = this.nextFirstMessageSent;
+    this.nextFirstMessageSent = true;
+    return { address, firstMessageSent };
+  }
+  async send(address: string, text: string) {
+    this.sent.push({ address, text });
+  }
+  async attachToSpace(a: { address: string; cwd: string; tabName: string }) {
+    this.attached.push(a);
+    return `Project / 2`;
   }
   async tail(address: string) {
     return this.outputByAddr.get(address) ?? this.output;
@@ -326,5 +338,35 @@ describe("herdr-work orchestrator", () => {
     assert.match(hc.runs[1]!.prompt, /✓ sub-1: Add OAuth config schema/);
     assert.match(hc.runs[1]!.prompt, /○ sub-2: Implement callback handler/);
     assert.match(hc.runs[1]!.prompt, /Prior supervisor progress/);
+  });
+
+  it("pins terminal to project space, detects startup menu, and delivers dropped first prompt once menu clears", async () => {
+    assert.equal(
+      detectInteractiveMenu("Make auto mode your default permission mode?\n ❯ 1. Yes"),
+      "claude_permission_mode_menu",
+    );
+
+    const { orch, beads, hc } = setup();
+    hc.nextFirstMessageSent = false; // simulate first_message dropped during startup menu
+    const id = await orch.submit("Audit API routes", { cwd: "/mnt/nas/code/ddu" });
+    await orch.tick();
+
+    assert.equal(hc.attached.length, 1);
+    assert.equal(hc.attached[0]!.cwd, "/mnt/nas/code/ddu");
+    const addr = hc.terms.get(hc.runs[0]!.name)!.address;
+
+    // Tick while startup menu is still on screen -> flagged as blocked_menu, prompt NOT sent yet
+    hc.outputByAddr.set(addr, "Make auto mode your default permission mode?\n ❯ 1. Yes");
+    await orch.tick();
+    assert.match(beads.issues.get(id)!.notes!, /\[orch\] blocked_menu attempt=1 kind=claude_permission_mode_menu/);
+    assert.equal(hc.sent.length, 0);
+
+    // User clicks through menu -> next tick automatically injects the saved structured prompt!
+    hc.outputByAddr.set(addr, "Claude Code ready >");
+    await orch.tick();
+    assert.equal(hc.sent.length, 1);
+    assert.equal(hc.sent[0]!.address, addr);
+    assert.match(hc.sent[0]!.text, /Audit API routes/);
+    assert.match(beads.issues.get(id)!.notes!, /\[orch\] prompt_sent attempt=1/);
   });
 });

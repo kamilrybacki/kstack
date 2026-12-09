@@ -70,9 +70,12 @@ export interface HcPort {
     cwd: string;
     labels: Record<string, string>;
     parent?: string;
-  }): Promise<{ address: string }>;
+  }): Promise<{ address: string; firstMessageSent?: boolean }>;
+  send(address: string, text: string): Promise<void>;
   tail(address: string, lines: number): Promise<string>;
   kill(address: string): Promise<void>;
+  /** Pin a terminal as a tab in its matching project space (or Orchestrator fallback) in herdr-app doc. */
+  attachToSpace?(a: { address: string; cwd: string; tabName: string }): Promise<string | null>;
 }
 
 export interface HandoffPort {

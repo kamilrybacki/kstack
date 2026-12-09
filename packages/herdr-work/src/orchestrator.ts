@@ -1,4 +1,7 @@
-import { basename } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   BeadsPort,
   HandoffPort,
@@ -10,7 +13,37 @@ import type {
   Target,
   TermInfo,
 } from "./ports.js";
-import { detectQuotaExhaustion } from "./quota.js";
+import { detectInteractiveMenu, detectQuotaExhaustion } from "./quota.js";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const TEMPLATES_DIR = join(REPO_ROOT, "templates");
+
+function renderTemplate(fileName: string, vars: Record<string, string>): string {
+  const fullPath = join(TEMPLATES_DIR, fileName);
+  let tpl = readFileSync(fullPath, "utf8");
+  for (const [k, v] of Object.entries(vars)) {
+    tpl = tpl.replaceAll(`{{${k}}}`, v);
+  }
+  return tpl.trim();
+}
+
+function promptCachePath(taskId: string, attempt: number): string {
+  const base =
+    process.env.WORK_STATE_DIR ??
+    join(homedir(), ".local", "state", "herdr-work");
+  return join(base, "prompts", `${taskId}-a${attempt}.md`);
+}
+
+function savePendingPrompt(taskId: string, attempt: number, text: string): void {
+  const p = promptCachePath(taskId, attempt);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, text, "utf8");
+}
+
+function loadPendingPrompt(taskId: string, attempt: number): string | null {
+  const p = promptCachePath(taskId, attempt);
+  return existsSync(p) ? readFileSync(p, "utf8") : null;
+}
 
 export const ORCH_LABEL = "orch";
 
@@ -228,12 +261,44 @@ export class Orchestrator {
       return;
     }
 
-    // Always inspect recent terminal output to catch quota/rate-limit exhaustion even while terminal stays live!
+    // Always inspect recent terminal output to catch quota exhaustion OR startup menus!
     const tail = (await this.hc.tail(latest.t.address, 25).catch(() => "")).trim();
     const quotaHit = detectQuotaExhaustion(tail);
     if (quotaHit) {
       await this.swapSupervisor(issue, latest, `quota_exhausted:${quotaHit}`, true, report);
       return;
+    }
+
+    if (latest.t.state === "live") {
+      const menuKind = detectInteractiveMenu(tail);
+      if (menuKind) {
+        const full = await this.beads.show(issue.id);
+        const marker = `[orch] blocked_menu attempt=${latest.attempt} kind=${menuKind}`;
+        if (!(full.notes ?? "").includes(marker)) {
+          await this.beads.note(
+            issue.id,
+            `${marker} terminal=${latest.t.address}: agent czeka na wybór w menu startowym (otwórz ${latest.t.name} w Ovis lub hc attach ${latest.t.address})`,
+          );
+        }
+        return;
+      }
+
+      // If first_message was dropped during boot/menu and menu is now gone, deliver the saved structured prompt!
+      const fullCheck = await this.beads.show(issue.id);
+      const notes = fullCheck.notes ?? "";
+      const pendingMarker = `[orch] prompt_pending attempt=${latest.attempt}`;
+      const sentMarker = `[orch] prompt_sent attempt=${latest.attempt}`;
+      if (notes.includes(pendingMarker) && !notes.includes(sentMarker)) {
+        const saved = loadPendingPrompt(issue.id, latest.attempt);
+        if (saved) {
+          await this.hc.send(latest.t.address, saved);
+          await this.beads.note(
+            issue.id,
+            `${sentMarker} terminal=${latest.t.address} (delayed delivery after boot/menu)`,
+          );
+          return;
+        }
+      }
     }
 
     const v = verdict(latest.t);
@@ -365,24 +430,17 @@ export class Orchestrator {
         .catch(() => {});
     }
 
-    // 2. On supervisor takeover (attempt > 1), gather Beads checkpoints + herdr-handoff delta
+    // 2. Render structured supervisor prompt from Markdown template
     let prompt: string;
     if (attempt === 1) {
-      prompt = [
-        `Jesteś AGENTEM NADZORUJĄCYM (Supervisor) dla zadania ${id} w projekcie ${meta.cwd}.`,
-        ``,
-        `## Pierwotne zlecenie`,
-        text,
-        ``,
-        `## Obowiązkowy protokół pracy (Beads + atomowe checkpointy + delegacja)`,
-        `1. Rozbij zlecenie na BARDZO MAŁE, atomowe subtaski w Beads za pomocą \`beads__create\` z etykietami \`["parent:${id}", "subtask"]\` oraz zależnościami \`deps\`. Każdy subtask ma być na tyle mały, żeby w razie wyczerpania limitu kolejny agent mógł natychmiast przejąć pracę od ostatniego checkpointu.`,
-        `2. Deleguj poszczególne subtaski do workerów (sprawdź model przez \`use_jev__route_task\` i odpalaj przez \`hc run --bg --cwd ${meta.cwd} ...\`, używaj \`hc wait --children\` zamiast pollingu).`,
-        `3. Po KAŻDYM ukończonym subtasku natychmiast zapisz checkpoint:`,
-        `   - zamknij subtask przez \`beads__close\` z krótkim podsumowaniem zmian i testów,`,
-        `   - dopisz stan postępu do zadania nadrzędnego \`${id}\` przez \`beads__note\`,`,
-        `   - zapisz turę w \`herdr_handoff__handoff_record_turn\` (threadId: "${id}", provider: "${target.provider}", cwd: "${meta.cwd}").`,
-        `4. Gdy wszystkie subtaski są zamknięte i zweryfikowane, zakończ ostatnią wiadomość zwięzłym podsumowaniem co zostało zmienione i sprawdzone.`,
-      ].join("\n");
+      prompt = renderTemplate("supervisor-initial.md", {
+        TASK_ID: id,
+        PROJECT_NAME: proj || basename(meta.cwd),
+        CWD: meta.cwd,
+        PROVIDER: target.provider,
+        ATTEMPT: String(attempt),
+        USER_REQUEST: text,
+      });
     } else {
       const subtasks = await this.beads
         .list({ labels: [`parent:${id}`] })
@@ -398,25 +456,24 @@ export class Orchestrator {
             .catch(() => null)
         : null;
 
-      prompt = [
-        `PRZEJĘCIE NADZORU (Supervisor Takeover, próba #${attempt}, powód: ${takeoverReason ?? "failover"}) dla zadania ${id} w ${meta.cwd}.`,
-        `Poprzedni agent nadzorujący został podmieniony (limit / błąd). Twoim zadaniem jest zebrać stan dotychczasowych prac i kontynuować DOKŁADNIE od ostatniego checkpointu bez powtarzania ukończonych kroków.`,
-        ``,
-        `## Pierwotne zlecenie`,
-        text,
-        ``,
-        `## Checkpointy w Beads`,
-        checkpointSummary,
-        ...(handoffCtx ? ["", "## Kontekst przekazany przez herdr-handoff", handoffCtx] : []),
-        ``,
-        `## Jak kontynuować`,
-        `1. Zweryfikuj stan w repo (\`git status\`, \`git diff\`) i pełną listę subtasków (\`beads__list\` z \`labels: ["parent:${id}"]\`).`,
-        `2. NIE powtarzaj zamkniętych subtasków (✓). Dokończ ewentualny subtask \`in_progress\` i deleguj kolejne otwarte subtaski (lub rozbij pozostałą pracę na atomowe subtaski z \`labels: ["parent:${id}", "subtask"]\`).`,
-        `3. Po każdym subtasku aktualizuj checkpoint (\`beads__close\` + \`beads__note\` na \`${id}\` + \`herdr_handoff__handoff_record_turn\` z \`threadId: "${id}"\`).`,
-      ].join("\n");
+      prompt = renderTemplate("supervisor-takeover.md", {
+        TASK_ID: id,
+        PROJECT_NAME: proj || basename(meta.cwd),
+        CWD: meta.cwd,
+        PROVIDER: target.provider,
+        ATTEMPT: String(attempt),
+        TAKEOVER_REASON: takeoverReason ?? "failover",
+        USER_REQUEST: text,
+        CHECKPOINTS: checkpointSummary,
+        HANDOFF_SECTION: handoffCtx
+          ? `## Kontekst przekazany przez herdr-handoff\n${handoffCtx}`
+          : "",
+      });
     }
 
-    const { address } = await this.hc.run({
+    savePendingPrompt(id, attempt, prompt);
+
+    const { address, firstMessageSent } = await this.hc.run({
       template: target.template,
       prompt,
       name,
@@ -431,11 +488,35 @@ export class Orchestrator {
       parent: this.cfg.parentTerminal,
     });
 
+    // Pin terminal into its matching project space (e.g. DDU) or ◈ Orchestrator in Ovis/Herdr!
+    const where = this.hc.attachToSpace
+      ? await this.hc
+          .attachToSpace({
+            address,
+            cwd: meta.cwd,
+            tabName: `${id} (${target.provider})`,
+          })
+          .catch(() => null)
+      : null;
+
     await this.beads.note(
       id,
       `[orch] dispatched attempt=${attempt} role=supervisor provider=${target.provider} template=${target.template}` +
-        `${target.model ? ` model=${target.model}` : ""} terminal=${address} name=${name}`,
+        `${target.model ? ` model=${target.model}` : ""} terminal=${address} name=${name}` +
+        `${where ? ` space="${where}"` : ""}`,
     );
+
+    if (firstMessageSent === false) {
+      await this.beads.note(
+        id,
+        `[orch] prompt_pending attempt=${attempt} terminal=${address}: first_message not sent yet (booting or menu); will auto-deliver once ready`,
+      );
+    } else {
+      await this.beads.note(
+        id,
+        `[orch] prompt_sent attempt=${attempt} terminal=${address}`,
+      );
+    }
   }
 
   private async queueReview(issue: Issue, text: string, meta: TaskMeta): Promise<void> {

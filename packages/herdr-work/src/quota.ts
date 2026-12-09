@@ -1,7 +1,9 @@
 /**
- * Deterministic detector for LLM/CLI quota or rate-limit exhaustion in terminal output.
- * Covers Claude Code, Codex CLI / OpenAI, OpenCode, Gemini / Antigravity, and generic 429s.
+ * Deterministic detectors for terminal screen conditions:
+ * 1. LLM/CLI quota or rate-limit exhaustion -> triggers automatic supervisor swap
+ * 2. Interactive startup/permission menus -> flags task as waiting on human click & defers prompt injection
  */
+
 const QUOTA_PATTERNS: Array<{ label: string; re: RegExp }> = [
   { label: "claude_weekly_limit", re: /you'?ve hit your (weekly|5-hour|session|usage) limit/i },
   { label: "claude_credit_balance", re: /credit balance is too low/i },
@@ -11,9 +13,25 @@ const QUOTA_PATTERNS: Array<{ label: string; re: RegExp }> = [
   { label: "overloaded", re: /overloaded_error|capacity exhausted/i },
 ];
 
+const MENU_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: "claude_permission_mode_menu", re: /make auto mode your default permission mode\?/i },
+  { label: "trust_folder_dialog", re: /do you trust the files in this folder\?|yes,\s*i trust this folder/i },
+  { label: "interactive_choice_menu", re: /❯\s*1\.\s*(yes|no|allow|approve|dark|light)/i },
+  { label: "approval_dialog", re: /allow command\?|approve this action\?|press enter to continue/i },
+  { label: "onboarding_menu", re: /choose the text style|select a theme|login method/i },
+];
+
 export function detectQuotaExhaustion(text: string): string | null {
   if (!text) return null;
   for (const { label, re } of QUOTA_PATTERNS) {
+    if (re.test(text)) return label;
+  }
+  return null;
+}
+
+export function detectInteractiveMenu(text: string): string | null {
+  if (!text) return null;
+  for (const { label, re } of MENU_PATTERNS) {
     if (re.test(text)) return label;
   }
   return null;
