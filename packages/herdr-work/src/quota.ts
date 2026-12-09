@@ -160,6 +160,24 @@ export function getExhaustedProviders(opts?: {
     }
   }
 
+  // Also check OpenCode Go live usage cache
+  if (!result.has("opencode")) {
+    const oc = readOpenCodeQuotaCache();
+    if (oc) {
+      for (const w of oc.windows) {
+        const used = w.percentUsed;
+        if (used === null || used < threshold) continue;
+        if (w.resetsAt) {
+          const resetMs = Date.parse(w.resetsAt);
+          if (!Number.isNaN(resetMs) && resetMs <= nowMs) continue;
+        }
+        const resetText = w.resetsAt ? `, resets ${w.resetsAt}` : "";
+        result.set("opencode", `${w.kind} ${used}% used${resetText}`);
+        break;
+      }
+    }
+  }
+
   return result;
 }
 
@@ -418,6 +436,124 @@ export async function refreshAgyQuota(cachePath = agyQuotaCachePath()): Promise<
   return readAgyQuotaCache(cachePath);
 }
 
+function openCodeQuotaCachePath(): string {
+  const base = process.env.WORK_STATE_DIR ?? join(homedir(), ".local", "state", "herdr-work");
+  return join(base, "opencode-quota.json");
+}
+
+interface OpenCodeUsageWindow {
+  percent?: number;
+  resetsAt?: string;
+  status?: string;
+}
+
+interface OpenCodeUsageResponse {
+  usage?: {
+    rolling?: OpenCodeUsageWindow;
+    weekly?: OpenCodeUsageWindow;
+    monthly?: OpenCodeUsageWindow;
+  };
+}
+
+export function parseOpenCodeUsageJson(raw: string, model: string | null = null): QuotaSnapshotProvider | null {
+  try {
+    const parsed = JSON.parse(raw) as OpenCodeUsageResponse;
+    const u = parsed.usage;
+    if (!u) return null;
+    const windows: QuotaSnapshotWindow[] = [];
+    const add = (id: string, label: string, kind: string, w?: OpenCodeUsageWindow) => {
+      if (!w || typeof w.percent !== "number") return;
+      const pct = Math.max(0, Math.min(100, Math.round(w.percent)));
+      windows.push({
+        id,
+        label,
+        kind,
+        percentUsed: pct,
+        percentRemaining: 100 - pct,
+        resetsAt: w.resetsAt ?? null,
+      });
+    };
+    add("go_rolling", "Go · 5h", "session", u.rolling);
+    add("go_weekly", "Go · week", "weekly", u.weekly);
+    add("go_monthly", "Go · month", "monthly", u.monthly);
+    if (windows.length === 0) return null;
+    return {
+      provider: "opencode",
+      label: "OpenCode",
+      plan: model ?? "opencode-go",
+      status: "fresh",
+      stale: false,
+      error: null,
+      windows,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readOpenCodeModelName(): string | null {
+  try {
+    const cfg = JSON.parse(
+      readFileSync(join(homedir(), ".config", "opencode", "opencode.json"), "utf8"),
+    ) as { model?: string };
+    return cfg.model ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readOpenCodeGoKey(): string | null {
+  if (process.env.OPENCODE_API_KEY?.trim()) return process.env.OPENCODE_API_KEY.trim();
+  const authPath = join(homedir(), ".local", "share", "opencode", "auth.json");
+  if (!existsSync(authPath)) return null;
+  try {
+    const auth = JSON.parse(readFileSync(authPath, "utf8")) as {
+      "opencode-go"?: { type?: string; key?: string };
+    };
+    return auth["opencode-go"]?.key?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export function readOpenCodeQuotaCache(
+  cachePath = openCodeQuotaCachePath(),
+): QuotaSnapshotProvider | null {
+  if (!existsSync(cachePath)) return null;
+  try {
+    return parseOpenCodeUsageJson(readFileSync(cachePath, "utf8"), readOpenCodeModelName());
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshOpenCodeQuota(
+  cachePath = openCodeQuotaCachePath(),
+): Promise<QuotaSnapshotProvider | null> {
+  const key = readOpenCodeGoKey();
+  if (!key) return readOpenCodeQuotaCache(cachePath);
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    const res = await fetch("https://opencode.ai/zen/go/v1/usage", {
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+      signal: ctrl.signal,
+    }).finally(() => clearTimeout(timer));
+    if (res.ok) {
+      const text = await res.text();
+      const parsed = parseOpenCodeUsageJson(text, readOpenCodeModelName());
+      if (parsed) {
+        mkdirSync(dirname(cachePath), { recursive: true });
+        writeFileSync(cachePath, text, "utf8");
+        return parsed;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return readOpenCodeQuotaCache(cachePath);
+}
+
 const HIDE_IF_UNAUTH = new Set(["cursor", "copilot", "grok"]);
 
 function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
@@ -440,40 +576,45 @@ function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
     });
   }
 
-  // 1. OpenCode (~/.config/opencode/opencode.json + ~/.local/share/opencode/auth.json)
-  const ocCfgPath = join(home, ".config", "opencode", "opencode.json");
-  const ocAuthPath = join(home, ".local", "share", "opencode", "auth.json");
-  if (existsSync(ocCfgPath) || existsSync(ocAuthPath)) {
-    let model = "";
-    try {
-      const cfg = JSON.parse(readFileSync(ocCfgPath, "utf8")) as { model?: string };
-      model = cfg.model ?? "";
-    } catch {
-      /* ignore */
+  // 1. OpenCode (`https://opencode.ai/zen/go/v1/usage` cache, or configured fallback)
+  const ocLive = readOpenCodeQuotaCache();
+  if (ocLive) {
+    out.push(ocLive);
+  } else {
+    const ocCfgPath = join(home, ".config", "opencode", "opencode.json");
+    const ocAuthPath = join(home, ".local", "share", "opencode", "auth.json");
+    if (existsSync(ocCfgPath) || existsSync(ocAuthPath)) {
+      const model = readOpenCodeModelName();
+      const authed = existsSync(ocAuthPath);
+      out.push({
+        provider: "opencode",
+        label: "OpenCode",
+        plan: model,
+        status: authed ? "ready" : "auth_required",
+        stale: false,
+        error: authed ? "naciśnij 'r' aby pobrać z opencode.ai" : "brak auth.json",
+        windows: [],
+      });
     }
-    const authed = existsSync(ocAuthPath);
-    out.push({
-      provider: "opencode",
-      label: "OpenCode",
-      plan: model || null,
-      status: authed ? "ready" : "auth_required",
-      stale: false,
-      error: authed ? "brak API limitów (opencode-go)" : "brak auth.json",
-      windows: [],
-    });
   }
 
   // 2. Pi / LiteLLM (~/.pi/agent/models.json)
   const piModelsPath = join(home, ".pi", "agent", "models.json");
   if (existsSync(piModelsPath)) {
     let summary = "litellm";
+    let keyMissingPath: string | null = null;
     try {
       const m = JSON.parse(readFileSync(piModelsPath, "utf8")) as {
-        providers?: Record<string, { models?: unknown[] }>;
+        providers?: Record<string, { apiKey?: string; models?: unknown[] }>;
       };
       const entries = Object.entries(m.providers ?? {});
       const count = entries.reduce((acc, [, v]) => acc + (Array.isArray(v.models) ? v.models.length : 0), 0);
       summary = `${entries.map(([k]) => k).join(" + ")} (${count} modeli)`;
+      const firstKey = m.providers?.litellm?.apiKey ?? "";
+      if (firstKey.startsWith("!cat ")) {
+        const p = firstKey.slice(5).trim().replace(/^~/, home).replace(/\$HOME/g, home);
+        if (!existsSync(p)) keyMissingPath = p;
+      }
     } catch {
       /* ignore */
     }
@@ -481,9 +622,11 @@ function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
       provider: "pi",
       label: "Pi (LiteLLM)",
       plan: summary,
-      status: "ready",
+      status: keyMissingPath ? "auth_required" : "ready",
       stale: false,
-      error: "gateway 10.0.0.60:30400 (brak okna limitów)",
+      error: keyMissingPath
+        ? `brak pliku klucza na tym hoście (${keyMissingPath})`
+        : "gateway 10.0.0.60:30400",
       windows: [],
     });
   }
@@ -583,6 +726,7 @@ export async function refreshQuotaSnapshot(cachePath = defaultQuotaCachePath()):
   await Promise.all([
     execFileP(bin, ["--json"], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }).catch(() => {}),
     refreshAgyQuota().catch(() => {}),
+    refreshOpenCodeQuota().catch(() => {}),
   ]);
   return readQuotaSnapshot(cachePath);
 }
