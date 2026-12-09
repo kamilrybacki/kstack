@@ -1,7 +1,13 @@
 """Static checks on hub/Dockerfile: it is never built in the test suite."""
 import json
-import re
+import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = ROOT / 'hub/Dockerfile'
@@ -57,3 +63,45 @@ def test_dockerignore_keeps_secrets_and_state_out():
     ignore = (ROOT / 'hub/Dockerfile.dockerignore').read_text(encoding='utf-8').split()
     assert '**' in ignore or '*' in ignore, 'dockerignore must default-deny'
     assert not any(re.search(r'\.env$|key', line) and line.startswith('!') for line in ignore)
+
+
+def test_image_tree_renders_the_same_bundle_as_the_repo(tmp_path):
+    """Copy only what the image gets, then render from it with the default --repo."""
+    if not shutil.which('ssh-keygen'):
+        pytest.skip('ssh-keygen is required to sign the bundle')
+    image = tmp_path / 'image'
+    skip = shutil.ignore_patterns('__pycache__', '*.pyc', '.*', 'tests')
+    for path in _copied():
+        src, dst = ROOT / path, image / path
+        if src.is_dir():
+            shutil.copytree(src, dst, ignore=skip, symlinks=True)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('KSTACK_', 'SSH_'))}
+    env['HOME'] = str(tmp_path)
+    key = tmp_path / 'hub_key'
+    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True, env=env)
+    profile = tmp_path / 'profile.json'
+    profile.write_text(json.dumps({'host': 'main-host', 'home': '/home/example',
+                                   'harnesses': ['claude', 'codex', 'pi']}))
+
+    def render(tree):
+        out = tmp_path / f'{tree.name}.kstack'
+        proc = subprocess.run([sys.executable, str(tree / 'scripts/kstack-hub'), 'render',
+                               '--profile', str(profile), '--generation', '1',
+                               '--issued-at', '2026-01-01T00:00:00Z', '--signing-key', str(key),
+                               '--out', str(out)], capture_output=True, env=env, cwd=tmp_path)
+        assert proc.returncode == 0, proc.stderr.decode()
+        return json.loads(proc.stdout)
+
+    summary = render(image)
+    assert summary['files'] > 0
+    assert summary == render(ROOT)
+
+
+def test_source_sha_build_arg_feeds_the_environment():
+    steps = _instructions()
+    assert ('ARG', 'SOURCE_SHA') in steps
+    env = ' '.join(rest for word, rest in steps if word == 'ENV')
+    assert 'KSTACK_HUB_SOURCE_SHA=${SOURCE_SHA}' in env

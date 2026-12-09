@@ -78,3 +78,36 @@ def test_file_store_requires_store_path(capsys):
 def test_namespace_only_with_kube_store(tmp_path, capsys):
     assert main(['state', '--store', str(tmp_path / 'store'), '--namespace', 'other-ns']) == 1
     assert '--namespace' in capsys.readouterr().err
+
+
+def _serve_ctx(tmp_path, monkeypatch, argv):
+    from kstack_hub import __main__ as cli
+    seen = {}
+
+    def fake_run(store, load_inventory, make_ctx, interval, **kwargs):
+        seen['ctx'] = make_ctx()
+        return 0
+    monkeypatch.setattr(cli, 'run_serve', fake_run)
+    code = main(['serve', '--once', '--inventory', str(tmp_path / 'inventory.json'),
+                 '--store', str(tmp_path / 'store'), '--signing-key', 'sign-key-path',
+                 '--ssh-key', 'ssh-key-path', *argv])
+    return code, seen.get('ctx')
+
+
+def test_source_sha_from_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv('KSTACK_HUB_SOURCE_SHA', 'a' * 40)
+    code, ctx = _serve_ctx(tmp_path, monkeypatch, [])
+    assert code == 0 and ctx['source_sha'] == 'a' * 40
+
+
+def test_source_sha_flag_overrides_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv('KSTACK_HUB_SOURCE_SHA', 'a' * 40)
+    code, ctx = _serve_ctx(tmp_path, monkeypatch, ['--source-sha', 'b' * 40])
+    assert code == 0 and ctx['source_sha'] == 'b' * 40
+
+
+def test_source_sha_required_without_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv('KSTACK_HUB_SOURCE_SHA', raising=False)
+    with pytest.raises(SystemExit) as exc:
+        _serve_ctx(tmp_path, monkeypatch, [])
+    assert exc.value.code == 2

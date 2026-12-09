@@ -34,4 +34,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build hub/Dockerfile (build only, never pushed)
-        run: docker build --file hub/Dockerfile --tag kstack-hub:ci .
+        run: docker build --file hub/Dockerfile --build-arg SOURCE_SHA=${{ github.sha }} --tag kstack-hub:ci .

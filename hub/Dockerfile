@@ -6,9 +6,13 @@ FROM python:3.12-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-client \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 10001 --user-group --create-home --home-dir /home/kstack --shell /usr/sbin/nologin kstack
+    && groupadd --gid 10001 kstack \
+    && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/kstack --shell /usr/sbin/nologin kstack
 
+# The commit the copied tree comes from; CI passes --build-arg SOURCE_SHA=<sha>.
+ARG SOURCE_SHA
 ENV PYTHONUNBUFFERED=1 \
+    KSTACK_HUB_SOURCE_SHA=${SOURCE_SHA} \
     PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/kstack
 
