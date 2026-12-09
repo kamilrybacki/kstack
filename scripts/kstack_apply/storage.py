@@ -1,0 +1,368 @@
+"""Atomic storage primitives and crash-recoverable before-state transactions."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import uuid
+
+from .protocol import ProtocolError
+
+
+def atomic_write(path, content, *, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.tmp-', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+        if os.name == 'posix':
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
+def write_json(path, value):
+    atomic_write(path, json.dumps(value, separators=(',', ':'), ensure_ascii=True).encode())
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return default
+
+
+def release_name(digest):
+    # ':' is not a valid Windows filename character.
+    return digest.replace(':', '-')
+
+
+def set_pointer(path, digest, *, windows=None):
+    windows = os.name == 'nt' if windows is None else windows
+    path = Path(path)
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
+        raise ProtocolError('invalid current pointer digest')
+    if digest is None:
+        path.unlink(missing_ok=True)
+    elif windows:
+        atomic_write(path, (digest + '\n').encode())
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
+        try:
+            os.symlink('releases/' + release_name(digest), temporary)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def read_pointer(path, *, windows=None):
+    windows = os.name == 'nt' if windows is None else windows
+    try:
+        if windows:
+            if Path(path).is_symlink():
+                raise ProtocolError('invalid Windows current pointer')
+            digest = Path(path).read_text(encoding='utf-8').strip()
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+                raise ProtocolError('invalid current pointer digest')
+            return digest
+        destination = os.readlink(path)
+        match = re.fullmatch(r'releases/sha256-([0-9a-f]{64})', destination)
+        if match is None:
+            raise ProtocolError('current pointer must name a local release')
+        return 'sha256:' + match[1]
+    except FileNotFoundError:
+        return None
+
+
+class Locked(ProtocolError):
+    code = 'locked'
+
+
+def pid_alive(pid):
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() != 87  # access denied is not evidence of death
+        try:
+            code = wintypes.DWORD()
+            return not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+class ApplyLock:
+    def __init__(self, state, *, windows=None):
+        self.path = Path(state) / 'apply.lock'
+        self.windows = os.name == 'nt' if windows is None else windows
+        self.fd = None
+        self.token = uuid.uuid4().hex
+
+    def __enter__(self):
+        if self.windows:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with claim_lock(self.path.parent):
+                return self.acquire()
+        return self.acquire()
+
+    def acquire(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.windows:
+            for attempt in range(2):
+                try:
+                    self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    os.write(self.fd, json.dumps({'pid': os.getpid(), 'token': self.token}).encode())
+                    os.fsync(self.fd)
+                    return self
+                except FileExistsError:
+                    try:
+                        old_stat = self.path.stat()
+                        old = read_json(self.path)
+                        pid = old.get('pid')
+                        if type(pid) is not int or pid <= 0 or pid_alive(pid):
+                            raise Locked('another receiver holds the lock')
+                        if attempt or self.path.stat() != old_stat:
+                            raise Locked('lock changed during stale detection')
+                        self.path.unlink()
+                    except (ValueError, AttributeError, OSError):
+                        raise Locked('cannot establish that lock is stale') from None
+            raise Locked('another receiver holds the lock')
+        import fcntl
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(self.fd)
+            self.fd = None
+            if exc.errno in (errno.EAGAIN, errno.EACCES):
+                raise Locked('another receiver holds the lock') from None
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+        if self.windows:
+            with contextlib.suppress(OSError, ValueError):
+                if read_json(self.path, {}).get('token') == self.token:
+                    self.path.unlink()
+
+
+@contextlib.contextmanager
+def claim_lock(state):
+    """Serialize O_EXCL acquisition and stale reclaim; crashes release this guard."""
+    fd = os.open(Path(state) / 'apply.claim', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b'0')
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise Locked('another receiver is claiming the lock') from None
+        else:
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Locked('another receiver is claiming the lock') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def fingerprint(path):
+    path = Path(path)
+    if path.is_symlink():
+        return {'kind': 'symlink', 'target': os.readlink(path)}
+    if not path.exists():
+        return {'kind': 'missing'}
+    if not path.is_file():
+        raise ProtocolError('refusing non-file target')
+    return {'kind': 'file', 'digest': hashlib.sha256(path.read_bytes()).hexdigest(),
+            'mode': path.stat().st_mode & 0o777}
+
+
+def matches(path, expected):
+    return fingerprint(path) == expected
+
+
+def before_fingerprint(before, state):
+    if before['kind'] != 'file':
+        return before
+    content = (Path(state) / before['backup']).read_bytes()
+    return {'kind': 'file', 'digest': hashlib.sha256(content).hexdigest(), 'mode': before['mode']}
+
+
+def snapshot(path, state, backup_dir, index):
+    path = Path(path)
+    if path.is_symlink():
+        return {'kind': 'symlink', 'target': os.readlink(path)}
+    if not path.exists():
+        return {'kind': 'missing'}
+    if not path.is_file():
+        raise ProtocolError('refusing to replace non-file target')
+    backup = backup_dir / str(index)
+    atomic_write(backup, path.read_bytes(), mode=0o600)
+    return {'kind': 'file', 'backup': str(backup.relative_to(state)), 'mode': path.stat().st_mode & 0o777}
+
+
+def restore(path, before, state):
+    path = Path(path)
+    if before['kind'] == 'missing':
+        path.unlink(missing_ok=True)
+    elif before['kind'] == 'symlink':
+        replace_symlink(path, before['target'])
+    else:
+        atomic_write(path, (Path(state) / before['backup']).read_bytes(), mode=before['mode'])
+
+
+def replace_symlink(path, target):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
+    try:
+        os.symlink(target, temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def generation(state):
+    try:
+        value = int((Path(state) / 'generation').read_text(encoding='utf-8'))
+        if value < 0:
+            raise ValueError()
+        return value
+    except FileNotFoundError:
+        return 0
+
+
+class Transaction:
+    """The provisional record is durable before *any* target or pointer mutation."""
+    def __init__(self, state, header, operations, *, windows=None):
+        self.state = Path(state)
+        self.windows = windows
+        self.record = {'id': uuid.uuid4().hex, 'op': header['op'], 'generation': header['generation'],
+                       'digest': header['digest'], 'ops': [],
+                       'before_current': read_pointer(self.state / 'current', windows=windows)}
+        self.operations = operations
+        self.prepared = False
+
+    def prepare(self):
+        backups = self.state / 'backups' / self.record['id']
+        for index, operation in enumerate(self.operations):
+            before = snapshot(operation['path'], self.state, backups, index)
+            if operation['action'] == 'delete':
+                after = {'kind': 'missing'}
+            elif operation['action'] == 'symlink':
+                after = {'kind': 'symlink', 'target': operation['target']}
+            else:
+                after = {'kind': 'file', 'digest': hashlib.sha256(operation['content']).hexdigest(), 'mode': operation.get('mode', 0o600)}
+            saved = {'path': str(operation['path']), 'action': operation['action'], 'before': before, 'after': after}
+            if 'intermediate_content' in operation:
+                saved['intermediate'] = {'kind': 'file', 'digest': hashlib.sha256(operation['intermediate_content']).hexdigest(), 'mode': 0o600}
+            self.record['ops'].append(saved)
+        write_json(self.state / 'pending.json', self.record)
+        # Reserve a generation even across interrupted installs and local recovery.
+        atomic_write(self.state / 'generation', str(max(generation(self.state), self.record['generation'])).encode())
+        self.prepared = True
+
+    def apply(self):
+        if not self.prepared:
+            self.prepare()
+        try:
+            for operation in self.operations:
+                path = Path(operation['path'])
+                if operation['action'] == 'delete':
+                    path.unlink(missing_ok=True)
+                elif operation['action'] == 'symlink':
+                    replace_symlink(path, operation['target'])
+                else:
+                    atomic_write(path, operation['content'], mode=operation.get('mode', 0o600))
+            set_pointer(self.state / 'current', self.record['digest'], windows=self.windows)
+            self.record['status'] = 'committed'
+            journal = self.state / 'journal.jsonl'
+            try:
+                previous = journal.read_bytes()
+            except FileNotFoundError:
+                previous = b''
+            record = json.dumps(self.record, separators=(',', ':')).encode() + b'\n'
+            atomic_write(journal, previous + record)
+            (self.state / 'pending.json').unlink()
+        except Exception:
+            # Keep pending if restoration itself fails. Recovery can resume it.
+            undo_record(self.state, self.record, windows=self.windows)
+            raise
+
+
+def undo_record(state, record, *, windows=None):
+    # Preflight *all* targets and backups before restoring any of them. A partial
+    # transaction may contain either before or after states, never arbitrary edits.
+    for operation in record['ops']:
+        path = Path(operation['path'])
+        for parent in path.parents:
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise ProtocolError('recover conflict: target ancestor changed')
+        saved = operation['before']
+        if saved['kind'] == 'file':
+            backup = Path(saved['backup'])
+            if backup.is_absolute() or '..' in backup.parts or not backup.parts or backup.parts[0] != 'backups':
+                raise ProtocolError('invalid recovery backup path')
+            candidate = Path(state) / backup
+            if candidate.is_symlink() or any(parent.is_symlink() for parent in candidate.parents):
+                raise ProtocolError('symlinked recovery backup')
+        before = before_fingerprint(operation['before'], state)
+        current = fingerprint(operation['path'])
+        if current not in (before, operation['after'], operation.get('intermediate')):
+            raise ProtocolError('recover conflict: target changed since transaction')
+    for operation in reversed(record['ops']):
+        restore(operation['path'], operation['before'], state)
+    set_pointer(Path(state) / 'current', record['before_current'], windows=windows)
+    high = max(generation(state), record['generation'])
+    atomic_write(Path(state) / 'generation', str(high).encode())
+    write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
+    (Path(state) / 'pending.json').unlink(missing_ok=True)
+
+
+def last_record(state):
+    path = Path(state) / 'journal.jsonl'
+    if not path.exists():
+        return None
+    last = None
+    with path.open(encoding='utf-8') as journal:
+        for line in journal:
+            if line.strip():
+                last = json.loads(line)
+    return last

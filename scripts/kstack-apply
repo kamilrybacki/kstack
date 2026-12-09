@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Read a kstack bundle from stdin."""
+
+from kstack_apply.__main__ import main
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

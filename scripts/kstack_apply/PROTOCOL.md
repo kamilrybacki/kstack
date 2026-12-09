@@ -1,0 +1,218 @@
+# kstack-apply protocol v1
+
+`python3 -m kstack_apply` (with `scripts` on `PYTHONPATH`) or the executable
+`scripts/kstack-apply` consumes stdin. Arguments are ignored, including arguments
+from an SSH forced command. Python 3.10+ and the standard library are sufficient;
+verification additionally requires OpenSSH `ssh-keygen` with SSH signing support.
+This receiver never runs bundle programs or sync scripts.
+
+## Envelope and authentication
+
+The binary envelope is:
+
+1. An unsigned four-byte big-endian header length, followed by that many bytes.
+2. An unsigned four-byte big-endian signature length, followed by that many bytes.
+3. The remaining bytes: an **uncompressed tar** for apply/rollback; status/recover
+   may use zero bytes.
+
+The header is UTF-8 JSON encoded with sorted keys, `separators=(",", ":")`,
+`ensure_ascii=True`, and no NaN/infinity values. Duplicate keys, alternate spacing
+and truncated fields are rejected. Limits are 1 MiB header, 64 KiB signature,
+64 MiB archive/total expanded member sizes, and 10,000 archive members.
+
+Required fields:
+
+```json
+{"digest":"sha256:<64 lowercase hex characters>","generation":1,"host":"main-host","issued_at":"2026-01-01T00:00:00Z","managed":{"entries":{},"files":[],"symlinks":[]},"op":"apply","v":1}
+```
+
+`v` and `generation` are integers (booleans are rejected). `issued_at` is RFC3339
+with a timezone. The archive SHA-256 must equal `digest`; the configured host ID
+must equal `host`. `issued_at` is validated for syntax, not used as a freshness
+window: the monotonic generation prevents replay.
+
+The signature is the armored output of signing **exactly the header bytes**:
+
+```text
+ssh-keygen -Y sign -f <private-key> -n kstack-bundle <header-file>
+```
+
+The receiver verifies with:
+
+```text
+ssh-keygen -Y verify -f <allowed_signers> -I kstack-hub -n kstack-bundle -s <signature-file>
+```
+
+Header bytes are passed to verification on stdin. The allowed-signers file uses
+the `kstack-hub` principal. No private signing key belongs on a receiver.
+
+## Configuration and paths
+
+Process environment takes precedence over `${XDG_CONFIG_HOME:-$HOME/.config}/kstack/env`,
+using the repository's shared `scripts/lib/kstack_env.py` parser. Required settings:
+
+- `KSTACK_HOST_ID`: for example `main-host`.
+- `KSTACK_APPLY_ALLOWED_SIGNERS`: absolute path to the trusted allowed-signers file
+  (not needed for local recover).
+- `KSTACK_APPLY_STATE_DIR`: optional; defaults to
+  `${XDG_STATE_HOME:-$HOME/.local/state}/kstack`.
+- `KSTACK_SUBSCRIPTION`: optional local subscription identifier echoed in output.
+
+`HOME` must be explicitly present and absolute. XDG paths and the state directory
+must be absolute. No path is inferred from the account database. Tests inject all
+three HOME/XDG directories and remove SSH and KSTACK environment overrides.
+
+Managed mappings use `{ "source": "relative/archive/path", "target": "..." }`.
+Targets may be absolute or relative to HOME, and must lie below HOME,
+XDG_CONFIG_HOME or XDG_STATE_HOME. They may not overlap receiver state, harness
+settings, or the OpenCode config directory. Ancestors must be directories rather
+than symlinks. Existing unowned targets, directories, duplicate targets and
+ancestor/descendant target overlaps are rejected before writes.
+
+`files` copy regular-file content and permission bits, resolving safe internal
+archive links. `symlinks` point to the source inside the installed release.
+A source must exist in the archive. Files are replaced atomically, never written
+through an existing symlink.
+
+`entries` is an object keyed by harness:
+
+```json
+{"claude":[{"id":"fixture-hook","event":"stop","program":"/home/example/.local/bin/tool","args":["--message","literal; argument"],"timeout_sec":5,"fail_open":true}],"codex":[]}
+```
+
+Supported events are `prompt_submit`, `stop`, `pre_tool_use`, `post_tool_use`,
+`session_start` (or their Claude/Codex event names). An optional `matcher` is a
+string. IDs must be unique within a harness. Programs and arguments are literal
+strings, never pre-rendered shell commands or expanded templates. POSIX rendering
+uses shell quoting and `|| :` for fail-open; Windows rendering uses a PowerShell
+encoded literal-argv script so cmd.exe cannot interpret argument metacharacters.
+Claude timeouts use seconds; Codex timeouts use milliseconds. New entries are
+schema-clean, without management markers. Ownership lives in receiver inventory.
+
+Claude uses `$HOME/.claude/settings.json`; Codex uses `$HOME/.codex/hooks.json`.
+TODO adapter interfaces: agy, pi and OpenCode. Empty lists for these adapters are
+accepted; nonempty requests fail before writes. These configs are not modified.
+
+## Safety, adoption and pruning
+
+The complete header, signature, archive topology, managed mappings, existing
+inventory and supported harness JSON are validated before persistent installation
+writes. Signature verification uses a disposable temporary signature file.
+
+Archives reject absolute names, `..` path components, drive/stream colons,
+backslashes, duplicate normalized names, devices, FIFOs and special members.
+Link chains must remain inside the release, must not cycle, and hardlinks must
+resolve to regular files. Members cannot have file/link ancestors. Internal
+symlinks and hardlinks are extracted after regular files, independent of archive
+order. Extraction uses a private temporary directory and a rename, never
+`extractall` or version-dependent tar filters.
+
+Legacy management keeps the exact `dotfiles-hooks-registry` identity. Commands
+from **both** `$HOME/.local/state/dotfiles-hooks-registry/managed.json` and
+`$XDG_STATE_HOME/dotfiles-hooks-registry/managed.json` are adopted. Its `claude` and
+`codex` arrays contain command strings, not paths: they never grant file ownership.
+Existing hook objects carrying `_managedBy: "dotfiles-hooks-registry"` are also
+adopted. Legacy files are read without being rewritten.
+
+Managed commands are removed across all events before desired entries are
+appended. Unmanaged entry order and original JSON value bytes (including CRLF,
+whitespace, key order and escapes) survive merging. Malformed settings fail the
+whole plan. Inventory-owned files and links absent from the desired set are
+pruned, with before-state backups; unrelated items are never pruned.
+
+Status reports candidates in `.local/bin`, `jev/fragments` and the user systemd
+directory under the HOME/config roots. Candidates are dangling links pointing
+into kstack/cellarette/dotfiles checkouts, or bounded files with a recognized
+generated marker. A candidate is informational and is never deleted. Detection
+is deliberately conservative and does not infer ownership from a filename.
+
+## State and transactions
+
+State is private (0700 directory, 0600 metadata/backups). Layout:
+
+```text
+releases/sha256-<hex>/       # colon-free names also work on Windows
+manifests/sha256-<hex>.json  # desired mapping retained with the release
+active                     # active digest
+last-good                  # previous active digest
+staged                     # provisional digest; empty after commit
+current                    # POSIX relative symlink / Windows digest pointer file
+inventory.json
+generation                 # persistent generation high-water mark
+pending.json               # provisional transaction, present until commit/undo
+journal.jsonl              # one committed record per apply or rollback
+backups/<transaction-id>/  # before-state file bytes, separate from journal
+recovered.json             # idempotent recovery marker
+apply.lock                 # flock on POSIX; O_EXCL/PID lock on Windows
+apply.claim                # Windows acquisition/stale-reclamation advisory guard
+```
+
+Each record identifies generation, digest and ordered operations (`write`,
+`merge`, `delete`, or `symlink`), their paths, before-state and expected after-state.
+Before-state captures modes, link destinations or a private backup path. Missing
+files are recorded explicitly. Commit atomically replaces the journal with the
+previous records and the new record, so an interrupted commit leaves a complete
+journal. All snapshots and a provisional record are durable
+before extraction, staging, target mutations or pointer changes. Reserving the
+generation precedes target writes. A failed/interrupted transaction may therefore
+consume a generation, which is intentionally never reused.
+
+POSIX uses nonblocking `flock`; Windows uses an exclusive lockfile. Stale Windows
+locks are reclaimed only for a demonstrably dead PID, while a separate OS advisory
+guard serializes stale checks and acquisition. Malformed/unverifiable locks fail
+closed. Pointer replacement is an atomic symlink rename on POSIX or atomic digest
+file replacement on Windows. The tests inject both pointer/lock modes on POSIX;
+actual Windows filesystem integration still needs a Windows runner.
+
+After commit only active, last-good and staged releases/manifests are kept
+(usually two while idle). Journal backups remain available for recovery. Automatic
+failure undo restores before-state; a process death leaves pending recovery.
+All recovery paths and backups are preflighted before restoration, including
+checking for changed or symlinked ancestors.
+
+## Operations
+
+- **apply**: authenticated install; generation must exceed the local high-water
+  mark. Merge managed hooks, write desired files/links and prune the old inventory.
+- **status**: authenticated, read-only; reports the local active digest/generation,
+  preflight paths, subscription and candidates without creating state.
+- **rollback**: authenticated **new, higher generation**. Send the original tar
+  and managed set for a release still retained locally. A missing release or
+  differing manifest is rejected. Restore transaction before-state where still
+  unchanged, including local file edits made before the rolled-back apply.
+  Hook settings edited since that apply are re-merged into the current config,
+  preserving live unmanaged hooks. A changed file or newly occupied unowned path
+  causes a conflict instead of overwriting user data. Rollback itself is journaled.
+- **recover**: local unsigned envelope (zero-length signature is allowed), usually
+  with an empty archive, its SHA-256 and empty managed set. Refused whenever
+  `SSH_CONNECTION` or `SSH_ORIGINAL_COMMAND` is present, even if empty. Undo the
+  pending transaction, otherwise the last committed transaction, restore its prior
+  pointer and preserve the generation high-water mark. Repeated recovery is
+  idempotent for the recovered generation. All targets must still match a journaled before/after/intermediate
+  state; later user edits cause an error before any target is restored. Correct
+  the conflict locally before retrying. First-apply recovery removes the managed
+  additions and clears current. No CLI flag bypasses the stdin-only contract.
+
+Successful mutations and status emit exactly one JSON object and exit 0. Failure
+emits one object and exits nonzero:
+
+```json
+{"ok":false,"op":"apply","host":"main-host","generation":0,"digest":null,"applied":{"written":[],"merged":[],"pruned":[]},"candidates":[],"preflight":{},"error":{"code":"invalid_request","message":"host mismatch"}}
+```
+
+`preflight` includes OS, Python version, injected home, paths and existence flags
+for all harnesses. `subscription` appears when configured. Applied lists describe
+paths or harness/event identities, never file contents, keys or signature output.
+Stable error codes include `invalid_request`, `unsafe_tar`, and `locked`.
+
+## Fixture-only validation
+
+From the repository root, use a Python 3.10+ interpreter with pytest:
+
+```text
+python3 -m pytest -q jev/tests scripts/tests
+```
+
+Integration fixtures generate disposable ed25519 keys and skip with a reason if
+`ssh-keygen` is unavailable. Never run this receiver against a live home to test
+it, and never run any npm sync script as part of receiver validation.
