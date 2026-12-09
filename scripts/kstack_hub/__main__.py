@@ -12,6 +12,7 @@ import threading
 from . import HubError
 from .bundle import build_bundle, envelope
 from .profile import load_profile
+from .heartbeat import fresh
 from .inventory import load_inventory
 from .push import DEFAULT_TIMEOUT
 from .reconcile import OK_STATUSES, reconcile as run_reconcile
@@ -75,6 +76,11 @@ def _parser():
     _push_args(srv)
     srv.add_argument('--interval', type=float, default=os.environ.get('KSTACK_HUB_INTERVAL') or '300')
     srv.add_argument('--once', action='store_true', help='run one cycle and exit (1 when any host failed)')
+    srv.add_argument('--heartbeat', default=os.environ.get('KSTACK_HUB_HEARTBEAT'),
+                     help='file touched at the end of every cycle (off when unset)')
+    beat = sub.add_parser('heartbeat-check', help='exit 0 when the serve heartbeat is younger than --max-age seconds')
+    beat.add_argument('--heartbeat', default=os.environ.get('KSTACK_HUB_HEARTBEAT'))
+    beat.add_argument('--max-age', required=True, type=float)
     state = sub.add_parser('state', help='print stored subscription state')
     _store_args(state)
     state.add_argument('--host')
@@ -162,7 +168,19 @@ def serve(args):
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
     return run_serve(store, lambda: load_inventory(args.inventory), lambda: _context(args), args.interval,
-                     once=args.once, stop=stop, emit=_emit)
+                     once=args.once, stop=stop, emit=_emit, heartbeat=args.heartbeat or None)
+
+
+def heartbeat_check(args):
+    if not args.heartbeat:
+        raise HubError('heartbeat path required (--heartbeat or KSTACK_HUB_HEARTBEAT)')
+    if not (math.isfinite(args.max_age) and args.max_age > 0):
+        raise HubError('max-age must be positive')
+    if fresh(args.heartbeat, args.max_age):
+        return 0
+    state = 'stale' if os.path.exists(args.heartbeat) else 'missing'
+    print(f'kstack-hub: heartbeat {state}: {args.heartbeat}', file=sys.stderr)
+    return 1
 
 
 def state(args):
@@ -181,7 +199,7 @@ def subscribe(args):
     _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable)
 
 
-COMMANDS = {'render': render, 'inspect': inspect, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
+COMMANDS = {'heartbeat-check': heartbeat_check, 'render': render, 'inspect': inspect, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
 
 
 def main(argv=None):
