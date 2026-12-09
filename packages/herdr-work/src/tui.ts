@@ -80,7 +80,16 @@ interface TaskRow {
   notes: string;
 }
 
-function statusBadge(status: string, term: TermInfo | null): string {
+function isCancelled(notes: string, labels?: string[]): boolean {
+  return (labels?.includes("cancelled") ?? false) || notes.includes("[orch] cancelled:");
+}
+
+function statusBadge(
+  status: string,
+  term: TermInfo | null,
+  notes = "",
+  labels?: string[],
+): string {
   if (status === "in_progress") {
     if (term?.status === "blocked") return `${FG.red}▲ blocked${RESET}`;
     if (term?.status === "error") return `${FG.red}✖ error${RESET}`;
@@ -88,7 +97,11 @@ function statusBadge(status: string, term: TermInfo | null): string {
   }
   if (status === "open") return `${FG.yellow}○ queued${RESET}`;
   if (status === "blocked") return `${FG.red}▲ blocked${RESET}`;
-  if (status === "closed") return `${FG.green}✓ done${RESET}`;
+  if (status === "closed") {
+    return isCancelled(notes, labels)
+      ? `${FG.gray}⊘ anulowane${RESET}`
+      : `${FG.green}✓ done${RESET}`;
+  }
   return `${FG.gray}${status}${RESET}`;
 }
 
@@ -123,6 +136,7 @@ export async function runTui(deps: {
   let atIdx = 0;
   let atDismissed = false;
   let pendingCancelId: string | null = null;
+  let showHistory = false;
   let preferredProvider: SupportedProvider | undefined = loadPreferredProvider();
   let quotaSnap: QuotaSnapshot | null = readQuotaSnapshot();
   let quotaRefreshing = false;
@@ -314,7 +328,7 @@ export async function runTui(deps: {
 
     // 3. Table header
     const idW = 11;
-    const stW = 11;
+    const stW = 13;
     const termW = 18;
     const projW = Math.min(18, Math.max(10, Math.floor(cols * 0.16)));
     const taskW = Math.max(12, cols - idW - stW - termW - projW - 6);
@@ -356,7 +370,7 @@ export async function runTui(deps: {
           `${isSel ? FG.brightCyan + "▸" : " "}${RESET}${isSel ? BG.selected : ""}` +
           padRight(`${FG.white}${trunc(r.issue.id, idW)}${RESET}${isSel ? BG.selected : ""}`, idW) +
           " " +
-          padRight(`${statusBadge(r.issue.status, r.term)}${isSel ? BG.selected : ""}`, stW) +
+          padRight(`${statusBadge(r.issue.status, r.term, r.notes, r.issue.labels)}${isSel ? BG.selected : ""}`, stW) +
           " " +
           padRight(`${formatTerm(r.term)}${isSel ? BG.selected : ""}`, termW) +
           " " +
@@ -453,9 +467,12 @@ export async function runTui(deps: {
     try {
       const terms = await deps.hc.list();
       const loaded: TaskRow[] = [];
-      for (const status of ["in_progress", "open", "blocked", "closed"]) {
+      const statuses = showHistory
+        ? ["in_progress", "open", "blocked", "closed"]
+        : ["in_progress", "open", "blocked"];
+      for (const status of statuses) {
         const list = await deps.beads.list({ labels: [ORCH_LABEL], status });
-        const slice = status === "closed" ? list.slice(-5).reverse() : list;
+        const slice = status === "closed" ? list.slice(-8).reverse() : list;
         for (const issue of slice) {
           const full = await deps.beads.show(issue.id).catch(() => issue);
           const meta = decodeDescription(full.description).meta;
@@ -513,9 +530,18 @@ export async function runTui(deps: {
         return;
       }
       if (line === "/help") {
-        toast = "@projekt • #claude/#codex/#opencode/#pi • /prefer <p|auto> • /limits (l) • /cancel [id] • Ctrl+G • Tab: lista (m, x)";
+        toast = "@projekt • #claude/#codex/#opencode/#pi • /prefer <p|auto> • /limits (l) • /history (h) • /cancel [id] • Tab: lista (m, h, x)";
         toastIsError = false;
         render();
+        return;
+      }
+      if (line === "/history" || line === "/h") {
+        showHistory = !showHistory;
+        toast = showHistory
+          ? "Historia włączona (pokazuje zakończone i anulowane)"
+          : "Historia ukryta (tylko aktywne zadania)";
+        toastIsError = false;
+        await refresh(false);
         return;
       }
       if (line === "/prefer" || line.startsWith("/prefer ")) {
@@ -862,6 +888,15 @@ export async function runTui(deps: {
         quotaSnap = readQuotaSnapshot();
         mode = "limits";
         render();
+        return;
+      }
+      if (s === "h") {
+        showHistory = !showHistory;
+        toast = showHistory
+          ? "Historia włączona (pokazuje zakończone i anulowane)"
+          : "Historia ukryta (tylko aktywne zadania)";
+        toastIsError = false;
+        void refresh(false);
         return;
       }
       if (s === "m") {
