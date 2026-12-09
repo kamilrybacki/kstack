@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# agent-trust: pre-accept the folder-trust prompt for Claude Code and Codex
+# in the given directories (default: $PWD), plus each one's git toplevel.
+#
+# Why: a headless/delegated agent started in a folder that was never opened
+# interactively stops on "Do you trust this folder?" with "No, exit" selected,
+# so the first task message (Enter) exits the agent. Trust does not inherit
+# from a trusted parent dir. Claude records trust per path in ~/.claude.json
+# (projects[<path>].hasTrustDialogAccepted); Codex in ~/.codex/config.toml.
+#
+# Idempotent. Never trusts $HOME or / (home trust is session-only by design).
+# Usage: agent-trust [dir...]    (quiet; exit 0 even on soft failures)
+set -u
+
+CLAUDE_JSON="${HOME}/.claude.json"
+CODEX_TOML="${HOME}/.codex/config.toml"
+LOCK="${HOME}/.cache/agent-trust.lock"
+mkdir -p "$(dirname "$LOCK")"
+
+collect() {
+  local d top
+  for d in "$@"; do
+    [ -d "$d" ] || continue
+    d="$(cd "$d" && pwd -P)" || continue
+    printf '%s\n' "$d"
+    top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" && printf '%s\n' "$top"
+  done | sort -u | while IFS= read -r p; do
+    case "$p" in "" | / | "$HOME" | "$(cd "$HOME" && pwd -P)") ;; *) printf '%s\n' "$p" ;; esac
+  done
+}
+
+seed_claude() {
+  [ -f "$CLAUDE_JSON" ] || return 0
+  command -v jq >/dev/null || { echo "agent-trust: jq missing" >&2; return 0; }
+  local paths_json missing tmp
+  paths_json="$(printf '%s\n' "$@" | jq -R . | jq -s .)"
+  missing="$(jq --argjson ps "$paths_json" \
+    '[$ps[] as $p | select((.projects[$p].hasTrustDialogAccepted // false) != true)] | length' \
+    "$CLAUDE_JSON" 2>/dev/null)" || return 0
+  [ "$missing" = "0" ] && return 0
+  tmp="$(mktemp "${CLAUDE_JSON}.agent-trust.XXXXXX")" || return 0
+  if jq --argjson ps "$paths_json" \
+      'reduce $ps[] as $p (.; .projects[$p] = ((.projects[$p] // {}) + {hasTrustDialogAccepted: true}))' \
+      "$CLAUDE_JSON" >"$tmp" && [ -s "$tmp" ]; then
+    chmod 600 "$tmp" && mv -f "$tmp" "$CLAUDE_JSON"
+  else
+    rm -f "$tmp"
+  fi
+}
+
+seed_codex() {
+  [ -f "$CODEX_TOML" ] || return 0
+  local p
+  for p in "$@"; do
+    case "$p" in *"'"*) continue ;; esac   # TOML literal keys cannot hold '
+    grep -qF "[projects.'$p']" "$CODEX_TOML" && continue
+    grep -qF "[projects.\"$p\"]" "$CODEX_TOML" && continue
+    printf "\n[projects.'%s']\ntrust_level = \"trusted\"\n" "$p" >>"$CODEX_TOML"
+  done
+}
+
+# --scan: every repo directly under the code roots, plus all their git worktrees.
+# Run by agent-trust.timer as a safety net for spawners we cannot wrap (ovis, T3).
+# Override with AGENT_TRUST_ROOTS (colon-separated).
+IFS=: read -r -a SCAN_ROOTS <<< "${AGENT_TRUST_ROOTS:-$HOME/Code:/mnt/lw-nas/storage/code}"
+scan_dirs() {
+  local root r
+  for root in "${SCAN_ROOTS[@]}"; do
+    [ -d "$root" ] || continue
+    for r in "$root"/*/; do
+      [ -d "$r" ] || continue
+      printf '%s\n' "${r%/}"
+      git -C "$r" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
+    done
+  done
+}
+main() {
+  if [ "${1:-}" = "--scan" ]; then
+    local -a found
+    mapfile -t found < <(scan_dirs | sort -u)
+    [ "${#found[@]}" -gt 0 ] || return 0
+    set -- "${found[@]}"
+  fi
+  local -a paths
+  mapfile -t paths < <(collect "${@:-$PWD}")
+  [ "${#paths[@]}" -gt 0 ] || return 0
+  (
+    flock -w 10 9 || exit 0
+    seed_claude "${paths[@]}"
+    seed_codex "${paths[@]}"
+  ) 9>"$LOCK"
+}
+
+main "$@"
+exit 0
