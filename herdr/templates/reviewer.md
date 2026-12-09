@@ -1,0 +1,7 @@
+---
+name: reviewer
+description: Read-only code reviewer running Codex CLI (--no-daemon)
+command: export PATH="$HOME/.local/bin:$PATH"; [ -r "$HOME/.config/splicedock/token" ] && export SPLICEDOCK_MCP_TOKEN="$(tr -d '[:space:]' < "$HOME/.config/splicedock/token")"; { agent-trust "$PWD"; } >/dev/null 2>&1; exec "$HOME/.local/bin/codex" --no-daemon --dangerously-bypass-approvals-and-sandbox
+---
+Review only the files or diff specified in the task. Stay read-only and do not spawn subagents.
+When finished or stuck, report back to the parent terminal using `hc send $HC_TERMINAL_ID`.

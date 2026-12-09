@@ -20,6 +20,7 @@ so `git log -- packages/use-jev` and `git blame` still work.
 | `plugins/` | Claude Code plugin and marketplace list, restored by `plugins/restore.sh`. |
 | `opencode/`, `pi/`, `opencode.json` | Config for opencode and Pi. |
 | `packages/herdr-work/` | `work`: deterministic task orchestrator (Beads queue, use-jev routing, herdr dispatch). TypeScript. |
+| `herdr/` | herdr-core templates and config, plus `agent-trust`: pre-accepts Claude Code / Codex folder trust so spawned agents never stop on the trust dialog. Run at every agent launch and every 2 min by a user timer. |
 | `packages/herdr-handoff/` | Thread handoff between harnesses over herdr; CLI, hooks and MCP server. TypeScript. |
 | `packages/use-jev/` | MCP server that turns Jev typed decisions into routing (model, host, context, sensitivity). Python, runs in-cluster. |
 | `config/` | `kstack.env.example`: the site config keys. Real values live outside the repo. |
@@ -33,7 +34,8 @@ cd ~/Code/kstack
 mkdir -p ~/.config/kstack && cp config/kstack.env.example ~/.config/kstack/env
 $EDITOR ~/.config/kstack/env  # fill in your hosts and URLs
 npm run agents:bootstrap      # prerequisites, plugins, graft, jev, rules, MCP, hooks, secrets
-npm run packages:install      # build herdr-work + herdr-handoff, link `work`, user systemd units
+npm run packages:install      # build herdr-work + herdr-handoff, link `work` and `agent-trust`,
+                              # herdr-core templates, user systemd units
 ```
 
 Both are idempotent. Re-run them after every `git pull`.

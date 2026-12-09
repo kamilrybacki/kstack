@@ -1,0 +1,7 @@
+[Unit]
+Description=Pre-accept Claude Code / Codex folder trust for all repos and worktrees
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agent-trust --scan
+Nice=10

@@ -15,7 +15,7 @@ export const ENV_SETUP =
   'export PATH="$HOME/.local/bin:$PATH"; ' +
   '[ -r "$HOME/.config/splicedock/token" ] && ' +
   'export SPLICEDOCK_MCP_TOKEN="$(tr -d \'[:space:]\' < "$HOME/.config/splicedock/token")"; ' +
-  'exec "$@"';
+  '{ agent-trust "$PWD"; } >/dev/null 2>&1; exec "$@"';
 
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"];
