@@ -64,6 +64,8 @@ export interface CreateThreadInput {
   id?: string;
   cwd: string;
   initialProvider?: ProviderKind;
+  parentTerminal?: string | null;
+  parentProvider?: ProviderKind | null;
 }
 
 export interface RecordPendingTurnInput {
@@ -150,6 +152,11 @@ export interface ThreadStoreBackend {
     threadId: string,
     provider: ProviderKind,
     hcTerminal: string,
+  ): Promise<HandoffThread>;
+  setParent(
+    threadId: string,
+    parentTerminal: string | null,
+    parentProvider?: ProviderKind | null,
   ): Promise<HandoffThread>;
   close(): void | Promise<void>;
 }

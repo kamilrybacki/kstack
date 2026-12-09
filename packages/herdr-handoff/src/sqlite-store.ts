@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS threads (
   git_root TEXT,
   git_branch TEXT,
   active_provider TEXT NOT NULL,
+  parent_terminal TEXT,
+  parent_provider TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -127,6 +129,8 @@ interface ThreadRow {
   git_root: string | null;
   git_branch: string | null;
   active_provider: ProviderKind;
+  parent_terminal?: string | null;
+  parent_provider?: ProviderKind | null;
   created_at: string;
   updated_at: string;
 }
@@ -284,6 +288,20 @@ export class SqliteThreadStore implements ThreadStoreBackend {
     this.db.pragma("foreign_keys = ON");
     this.db.pragma("busy_timeout = 5000");
     this.db.exec(SCHEMA_SQL);
+    // Idempotent column migration for existing SQLite databases
+    const cols = new Set(
+      (
+        this.db.prepare(`PRAGMA table_info(threads)`).all() as Array<{
+          name: string;
+        }>
+      ).map((c) => c.name),
+    );
+    if (!cols.has("parent_terminal")) {
+      this.db.exec(`ALTER TABLE threads ADD COLUMN parent_terminal TEXT`);
+    }
+    if (!cols.has("parent_provider")) {
+      this.db.exec(`ALTER TABLE threads ADD COLUMN parent_provider TEXT`);
+    }
   }
 
   close(): void {
@@ -356,6 +374,8 @@ export class SqliteThreadStore implements ThreadStoreBackend {
       gitRoot: row.git_root,
       gitBranch: row.git_branch,
       activeProvider: row.active_provider,
+      parentTerminal: row.parent_terminal ?? null,
+      parentProvider: row.parent_provider ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       sessions,
@@ -380,10 +400,20 @@ export class SqliteThreadStore implements ThreadStoreBackend {
       }
       this.db
         .prepare(
-          `INSERT INTO threads (id, version, cwd, git_root, git_branch, active_provider, created_at, updated_at)
-           VALUES (?, 1, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO threads (id, version, cwd, git_root, git_branch, active_provider, parent_terminal, parent_provider, created_at, updated_at)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, wt.cwd, wt.gitRoot, wt.gitBranch, initialProvider, now, now);
+        .run(
+          id,
+          wt.cwd,
+          wt.gitRoot,
+          wt.gitBranch,
+          initialProvider,
+          input.parentTerminal ?? null,
+          input.parentProvider ?? null,
+          now,
+          now,
+        );
 
       const insSess = this.db.prepare(
         `INSERT OR IGNORE INTO provider_sessions (thread_id, provider, delivered_up_to_ordinal, last_completed_run_ordinal)
@@ -902,6 +932,25 @@ export class SqliteThreadStore implements ThreadStoreBackend {
     this.db
       .prepare(`UPDATE threads SET updated_at = ? WHERE id = ?`)
       .run(now, threadId);
+    return this.loadSync(threadId);
+  }
+
+  async setParent(
+    threadId: string,
+    parentTerminal: string | null,
+    parentProvider?: ProviderKind | null,
+  ): Promise<HandoffThread> {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `UPDATE threads
+         SET parent_terminal = ?,
+             parent_provider = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(parentTerminal, parentProvider ?? null, now, threadId);
+    if (res.changes === 0) throw new Error(`Thread not found: ${threadId}`);
     return this.loadSync(threadId);
   }
 }

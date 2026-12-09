@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import {
   type DiscoveryOptions,
 } from "./auto-discover.js";
 import type { HookPayload } from "./auto-takeover.js";
+import { resolveHcBin } from "./hc-bridge.js";
 import { defaultStateDir } from "./store.js";
 import type { ProviderKind, ThreadRun } from "./types.js";
 
@@ -251,16 +253,34 @@ export class SplicedockHookClient {
     cwd: string;
     logPath: string;
     sessionId?: string;
-  }): Promise<number> {
-    if (!existsSync(params.logPath)) return 0;
+  }): Promise<{
+    pushed: number;
+    lastThreadId: string | null;
+    lastRunOrdinal: number;
+    parentTerminal: string | null;
+    parentProvider: ProviderKind | null;
+  }> {
+    const empty = {
+      pushed: 0,
+      lastThreadId: null,
+      lastRunOrdinal: 0,
+      parentTerminal: null,
+      parentProvider: null,
+    };
+    if (!existsSync(params.logPath)) return empty;
     const runs = parseLog(params.provider, params.logPath);
-    if (runs.length === 0) return 0;
+    if (runs.length === 0) return empty;
 
     const synced = loadSyncedCache(this.cachePath);
     const fresh = runs.filter((r) => !synced.has(r.id));
-    if (fresh.length === 0) return 0;
+    if (fresh.length === 0) return empty;
 
     let pushed = 0;
+    let lastThreadId: string | null = null;
+    let lastRunOrdinal = 0;
+    let parentTerminal: string | null = null;
+    let parentProvider: ProviderKind | null = null;
+
     for (const run of fresh) {
       const assistantText = run.items
         .filter((i) => i.kind === "assistant_message")
@@ -276,7 +296,12 @@ export class SplicedockHookClient {
           text: i.text,
         }));
 
-      await this.callTool("herdr_handoff__handoff_record_turn", {
+      const rec = await this.callTool<{
+        threadId?: string;
+        runOrdinal?: number;
+        parentTerminal?: string | null;
+        parentProvider?: ProviderKind | null;
+      }>("herdr_handoff__handoff_record_turn", {
         provider: params.provider,
         cwd: params.cwd,
         ...(this.threadIdOverride ? { threadId: this.threadIdOverride } : {}),
@@ -288,12 +313,65 @@ export class SplicedockHookClient {
         ...(toolResults.length > 0 ? { toolResults } : {}),
       });
 
+      lastThreadId = rec.threadId ?? lastThreadId;
+      lastRunOrdinal = rec.runOrdinal ?? lastRunOrdinal;
+      parentTerminal = rec.parentTerminal ?? null;
+      parentProvider = rec.parentProvider ?? null;
       synced.add(run.id);
       pushed++;
     }
 
     saveSyncedCache(this.cachePath, synced);
-    return pushed;
+    return {
+      pushed,
+      lastThreadId,
+      lastRunOrdinal,
+      parentTerminal,
+      parentProvider,
+    };
+  }
+
+  /**
+   * Notify a supervisor `hc` terminal when a child agent completes a turn.
+   * Uses Splicedock `herdr__run` (`hc send`) so it works across hosts (laptop -> main-host),
+   * falling back to local `hc send`. Always fail-open.
+   */
+  async notifyParent(params: {
+    parentTerminal: string;
+    parentProvider: ProviderKind | null;
+    childProvider: ProviderKind;
+    threadId: string;
+    runOrdinal: number;
+    cwd: string;
+  }): Promise<boolean> {
+    // Guard against self-notification loops
+    if (
+      params.parentProvider &&
+      params.parentProvider === params.childProvider
+    ) {
+      return false;
+    }
+    const note =
+      `[herdr-handoff] thread=${params.threadId} provider=${params.childProvider} ` +
+      `finished run #${params.runOrdinal} in ${params.cwd}. ` +
+      `Delta is ready via herdr_handoff__handoff_get_prompt_context.`;
+
+    try {
+      await this.callTool("herdr__run", {
+        args: ["send", params.parentTerminal, note],
+      });
+      return true;
+    } catch {
+      try {
+        execFileSync(resolveHcBin(), ["send", params.parentTerminal, note], {
+          stdio: "ignore",
+          timeout: 3_000,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
   }
 
   async handlePromptSubmit(
@@ -349,7 +427,7 @@ export class SplicedockHookClient {
   async handleStop(
     provider: ProviderKind,
     payload: HookPayload,
-  ): Promise<{ pushedRuns: number }> {
+  ): Promise<{ pushedRuns: number; parentNotified: boolean }> {
     const cwd = resolve(
       payload.cwd ?? payload.workspacePaths?.[0] ?? process.cwd(),
     );
@@ -362,14 +440,27 @@ export class SplicedockHookClient {
     );
     const logPath =
       payload.transcript_path ?? payload.transcriptPath ?? discovered?.logPath;
-    if (!logPath) return { pushedRuns: 0 };
+    if (!logPath) return { pushedRuns: 0, parentNotified: false };
 
-    const pushedRuns = await this.pushUnsyncedRunsFromLog({
+    const pushed = await this.pushUnsyncedRunsFromLog({
       provider,
       cwd,
       logPath,
       sessionId: sessionId ?? discovered?.nativeSessionId,
     });
-    return { pushedRuns };
+
+    let parentNotified = false;
+    if (pushed.pushed > 0 && pushed.parentTerminal && pushed.lastThreadId) {
+      parentNotified = await this.notifyParent({
+        parentTerminal: pushed.parentTerminal,
+        parentProvider: pushed.parentProvider,
+        childProvider: provider,
+        threadId: pushed.lastThreadId,
+        runOrdinal: pushed.lastRunOrdinal,
+        cwd,
+      });
+    }
+
+    return { pushedRuns: pushed.pushed, parentNotified };
   }
 }

@@ -274,6 +274,20 @@ export class HttpStoreServer {
       return;
     }
 
+    if (method === "PATCH" && sub === "/parent") {
+      const body = (await readJsonBody(req)) as {
+        parentTerminal: string | null;
+        parentProvider?: ProviderKind | null;
+      };
+      const thread = await this.store.setParent(
+        threadId,
+        body.parentTerminal,
+        body.parentProvider,
+      );
+      sendJson(res, 200, thread);
+      return;
+    }
+
     sendJson(res, 404, { error: `Unknown route: ${method} ${pathname}` });
   }
 }

@@ -206,4 +206,16 @@ export class HttpThreadStore implements ThreadStoreBackend {
       { provider, hcTerminal },
     );
   }
+
+  async setParent(
+    threadId: string,
+    parentTerminal: string | null,
+    parentProvider?: ProviderKind | null,
+  ): Promise<HandoffThread> {
+    return this.request<HandoffThread>(
+      "PATCH",
+      `/v1/threads/${encodeURIComponent(threadId)}/parent`,
+      { parentTerminal, parentProvider: parentProvider ?? null },
+    );
+  }
 }

@@ -61,17 +61,25 @@ describe("herdr-handoff-mcp (stdio MCP server for Splicedock)", () => {
         "handoff_open_terminal",
         "handoff_record_turn",
         "handoff_resolve_delivery",
+        "handoff_set_parent",
         "handoff_switch_and_run",
       ]);
 
-      // 1. Init thread
+      // 1. Init thread with supervisor parentTerminal
       const initData = parseToolJson(
         await client.callTool({
           name: "handoff_init_thread",
-          arguments: { cwd: workDir, provider: "claude", threadId: "mcp_demo" },
+          arguments: {
+            cwd: workDir,
+            provider: "claude",
+            threadId: "mcp_demo",
+            parentTerminal: "t4",
+          },
         }),
       );
       assert.equal(initData.id, "mcp_demo");
+      assert.equal(initData.parentTerminal, "t4");
+      assert.equal(initData.parentProvider, "claude");
 
       // 2. Claude records turn 1
       const r1 = parseToolJson(
@@ -128,6 +136,21 @@ describe("herdr-handoff-mcp (stdio MCP server for Splicedock)", () => {
       );
       assert.equal(r2.runOrdinal, 2);
       assert.equal(r2.confirmedHandoffs, 1);
+      assert.equal(r2.parentTerminal, "t4");
+      assert.equal(r2.parentProvider, "claude");
+
+      // Update parent via handoff_set_parent
+      const setParentRes = parseToolJson(
+        await client.callTool({
+          name: "handoff_set_parent",
+          arguments: {
+            threadId: "mcp_demo",
+            parentTerminal: "t9",
+            parentProvider: "claude",
+          },
+        }),
+      );
+      assert.equal(setParentRes.parentTerminal, "t9");
 
       // 5. claude returns -> gets STRICTLY delta (run 2 from agy, NOT run 1)
       const claudeReturn = parseToolJson(

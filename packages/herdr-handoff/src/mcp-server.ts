@@ -156,6 +156,8 @@ export function createHandoffMcpServer(store: ThreadStoreBackend): McpServer {
           gitRoot: thread.gitRoot,
           gitBranch: thread.gitBranch,
           activeProvider: thread.activeProvider,
+          parentTerminal: thread.parentTerminal,
+          parentProvider: thread.parentProvider,
           updatedAt: thread.updatedAt,
           sessions: thread.sessions,
           runs: thread.runs.map((r) => ({
@@ -199,22 +201,78 @@ export function createHandoffMcpServer(store: ThreadStoreBackend): McpServer {
           .string()
           .optional()
           .describe("Optional explicit thread ID."),
+        parentTerminal: z
+          .string()
+          .optional()
+          .describe(
+            "Optional supervisor hc terminal address/name (e.g. 't4') to notify when another agent finishes a turn on this thread.",
+          ),
+        parentProvider: z
+          .string()
+          .optional()
+          .describe(
+            "Provider running in parentTerminal (defaults to `provider` when parentTerminal is set; prevents self-pinging).",
+          ),
       },
     },
-    async ({ cwd, provider, threadId }) => {
+    async ({ cwd, provider, threadId, parentTerminal, parentProvider }) => {
       try {
         const initialProvider = assertValidProvider(provider ?? "claude");
         const engine = new AutoTakeoverEngine(store, {
           threadIdOverride: threadId,
         });
-        const thread = await engine.resolveOrCreateThread(cwd, initialProvider);
+        let thread = await engine.resolveOrCreateThread(cwd, initialProvider);
+        if (parentTerminal !== undefined) {
+          const pProv = parentProvider
+            ? assertValidProvider(parentProvider)
+            : initialProvider;
+          thread = await store.setParent(thread.id, parentTerminal, pProv);
+        }
         return jsonResult({
           id: thread.id,
           cwd: thread.cwd,
           gitRoot: thread.gitRoot,
           gitBranch: thread.gitBranch,
           activeProvider: thread.activeProvider,
+          parentTerminal: thread.parentTerminal,
+          parentProvider: thread.parentProvider,
           sessions: thread.sessions,
+        });
+      } catch (err) {
+        return failResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "handoff_set_parent",
+    {
+      description:
+        "Attach or clear a supervisor hc terminal (`parentTerminal`) on a thread so child agents automatically notify the supervisor on Stop.",
+      inputSchema: {
+        threadId: z.string().describe("Logical thread ID."),
+        parentTerminal: z
+          .string()
+          .nullable()
+          .describe("Supervisor hc terminal address/name (e.g. 't4'), or null to disable."),
+        parentProvider: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("Provider running in parentTerminal (prevents self-pinging)."),
+      },
+    },
+    async ({ threadId, parentTerminal, parentProvider }) => {
+      try {
+        const pProv =
+          parentProvider && parentProvider.trim()
+            ? assertValidProvider(parentProvider)
+            : null;
+        const thread = await store.setParent(threadId, parentTerminal, pProv);
+        return jsonResult({
+          threadId: thread.id,
+          parentTerminal: thread.parentTerminal,
+          parentProvider: thread.parentProvider,
         });
       } catch (err) {
         return failResult(err);
@@ -348,6 +406,8 @@ export function createHandoffMcpServer(store: ThreadStoreBackend): McpServer {
           threadId: res.thread.id,
           runOrdinal: res.runOrdinal,
           confirmedHandoffs: res.confirmedHandoffs,
+          parentTerminal: res.thread.parentTerminal,
+          parentProvider: res.thread.parentProvider,
           session: res.thread.sessions[p],
         });
       } catch (err) {

@@ -65,9 +65,14 @@ CREATE TABLE IF NOT EXISTS ${schema}.threads (
   git_root TEXT,
   git_branch TEXT,
   active_provider TEXT NOT NULL,
+  parent_terminal TEXT,
+  parent_provider TEXT,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE ${schema}.threads ADD COLUMN IF NOT EXISTS parent_terminal TEXT;
+ALTER TABLE ${schema}.threads ADD COLUMN IF NOT EXISTS parent_provider TEXT;
 
 CREATE TABLE IF NOT EXISTS ${schema}.provider_sessions (
   thread_id TEXT NOT NULL REFERENCES ${schema}.threads(id) ON DELETE CASCADE,
@@ -392,6 +397,8 @@ export class PostgresThreadStore implements ThreadStoreBackend {
       gitRoot: (row.git_root as string | null) ?? null,
       gitBranch: (row.git_branch as string | null) ?? null,
       activeProvider: row.active_provider as ProviderKind,
+      parentTerminal: (row.parent_terminal as string | null) ?? null,
+      parentProvider: (row.parent_provider as ProviderKind | null) ?? null,
       createdAt: toIso(row.created_at),
       updatedAt: toIso(row.updated_at),
       sessions,
@@ -417,9 +424,19 @@ export class PostgresThreadStore implements ThreadStoreBackend {
       }
       await client.query(
         `INSERT INTO ${this.schema}.threads
-          (id, version, cwd, git_root, git_branch, active_provider, created_at, updated_at)
-         VALUES ($1, 1, $2, $3, $4, $5, $6, $7)`,
-        [id, wt.cwd, wt.gitRoot, wt.gitBranch, initialProvider, now, now],
+          (id, version, cwd, git_root, git_branch, active_provider, parent_terminal, parent_provider, created_at, updated_at)
+         VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          id,
+          wt.cwd,
+          wt.gitRoot,
+          wt.gitBranch,
+          initialProvider,
+          input.parentTerminal ?? null,
+          input.parentProvider ?? null,
+          now,
+          now,
+        ],
       );
       await client.query(
         `INSERT INTO ${this.schema}.provider_sessions
@@ -981,6 +998,26 @@ export class PostgresThreadStore implements ThreadStoreBackend {
         `UPDATE ${this.schema}.threads SET updated_at = $1 WHERE id = $2`,
         [now, threadId],
       );
+      return this.loadWith(client, threadId);
+    });
+  }
+
+  async setParent(
+    threadId: string,
+    parentTerminal: string | null,
+    parentProvider?: ProviderKind | null,
+  ): Promise<HandoffThread> {
+    const now = new Date().toISOString();
+    return this.withTx(async (client) => {
+      const res = await client.query(
+        `UPDATE ${this.schema}.threads
+         SET parent_terminal = $1,
+             parent_provider = $2,
+             updated_at = $3
+         WHERE id = $4`,
+        [parentTerminal, parentProvider ?? null, now, threadId],
+      );
+      if (res.rowCount === 0) throw new Error(`Thread not found: ${threadId}`);
       return this.loadWith(client, threadId);
     });
   }

@@ -147,6 +147,10 @@ export interface HandoffThread {
   gitRoot: string | null;
   gitBranch: string | null;
   activeProvider: ProviderKind;
+  /** Optional supervisor `hc` terminal address/name to notify when a child agent finishes a turn. */
+  parentTerminal: string | null;
+  /** Provider running in `parentTerminal` (prevents self-pinging when the supervisor itself finishes a turn). */
+  parentProvider: ProviderKind | null;
   createdAt: string;
   updatedAt: string;
   sessions: Record<ProviderKind, ProviderSessionState>;
