@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -141,6 +141,25 @@ export function getExhaustedProviders(opts?: {
     }
   }
 
+  // Also check Codex live session rate_limits if quota-axi didn't have fresh Codex windows
+  if (!result.has("codex")) {
+    const codex = readCodexSessionQuota();
+    if (codex) {
+      for (const w of codex.windows) {
+        if (w.kind !== "session" && w.kind !== "weekly") continue;
+        const used = w.percentUsed;
+        if (used === null || used < threshold) continue;
+        if (w.resetsAt) {
+          const resetMs = Date.parse(w.resetsAt);
+          if (!Number.isNaN(resetMs) && resetMs <= nowMs) continue;
+        }
+        const resetText = w.resetsAt ? `, resets ${w.resetsAt}` : "";
+        result.set("codex", `${w.kind} ${used}% used${resetText}`);
+        break;
+      }
+    }
+  }
+
   return result;
 }
 
@@ -173,22 +192,130 @@ export function defaultQuotaCachePath(): string {
   return process.env.WORK_QUOTA_CACHE ?? join(homedir(), ".cache", "quota-axi", "quotas.json");
 }
 
+/**
+ * Reads the latest live `rate_limits` event emitted by Codex CLI into `~/.codex/sessions/<Y>/<M>/<D>/*.jsonl`.
+ * Works even when `quota-axi`'s OAuth cache for Codex is expired, because Codex writes real 5h/weekly
+ * rate_limits on every turn.
+ */
+export function readCodexSessionQuota(
+  sessionsRoot = process.env.WORK_CODEX_SESSIONS ?? join(homedir(), ".codex", "sessions"),
+): QuotaSnapshotProvider | null {
+  if (!existsSync(sessionsRoot)) return null;
+
+  // Walk up to 4 levels (<year>/<month>/<day>/*.jsonl) and sort newest mtime first
+  const files: Array<{ path: string; mtimeMs: number }> = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 4) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (e.isFile() && e.name.endsWith(".jsonl")) {
+        try {
+          files.push({ path: full, mtimeMs: statSync(full).mtimeMs });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  walk(sessionsRoot, 0);
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  interface CodexRateBucket {
+    used_percent?: number;
+    window_minutes?: number;
+    resets_at?: number;
+  }
+  interface CodexRateLimits {
+    primary?: CodexRateBucket | null;
+    secondary?: CodexRateBucket | null;
+    plan_type?: string | null;
+  }
+
+  for (const f of files.slice(0, 8)) {
+    let raw: string;
+    try {
+      raw = readFileSync(f.path, "utf8");
+    } catch {
+      continue;
+    }
+    if (!raw.includes('"rate_limits"')) continue;
+    const lines = raw.split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]!;
+      if (!line.includes('"rate_limits"')) continue;
+      try {
+        const evt = JSON.parse(line) as {
+          timestamp?: string;
+          payload?: { rate_limits?: CodexRateLimits | null };
+        };
+        const rl = evt.payload?.rate_limits;
+        if (!rl || (!rl.primary && !rl.secondary)) continue;
+
+        const windows: QuotaSnapshotWindow[] = [];
+        const addBucket = (id: string, b: CodexRateBucket | null | undefined) => {
+          if (!b || typeof b.used_percent !== "number") return;
+          const mins = b.window_minutes ?? (id === "primary" ? 300 : 10080);
+          const isWeekly = mins >= 1440;
+          const kind = isWeekly ? "weekly" : "session";
+          const label = isWeekly ? "week" : mins === 300 ? "session (5h)" : `${mins}m`;
+          const resetsAt =
+            typeof b.resets_at === "number" ? new Date(b.resets_at * 1000).toISOString() : null;
+          windows.push({
+            id,
+            label,
+            kind,
+            percentUsed: Math.round(b.used_percent),
+            percentRemaining: Math.max(0, 100 - Math.round(b.used_percent)),
+            resetsAt,
+          });
+        };
+        addBucket("primary", rl.primary);
+        addBucket("secondary", rl.secondary);
+        if (windows.length === 0) continue;
+
+        return {
+          provider: "codex",
+          label: "Codex",
+          plan: rl.plan_type ?? "oauth",
+          status: "fresh",
+          stale: false,
+          error: null,
+          windows,
+        };
+      } catch {
+        /* ignore malformed line */
+      }
+    }
+  }
+  return null;
+}
+
 const HIDE_IF_UNAUTH = new Set(["cursor", "copilot", "grok"]);
 
 function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
   const home = homedir();
   const out: QuotaSnapshotProvider[] = [];
 
-  // 0. Codex fallback (in case quotas.json only refreshed claude)
-  const codexAuthPath = join(home, ".codex", "auth.json");
-  if (existsSync(codexAuthPath)) {
+  // 0. Codex live session rate_limits (fallback if quota-axi didn't return fresh Codex windows)
+  const codexLive = readCodexSessionQuota();
+  if (codexLive) {
+    out.push(codexLive);
+  } else if (existsSync(join(home, ".codex", "auth.json"))) {
     out.push({
       provider: "codex",
       label: "Codex",
       plan: "oauth",
       status: "auth_required",
       stale: false,
-      error: "token wygasł w quota-axi — uruchom 'codex login' aby zobaczyć okna limitów",
+      error: "uruchom 'codex login' lub wykonaj 1 turę w Codex aby zobaczyć okna limitów",
       windows: [],
     });
   }
@@ -310,9 +437,17 @@ export function readQuotaSnapshot(
   }
 
   if (includeLocal) {
-    const existing = new Set(providers.map((p) => p.provider));
     for (const loc of discoverLocalHarnesses()) {
-      if (!existing.has(loc.provider)) providers.push(loc);
+      const idx = providers.findIndex((p) => p.provider === loc.provider);
+      if (idx === -1) {
+        providers.push(loc);
+      } else if (
+        providers[idx]!.windows.length === 0 &&
+        loc.windows.length > 0
+      ) {
+        // Upgrade e.g. Codex auth_required from quota-axi with live session rate_limits!
+        providers[idx] = loc;
+      }
     }
   }
 

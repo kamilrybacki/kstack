@@ -930,12 +930,14 @@ export async function runLimitsTui(): Promise<void> {
         const badge =
           p.status === "fresh"
             ? `${FG.brightGreen}● fresh${RESET}`
-            : p.status === "auth_required"
-              ? `${FG.gray}○ ${p.error ?? "auth_required"}${RESET}`
-              : `${FG.yellow}▲ ${p.status}${p.error ? `: ${p.error}` : ""}${RESET}`;
+            : p.status === "ready"
+              ? `${FG.cyan}● ready${RESET}${p.error ? ` ${FG.gray}(${p.error})${RESET}` : ""}`
+              : p.status === "auth_required"
+                ? `${FG.yellow}○ ${p.error ?? "auth_required"}${RESET}`
+                : `${FG.yellow}▲ ${p.status}${p.error ? `: ${p.error}` : ""}${RESET}`;
         bodyLines.push(` ${BOLD}${FG.white}${p.label}${RESET}${plan}  ${badge}`);
 
-        if (p.windows.length === 0) {
+        if (p.windows.length === 0 && p.status !== "ready") {
           bodyLines.push(`   ${FG.gray}— brak aktywnych okien limitów${RESET}`);
         } else {
           for (const w of p.windows) {
