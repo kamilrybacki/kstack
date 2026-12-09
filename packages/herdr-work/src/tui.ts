@@ -209,16 +209,17 @@ export async function runTui(deps: {
             bodyLines.push(`   ${FG.gray}— brak aktywnych okien limitów${RESET}`);
           } else {
             for (const w of p.windows) {
-              const pct =
-                w.percentUsed ?? (w.percentRemaining !== null ? 100 - w.percentRemaining : 0);
+              const rem =
+                w.percentRemaining ?? (w.percentUsed !== null ? Math.max(0, 100 - w.percentUsed) : 100);
+              const clamped = Math.max(0, Math.min(100, rem));
               const barW = 16;
-              const filled = Math.round((Math.max(0, Math.min(100, pct)) / 100) * barW);
-              const barColor = pct >= 90 ? FG.red : pct >= 70 ? FG.yellow : FG.brightGreen;
+              const filled = Math.round((clamped / 100) * barW);
+              const barColor = clamped <= 10 ? FG.red : clamped <= 30 ? FG.yellow : FG.brightGreen;
               const bar = `${barColor}${"█".repeat(filled)}${FG.gray}${"░".repeat(barW - filled)}${RESET}`;
               const resetStr = formatResetIn(w.resetsAt, nowMs);
               const resetPart = resetStr ? `  ${FG.gray}(reset ${resetStr})${RESET}` : "";
               bodyLines.push(
-                `   ${padRight(`${FG.white}${trunc(w.label, 14)}${RESET}`, 14)} ${bar} ${barColor}${String(pct).padStart(3)}%${RESET}${resetPart}`,
+                `   ${padRight(`${FG.white}${trunc(w.label, 16)}${RESET}`, 16)} ${bar} ${barColor}${String(clamped).padStart(3)}% wolne${RESET}${resetPart}`,
               );
             }
           }
@@ -230,7 +231,7 @@ export async function runTui(deps: {
         lines.push(bodyLines[i] ?? "");
       }
       lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
-      const footer = ` ${FG.gray}Preflight orkiestratora automatycznie pomija providerów z oknem session/weekly ≥98%.${RESET}`;
+      const footer = ` ${FG.gray}Paski pokazują ile limitu ZOSTAŁO (% wolne). Preflight pomija providerów z ≤2% wolnego.${RESET}`;
       lines.push(padRight(footer, cols));
       stdout.write(`${HIDE_CURSOR}${CLEAR}${lines.slice(0, totalRows).join("\n")}`);
       return;
@@ -914,7 +915,7 @@ export async function runLimitsTui(): Promise<void> {
     lines.push(`${BG.header}${titleLeft}${" ".repeat(gap)}${right}${RESET}`);
     lines.push(
       padRight(
-        ` ${FG.gray}r: odśwież na żywo (quota-axi)  •  auto-sync co 60s  •  preflight pomija ≥98%${RESET}`,
+        ` ${FG.gray}r: odśwież na żywo  •  auto-sync co 60s  •  paski pokazują % wolne (preflight pomija ≤2%)${RESET}`,
         cols,
       ),
     );
@@ -941,16 +942,17 @@ export async function runLimitsTui(): Promise<void> {
           bodyLines.push(`   ${FG.gray}— brak aktywnych okien limitów${RESET}`);
         } else {
           for (const w of p.windows) {
-            const pct =
-              w.percentUsed ?? (w.percentRemaining !== null ? 100 - w.percentRemaining : 0);
+            const rem =
+              w.percentRemaining ?? (w.percentUsed !== null ? Math.max(0, 100 - w.percentUsed) : 100);
+            const clamped = Math.max(0, Math.min(100, rem));
             const barW = Math.min(24, Math.max(12, Math.floor(cols * 0.22)));
-            const filled = Math.round((Math.max(0, Math.min(100, pct)) / 100) * barW);
-            const barColor = pct >= 90 ? FG.red : pct >= 70 ? FG.yellow : FG.brightGreen;
+            const filled = Math.round((clamped / 100) * barW);
+            const barColor = clamped <= 10 ? FG.red : clamped <= 30 ? FG.yellow : FG.brightGreen;
             const bar = `${barColor}${"█".repeat(filled)}${FG.gray}${"░".repeat(barW - filled)}${RESET}`;
             const resetStr = formatResetIn(w.resetsAt, nowMs);
             const resetPart = resetStr ? `  ${FG.gray}(reset ${resetStr})${RESET}` : "";
             bodyLines.push(
-              `   ${padRight(`${FG.white}${trunc(w.label, 14)}${RESET}`, 14)} ${bar} ${barColor}${String(pct).padStart(3)}%${RESET}${resetPart}`,
+              `   ${padRight(`${FG.white}${trunc(w.label, 16)}${RESET}`, 16)} ${bar} ${barColor}${String(clamped).padStart(3)}% wolne${RESET}${resetPart}`,
             );
           }
         }

@@ -882,12 +882,14 @@ export function formatLimitsText(snap: QuotaSnapshot | null, nowMs = Date.now())
       continue;
     }
     for (const w of p.windows) {
-      const pct = w.percentUsed ?? (w.percentRemaining !== null ? 100 - w.percentRemaining : 0);
-      const filled = Math.round(Math.max(0, Math.min(100, pct)) / 10);
+      const rem =
+        w.percentRemaining ?? (w.percentUsed !== null ? Math.max(0, 100 - w.percentUsed) : 100);
+      const clamped = Math.max(0, Math.min(100, rem));
+      const filled = Math.round(clamped / 10);
       const bar = "█".repeat(filled) + "░".repeat(10 - filled);
       const reset = formatResetIn(w.resetsAt, nowMs);
       lines.push(
-        `  ${w.label.padEnd(14)} [${bar}] ${String(pct).padStart(3)}%${reset ? `  (reset ${reset})` : ""}`,
+        `  ${w.label.padEnd(16)} [${bar}] ${String(clamped).padStart(3)}% wolne${reset ? `  (reset ${reset})` : ""}`,
       );
     }
   }
