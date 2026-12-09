@@ -4,6 +4,7 @@ import { existsSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
+import { delegate } from "./delegate.js";
 import { HcCli, resolveHc } from "./hc.js";
 import {
   decodeDescription,
@@ -38,6 +39,10 @@ const HELP = `work - one entry point for orchestrating agent work
   work daemon [--interval S] [--max N] [--attempts N]
                          Dispatch and monitor queued tasks (run by systemd)
   work once              One dispatch/monitor pass, then exit
+  work delegate "<subtask>" --parent TASK_ID [--cwd DIR] [--name N]
+        Supervisors: start one subtask worker on the model/effort use-jev routes
+        for it, as a child of the calling terminal ($HC_TERMINAL_ID), so
+        \`hc wait --children\` covers it. Prints JSON {address, provider, model, effort}.
 
 Env: WORK_HOST (default main-host), WORK_PARENT (default orch), WORK_MAX (3),
      WORK_ATTEMPTS (3), SPLICEDOCK_MCP_TOKEN or ~/.config/splicedock/token`;
@@ -210,6 +215,24 @@ async function main(): Promise<void> {
       `Cancelled ${taskId} (killed terminals: ${res.killedTerminals.join(", ") || "none"}, closed subtasks: ${res.closedSubtasks.length})`,
     );
     return;
+  }
+
+  if (cmd === "delegate") {
+    const text = pos.slice(1).join(" ");
+    if (!text || typeof flags.parent !== "string")
+      throw new Error('Usage: work delegate "<subtask>" --parent TASK_ID [--cwd DIR] [--name N]');
+    const sd = new SplicedockClient();
+    const res = await delegate(
+      { router: new UseJevRouter(sd), hc: new HcCli(), currentHost: process.env.WORK_HOST ?? "main-host" },
+      {
+        text,
+        parentTask: flags.parent,
+        cwd: checkDir(typeof flags.cwd === "string" ? flags.cwd : process.cwd()),
+        ...(typeof flags.name === "string" ? { name: flags.name } : {}),
+        ...(process.env.HC_TERMINAL_ID ? { parentTerminal: process.env.HC_TERMINAL_ID } : {}),
+      },
+    );
+    return void console.log(JSON.stringify(res));
   }
 
   if (cmd === "once") {

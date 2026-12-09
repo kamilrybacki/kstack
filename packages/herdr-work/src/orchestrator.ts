@@ -14,6 +14,7 @@ import type {
   Target,
   TermInfo,
 } from "./ports.js";
+import { buildAgentArgv, withTemplateBody } from "./launch.js";
 import { detectInteractiveMenu, detectQuotaExhaustion, isPromptReady } from "./quota.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -718,9 +719,12 @@ export class Orchestrator {
 
     savePendingPrompt(id, attempt, prompt);
 
+    // hc templates drop extra args: a routed model/effort needs a raw argv.
+    const argv = buildAgentArgv(target, withTemplateBody(target.template, prompt, this.cfg.templateDir));
     const { address, firstMessageSent } = await this.hc.run({
       template: target.template,
       prompt,
+      ...(argv ? { argv } : {}),
       name,
       cwd: meta.cwd,
       labels: {
@@ -728,6 +732,8 @@ export class Orchestrator {
         "herdr.orch": "1",
         "herdr.role": "supervisor",
         "herdr.provider": target.provider,
+        ...(target.model ? { "herdr.model": target.model } : {}),
+        ...(target.effort ? { "herdr.effort": target.effort } : {}),
         ...(proj ? { "herdr.project": proj } : {}),
       },
       parent: this.cfg.parentTerminal,
@@ -748,7 +754,9 @@ export class Orchestrator {
     await this.beads.note(
       id,
       `[orch] dispatched attempt=${attempt} role=supervisor provider=${target.provider} template=${target.template}` +
-        `${target.model ? ` model=${target.model}` : ""} terminal=${address} name=${name}` +
+        `${target.model ? ` model=${target.model}` : ""}` +
+        `${target.effort ? ` effort=${target.effort}` : ""}${target.variant ? ` variant=${target.variant}` : ""}` +
+        `${argv ? " launch=argv" : ""} terminal=${address} name=${name}` +
         `${where ? ` space="${where}"` : ""}`,
     );
 

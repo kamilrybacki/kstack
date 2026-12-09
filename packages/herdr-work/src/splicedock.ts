@@ -107,11 +107,20 @@ interface RawTarget {
   provider?: string;
   template?: string;
   model?: string;
+  effort?: string;
+  variant?: string;
 }
 
-function toTarget(t: RawTarget | undefined): Target | undefined {
+function toTarget(t: RawTarget | undefined, defaultEffort?: string): Target | undefined {
   if (!t?.provider) return undefined;
-  return { provider: t.provider, template: t.template ?? t.provider, model: t.model };
+  const effort = t.effort ?? (t.variant ? undefined : defaultEffort);
+  return {
+    provider: t.provider,
+    template: t.template ?? t.provider,
+    ...(t.model ? { model: t.model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(t.variant ? { variant: t.variant } : {}),
+  };
 }
 
 export class UseJevRouter implements RouterPort {
@@ -124,6 +133,7 @@ export class UseJevRouter implements RouterPort {
       current_host: a.currentHost,
     })) as {
       role?: string;
+      effort?: string;
       tier?: number;
       sensitivity?: string;
       target?: RawTarget;
@@ -135,13 +145,14 @@ export class UseJevRouter implements RouterPort {
     };
     const sensitivity = r.sensitivity ?? "standard";
     const isRestricted = sensitivity === "restricted";
-    const defaultTarget: Target = { provider: "codex", template: "codex" };
+    const defaultTarget: Target = { provider: "codex", template: "codex", ...(r.effort ? { effort: r.effort } : {}) };
     const defaultFallback: Target = isRestricted
       ? { provider: "claude", template: "claude" }
       : { provider: "opencode", template: "opencode" };
     const defaultEscalate: Target = { provider: "claude", template: "claude" };
 
-    const target = toTarget(r.target) ?? toTarget(r.fallback) ?? toTarget(r.escalate) ?? defaultTarget;
+    // use-jev may put the target's effort only at the top level.
+    const target = toTarget(r.target, r.effort) ?? toTarget(r.fallback) ?? toTarget(r.escalate) ?? defaultTarget;
     const fallback =
       toTarget(r.fallback) ??
       (target.provider !== defaultFallback.provider ? defaultFallback : defaultEscalate);

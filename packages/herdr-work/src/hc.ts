@@ -108,12 +108,18 @@ export class HcCli implements HcPort {
     cwd: string;
     labels: Record<string, string>;
     parent?: string;
+    /** Raw agent argv run after `--` instead of the template (routed model/effort). */
+    argv?: string[];
+    /** Keep running when the parent terminal ends (default true). */
+    outliveParent?: boolean;
   }): Promise<{ address: string; firstMessageSent?: boolean }> {
-    const args = ["run", "--bg", "--json", "--name", a.name, "--cwd", a.cwd, "--outlive-parent"];
+    const args = ["run", "--bg", "--json", "--name", a.name, "--cwd", a.cwd];
+    if (a.outliveParent !== false) args.push("--outlive-parent");
     for (const [k, v] of Object.entries(a.labels)) args.push("--label", `${k}=${v}`);
     if (a.parent) args.push("--parent", a.parent);
     else args.push("--no-parent");
-    args.push(a.template, a.prompt);
+    if (a.argv && a.argv.length > 0) args.push("--", ...a.argv);
+    else args.push(a.template, a.prompt);
     const out = JSON.parse(await this.exec(args)) as {
       address?: string;
       first_message?: { sent?: boolean };

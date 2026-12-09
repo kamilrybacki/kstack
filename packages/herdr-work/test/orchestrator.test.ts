@@ -89,7 +89,7 @@ class FakeRouter implements RouterPort {
 
 class FakeHc implements HcPort {
   terms = new Map<string, TermInfo>();
-  runs: Array<{ template: string; name: string; cwd: string; parent?: string; prompt: string; labels: Record<string, string> }> = [];
+  runs: Array<{ template: string; name: string; cwd: string; parent?: string; prompt: string; labels: Record<string, string>; argv?: string[] }> = [];
   sent: Array<{ address: string; text: string }> = [];
   attached: Array<{ address: string; cwd: string; tabName: string }> = [];
   killed: string[] = [];
@@ -104,7 +104,7 @@ class FakeHc implements HcPort {
   async get(address: string) {
     return [...this.terms.values()].find((t) => t.address === address)!;
   }
-  async run(a: { template: string; prompt: string; name: string; cwd: string; labels: Record<string, string>; parent?: string }) {
+  async run(a: { template: string; prompt: string; name: string; cwd: string; labels: Record<string, string>; parent?: string; argv?: string[]; outliveParent?: boolean }) {
     const address = `t${100 + ++this.n}`;
     this.runs.push(a);
     this.terms.set(a.name, { address, name: a.name, state: "live", status: null, turn: 0, exitCode: null });
@@ -170,6 +170,7 @@ function setup(
       currentHost: "main-host",
       parentTerminal: over.parentTerminal,
       promptReadyWaitMs: over.promptReadyWaitMs ?? 0,
+      templateDir: "/nonexistent-templates",
     },
     handoff,
     over.quota,
@@ -178,6 +179,35 @@ function setup(
 }
 
 describe("herdr-work orchestrator", () => {
+  it("launches the supervisor with the routed model and effort as a raw argv", async () => {
+    const { orch, beads, hc, router } = setup();
+    router.next = {
+      ...ROUTE,
+      target: { provider: "codex", template: "codex", model: "gpt-6.1-terra", effort: "high" },
+    };
+    const id = await orch.submit("Refactor parser", { cwd: "/work/repo" });
+    await orch.tick();
+    const run = hc.runs[0]!;
+    assert.ok(run.argv, "expected a raw argv");
+    assert.deepEqual(run.argv.slice(run.argv.indexOf("-m"), run.argv.indexOf("-m") + 4), [
+      "-m",
+      "gpt-6.1-terra",
+      "-c",
+      'model_reasoning_effort="high"',
+    ]);
+    assert.match(run.argv.at(-1)!, /Refactor parser/);
+    assert.equal(run.labels["herdr.model"], "gpt-6.1-terra");
+    assert.equal(run.labels["herdr.effort"], "high");
+    assert.match(beads.issues.get(id)!.notes!, /model=gpt-6\.1-terra effort=high launch=argv/);
+  });
+
+  it("uses the plain template when the route has no model or effort", async () => {
+    const { orch, hc } = setup();
+    await orch.submit("Add tests", { cwd: "/work/repo" });
+    await orch.tick();
+    assert.equal(hc.runs[0]!.argv, undefined);
+  });
+
   it("description meta round-trips and terminal names are valid hc names", () => {
     const d = encodeDescription("do the thing", { cwd: "/x/y", review: true });
     assert.deepEqual(decodeDescription(d), { text: "do the thing", meta: { cwd: "/x/y", review: true } });

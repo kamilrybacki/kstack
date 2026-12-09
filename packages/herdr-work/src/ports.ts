@@ -30,6 +30,10 @@ export interface Target {
   provider: string;
   template: string;
   model?: string;
+  /** Reasoning effort (claude --effort, codex model_reasoning_effort, pi --thinking). */
+  effort?: string;
+  /** Model variant (opencode); used as effort when no effort is set. */
+  variant?: string;
 }
 
 export interface Route {
@@ -70,6 +74,10 @@ export interface HcPort {
     cwd: string;
     labels: Record<string, string>;
     parent?: string;
+    /** Raw agent argv run after `--` instead of the template (routed model/effort). */
+    argv?: string[];
+    /** Keep running when the parent terminal ends (default true). */
+    outliveParent?: boolean;
   }): Promise<{ address: string; firstMessageSent?: boolean }>;
   send(address: string, text: string): Promise<void>;
   tail(address: string, lines: number): Promise<string>;
@@ -109,4 +117,6 @@ export interface OrchestratorConfig {
   parentTerminal?: string;
   /** Max ms to wait right after hc run when first_message wasn't sent yet (0 disables in fast tests). */
   promptReadyWaitMs?: number;
+  /** hc template directory (raw-argv launches prepend the template body). Default ~/.config/herdr-core/templates. */
+  templateDir?: string;
 }

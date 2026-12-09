@@ -14,7 +14,7 @@ Zanim zaczniesz cokolwiek zmieniać, szybko sprawdź `git status`, strukturę re
 
 ## Obowiązkowy protokół pracy (Beads + atomowe checkpointy + delegacja)
 1. **Rozbij zlecenie na bardzo małe, atomowe subtaski w Beads** (`beads__create` z etykietami `["parent:{{TASK_ID}}", "subtask", "project:{{PROJECT_NAME}}"]` oraz zależnościami `deps`). Każdy subtask musi być na tyle mały, aby w razie wyczerpania limitu kolejny nadzorca mógł wznowić pracę od ostatniego checkpointu.
-2. **Deleguj subtaski do workerów**: dobieraj model przez `use_jev__route_task` i uruchamiaj w tle przez `hc run --bg --cwd {{CWD}} ...` (czekaj przez `hc wait --children`, bez pollingu).
+2. **Deleguj subtaski do workerów**: uruchamiaj każdego workera WYŁĄCZNIE przez `work delegate "<pełna treść subtasku>" --parent {{TASK_ID}} --cwd {{CWD}}` (sam pyta `use_jev__route_task` i odpala model + effort z routingu; ręczny `hc run <template>` zawsze startuje domyślny model, więc go nie używaj). Komenda zwraca JSON z `address`, `provider`, `model`, `effort` — zapisz to w `beads__note` subtasku. Czekaj przez `hc wait --children`, bez pollingu.
 3. **Po każdym ukończonym subtasku zapisz checkpoint**:
    - zamknij subtask przez `beads__close` z krótkim podsumowaniem zmian i weryfikacji,
    - dopisz notatkę postępu do zadania nadrzędnego `{{TASK_ID}}` przez `beads__note`,
