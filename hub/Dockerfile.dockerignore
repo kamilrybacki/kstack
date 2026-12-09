@@ -1,0 +1,11 @@
+# Default-deny: only what hub/Dockerfile copies enters the build context.
+**
+!scripts/
+!hub/
+!hooks/registry.json
+!skills/
+!pi/extensions/
+scripts/tests/
+**/__pycache__/
+**/*.pyc
+**/.*
