@@ -8,7 +8,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from kstack_hub import HubError  # noqa: E402
+from kstack_hub.kubestore import KubeStore  # noqa: E402
 from kstack_hub.store import Conflict, FileStore  # noqa: E402
+from kube_fake import FakeKube  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CRD = ROOT / 'hub/crds/kstacksubscription.yaml'
@@ -18,23 +20,73 @@ SHA = 'a' * 40
 NOW = '2026-01-01T00:00:00Z'
 
 
+TOKEN = 'fake-token-0123456789'
+NAMESPACE = 'kstack-hub'
+
+
+class FileBackend:
+    def __init__(self, tmp_path):
+        self.directory = tmp_path / 'store'
+
+    def make(self, clock=lambda: NOW):
+        return FileStore(self.directory, clock=clock)
+
+    def raw(self, host):
+        return json.loads((self.directory / f'{host}.json').read_text())
+
+
+class KubeBackend:
+    def __init__(self, tmp_path, fake):
+        self.fake = fake
+        self.sa = tmp_path / 'sa'
+        self.sa.mkdir()
+        (self.sa / 'token').write_text(TOKEN + '\n')
+        (self.sa / 'namespace').write_text(NAMESPACE)
+
+    def make(self, clock=lambda: NOW):
+        return KubeStore(base_url=self.fake.url, sa_dir=self.sa, clock=clock)
+
+    def raw(self, host):
+        return self.fake.objects[(NAMESPACE, host)]
+
+
+@pytest.fixture(params=['file', 'kube'])
+def backend(request, tmp_path):
+    if request.param == 'file':
+        yield FileBackend(tmp_path)
+        return
+    with FakeKube(TOKEN, validate=assert_object_conforms) as fake:
+        yield KubeBackend(tmp_path, fake)
+
+
 @pytest.fixture
-def store(tmp_path):
-    store = FileStore(tmp_path / 'store', clock=lambda: NOW)
+def store(backend):
+    store = backend.make()
     store.set_subscription('main-host', ['claude', 'codex'])
     return store
 
 
-def test_get_unknown_host_is_none(tmp_path):
-    assert FileStore(tmp_path / 'store').get('main-host') is None
+def test_get_unknown_host_is_none(backend):
+    assert backend.make().get('main-host') is None
+    assert backend.make().list() == []
 
 
 def test_subscription_state_shape(store):
     state = store.get('main-host')
     assert state['subscription'] == {'harnesses': ['claude', 'codex'], 'enabled': True, 'override_digest': None}
     assert state['target'] is None and state['applied'] is None and state['last_error'] is None
-    assert state['resource_version'] == '1'
+    version = state['resource_version']
+    assert isinstance(version, str) and version
+    store.set_override('main-host', D1)
+    assert store.get('main-host')['resource_version'] != version
     assert store.list() == ['main-host']
+
+
+def test_set_subscription_creates_then_updates(store):
+    store.set_subscription('main-host', ['pi'], enabled=False)
+    store.set_subscription('other-host', ['claude'])
+    assert store.get('main-host')['subscription']['harnesses'] == ['pi']
+    assert store.list() == ['main-host', 'other-host']
 
 
 def test_subscription_validation(store):
@@ -95,15 +147,17 @@ def test_cas_conflict_on_stale_version(store):
     assert store.get('main-host')['subscription']['override_digest'] is None
 
 
-def test_target_persisted_before_push_survives_crash(tmp_path, store):
-    """allocate() is durable on its own: a crash before the SSH push leaves the target on disk."""
+def test_target_persisted_before_push_survives_crash(backend, store):
+    """allocate() is durable on its own: a crash before the SSH push leaves the target stored."""
     generation = store.allocate('main-host', D1, SHA, 'apply', NOW)
-    reopened = FileStore(tmp_path / 'store')
+    reopened = backend.make()
     assert reopened.get('main-host')['target']['generation'] == generation
     assert reopened.allocate('main-host', D1, SHA, 'apply', NOW) == generation + 1
 
 
-def test_files_are_private_and_writes_atomic(tmp_path, store):
+def test_files_are_private_and_writes_atomic(tmp_path):
+    store = FileStore(tmp_path / 'store', clock=lambda: NOW)
+    store.set_subscription('main-host', ['claude'])
     store.allocate('main-host', D1, SHA, 'apply', NOW)
     directory = tmp_path / 'store'
     assert directory.stat().st_mode & 0o777 == 0o700
@@ -111,7 +165,9 @@ def test_files_are_private_and_writes_atomic(tmp_path, store):
     assert sorted(p.name for p in directory.iterdir() if p.name.startswith('.') and 'tmp' in p.name) == []
 
 
-def test_corrupt_state_is_an_error(tmp_path, store):
+def test_corrupt_state_is_an_error(tmp_path):
+    store = FileStore(tmp_path / 'store', clock=lambda: NOW)
+    store.set_subscription('main-host', ['claude'])
     (tmp_path / 'store/main-host.json').write_text('{')
     with pytest.raises(HubError):
         store.get('main-host')
@@ -151,17 +207,24 @@ def check(schema, value, path='$'):
             check(schema['items'], item, f'{path}[{index}]')
 
 
-def assert_conforms(directory, host):
+def assert_object_conforms(obj):
+    """obj matches the CRD. An API server omits status until the first status write."""
     manifest = crd()
     version = manifest['spec']['versions'][0]
-    obj = json.loads((directory / f'{host}.json').read_text())
     assert obj['apiVersion'] == f"{manifest['spec']['group']}/{version['name']}"
     assert obj['kind'] == manifest['spec']['names']['kind']
-    assert obj['metadata']['name'] == host and isinstance(obj['metadata']['resourceVersion'], str)
-    assert set(obj) == {'apiVersion', 'kind', 'metadata', 'spec', 'status'}
+    assert isinstance(obj['metadata']['name'], str) and isinstance(obj['metadata']['resourceVersion'], str)
+    assert {'apiVersion', 'kind', 'metadata', 'spec'} <= set(obj) <= {'apiVersion', 'kind', 'metadata', 'spec', 'status'}
     schema = version['schema']['openAPIV3Schema']
     check(schema['properties']['spec'], obj['spec'], '$.spec')
-    check(schema['properties']['status'], obj['status'], '$.status')
+    if 'status' in obj:
+        check(schema['properties']['status'], obj['status'], '$.status')
+
+
+def assert_conforms(backend, host):
+    obj = backend.raw(host)
+    assert obj['metadata']['name'] == host
+    assert_object_conforms(obj)
 
 
 def test_crd_manifest_shape():
@@ -185,8 +248,8 @@ def test_crd_manifest_shape():
     typed(version['schema']['openAPIV3Schema'])
 
 
-def test_every_written_state_matches_crd(tmp_path, store):
-    directory = tmp_path / 'store'
+def test_every_written_state_matches_crd(backend, store):
+    directory = backend
     assert_conforms(directory, 'main-host')
     generation = store.allocate('main-host', D1, SHA, 'apply', NOW)
     assert_conforms(directory, 'main-host')
