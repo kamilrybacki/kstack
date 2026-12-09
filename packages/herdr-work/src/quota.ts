@@ -554,6 +554,122 @@ export async function refreshOpenCodeQuota(
   return readOpenCodeQuotaCache(cachePath);
 }
 
+function litellmQuotaCachePath(): string {
+  const base = process.env.WORK_STATE_DIR ?? join(homedir(), ".local", "state", "herdr-work");
+  return join(base, "litellm-quota.json");
+}
+
+interface LiteLlmBucketCache {
+  id: string;
+  label: string;
+  spend: number;
+  maxBudget: number | null;
+  resetsAt: string | null;
+}
+
+export function readLiteLlmQuotaCache(
+  cachePath = litellmQuotaCachePath(),
+): QuotaSnapshotProvider | null {
+  if (!existsSync(cachePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as {
+      summary?: string;
+      buckets?: LiteLlmBucketCache[];
+    };
+    const buckets = parsed.buckets ?? [];
+    if (buckets.length === 0) return null;
+    const windows: QuotaSnapshotWindow[] = buckets.map((b) => {
+      const pct =
+        b.maxBudget && b.maxBudget > 0
+          ? Math.max(0, Math.min(100, Math.round((b.spend / b.maxBudget) * 100)))
+          : 0;
+      const budgetTag = b.maxBudget !== null ? `$${b.spend.toFixed(2)}/$${b.maxBudget}` : `$${b.spend.toFixed(2)}`;
+      return {
+        id: b.id,
+        label: `${b.label} ${budgetTag}`,
+        kind: "monthly",
+        percentUsed: pct,
+        percentRemaining: 100 - pct,
+        resetsAt: b.resetsAt,
+      };
+    });
+    return {
+      provider: "pi",
+      label: "Pi (LiteLLM)",
+      plan: parsed.summary ?? "litellm",
+      status: "fresh",
+      stale: false,
+      error: null,
+      windows,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshLiteLlmQuota(
+  cachePath = litellmQuotaCachePath(),
+): Promise<QuotaSnapshotProvider | null> {
+  const home = homedir();
+  const piModelsPath = join(home, ".pi", "agent", "models.json");
+  if (!existsSync(piModelsPath)) return null;
+  try {
+    const m = JSON.parse(readFileSync(piModelsPath, "utf8")) as {
+      providers?: Record<string, { baseUrl?: string; apiKey?: string; models?: unknown[] }>;
+    };
+    const entries = Object.entries(m.providers ?? {});
+    const count = entries.reduce((acc, [, v]) => acc + (Array.isArray(v.models) ? v.models.length : 0), 0);
+    const summary = `${entries.map(([k]) => k).join(" + ")} (${count} modeli)`;
+
+    const buckets: LiteLlmBucketCache[] = [];
+    for (const [name, cfg] of entries) {
+      if (!cfg.baseUrl || !cfg.apiKey) continue;
+      let key = cfg.apiKey.trim();
+      if (key.startsWith("!cat ")) {
+        const p = key.slice(5).trim().replace(/^~/, home).replace(/\$HOME/g, home);
+        if (!existsSync(p)) continue;
+        key = readFileSync(p, "utf8").trim();
+      }
+      if (!key) continue;
+      const origin = new URL(cfg.baseUrl).origin;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5_000);
+      try {
+        const res = await fetch(`${origin}/key/info`, {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: ctrl.signal,
+        });
+        if (!res.ok) continue;
+        const j = (await res.json()) as {
+          info?: { spend?: number; max_budget?: number | null; budget_reset_at?: string | null };
+        };
+        const info = j.info;
+        if (!info) continue;
+        buckets.push({
+          id: name,
+          label: name === "litellm" ? "ds" : name.replace(/^litellm-/, ""),
+          spend: typeof info.spend === "number" ? info.spend : 0,
+          maxBudget: typeof info.max_budget === "number" ? info.max_budget : null,
+          resetsAt: info.budget_reset_at ?? null,
+        });
+      } catch {
+        /* ignore */
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (buckets.length > 0) {
+      mkdirSync(dirname(cachePath), { recursive: true });
+      writeFileSync(cachePath, JSON.stringify({ summary, buckets }, null, 2), "utf8");
+      return readLiteLlmQuotaCache(cachePath);
+    }
+  } catch {
+    /* ignore */
+  }
+  return readLiteLlmQuotaCache(cachePath);
+}
+
 const HIDE_IF_UNAUTH = new Set(["cursor", "copilot", "grok"]);
 
 function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
@@ -598,37 +714,42 @@ function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
     }
   }
 
-  // 2. Pi / LiteLLM (~/.pi/agent/models.json)
-  const piModelsPath = join(home, ".pi", "agent", "models.json");
-  if (existsSync(piModelsPath)) {
-    let summary = "litellm";
-    let keyMissingPath: string | null = null;
-    try {
-      const m = JSON.parse(readFileSync(piModelsPath, "utf8")) as {
-        providers?: Record<string, { apiKey?: string; models?: unknown[] }>;
-      };
-      const entries = Object.entries(m.providers ?? {});
-      const count = entries.reduce((acc, [, v]) => acc + (Array.isArray(v.models) ? v.models.length : 0), 0);
-      summary = `${entries.map(([k]) => k).join(" + ")} (${count} modeli)`;
-      const firstKey = m.providers?.litellm?.apiKey ?? "";
-      if (firstKey.startsWith("!cat ")) {
-        const p = firstKey.slice(5).trim().replace(/^~/, home).replace(/\$HOME/g, home);
-        if (!existsSync(p)) keyMissingPath = p;
+  // 2. Pi / LiteLLM (live /key/info budget cache, or config check fallback)
+  const piLive = readLiteLlmQuotaCache();
+  if (piLive) {
+    out.push(piLive);
+  } else {
+    const piModelsPath = join(home, ".pi", "agent", "models.json");
+    if (existsSync(piModelsPath)) {
+      let summary = "litellm";
+      let keyMissingPath: string | null = null;
+      try {
+        const m = JSON.parse(readFileSync(piModelsPath, "utf8")) as {
+          providers?: Record<string, { apiKey?: string; models?: unknown[] }>;
+        };
+        const entries = Object.entries(m.providers ?? {});
+        const count = entries.reduce((acc, [, v]) => acc + (Array.isArray(v.models) ? v.models.length : 0), 0);
+        summary = `${entries.map(([k]) => k).join(" + ")} (${count} modeli)`;
+        const firstKey = m.providers?.litellm?.apiKey ?? "";
+        if (firstKey.startsWith("!cat ")) {
+          const p = firstKey.slice(5).trim().replace(/^~/, home).replace(/\$HOME/g, home);
+          if (!existsSync(p)) keyMissingPath = p;
+        }
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
+      out.push({
+        provider: "pi",
+        label: "Pi (LiteLLM)",
+        plan: summary,
+        status: keyMissingPath ? "auth_required" : "ready",
+        stale: false,
+        error: keyMissingPath
+          ? `brak pliku klucza na tym hoście (${keyMissingPath})`
+          : "naciśnij 'r' aby pobrać budżet z LiteLLM",
+        windows: [],
+      });
     }
-    out.push({
-      provider: "pi",
-      label: "Pi (LiteLLM)",
-      plan: summary,
-      status: keyMissingPath ? "auth_required" : "ready",
-      stale: false,
-      error: keyMissingPath
-        ? `brak pliku klucza na tym hoście (${keyMissingPath})`
-        : "gateway 10.0.0.60:30400",
-      windows: [],
-    });
   }
 
   // 3. Antigravity (`agy usage --json` cache, or oauth ready fallback)
@@ -727,6 +848,7 @@ export async function refreshQuotaSnapshot(cachePath = defaultQuotaCachePath()):
     execFileP(bin, ["--json"], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }).catch(() => {}),
     refreshAgyQuota().catch(() => {}),
     refreshOpenCodeQuota().catch(() => {}),
+    refreshLiteLlmQuota().catch(() => {}),
   ]);
   return readQuotaSnapshot(cachePath);
 }
