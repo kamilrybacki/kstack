@@ -27,6 +27,12 @@ export interface HookPayload {
   thread_id?: string;
   transcript_path?: string;
   prompt?: string;
+  // Antigravity (agy) camelCase hook fields
+  conversationId?: string;
+  transcriptPath?: string;
+  lastUserInput?: string;
+  workspacePaths?: string[];
+  invocationNum?: number;
 }
 
 export interface PromptHookResult {

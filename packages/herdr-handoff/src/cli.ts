@@ -194,12 +194,32 @@ async function main(): Promise<void> {
 
       if (event === "stop") {
         const stopRes = await client.handleStop(provider, payload);
-        if (flags.json) console.log(JSON.stringify(stopRes));
+        if (provider === "agy") {
+          console.log("{}");
+        } else if (flags.json) {
+          console.log(JSON.stringify(stopRes));
+        }
         return;
       }
 
       const promptRes = await client.handlePromptSubmit(provider, payload);
-      if (promptRes.injected && promptRes.additionalContext) {
+      if (provider === "agy") {
+        if (promptRes.injected && promptRes.additionalContext) {
+          console.log(
+            JSON.stringify({
+              injectSteps: [
+                {
+                  systemMessage: {
+                    systemMessage: promptRes.additionalContext,
+                  },
+                },
+              ],
+            }),
+          );
+        } else {
+          console.log("{}");
+        }
+      } else if (promptRes.injected && promptRes.additionalContext) {
         console.log(
           JSON.stringify({
             hookSpecificOutput: {
@@ -212,7 +232,10 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(promptRes));
       }
     } catch (err) {
-      // Fail open so hooks NEVER block Claude Code or Codex prompts
+      // Fail open so hooks NEVER block prompts
+      if (provider === "agy") {
+        console.log("{}");
+      }
       console.error(
         `[herdr-handoff hook --splicedock] non-fatal error: ${err instanceof Error ? err.message : String(err)}`,
       );

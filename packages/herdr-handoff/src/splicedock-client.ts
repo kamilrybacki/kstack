@@ -70,9 +70,78 @@ function saveSyncedCache(cachePath: string, ids: Set<string>): void {
   renameSync(tmp, cachePath);
 }
 
+function parseAgyTranscript(logPath: string): ThreadRun[] {
+  const raw = readFileSync(logPath, "utf8");
+  const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const runs: ThreadRun[] = [];
+  let currentRun: ThreadRun | null = null;
+  let ordinal = 1;
+
+  for (const line of lines) {
+    let rec: Record<string, unknown>;
+    try {
+      rec = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const type = rec.type;
+    const stepIdx = typeof rec.step_index === "number" ? rec.step_index : runs.length;
+    const ts =
+      typeof rec.created_at === "string"
+        ? rec.created_at
+        : new Date().toISOString();
+
+    if (type === "USER_INPUT" && typeof rec.content === "string") {
+      const prompt = rec.content.trim();
+      if (!prompt) continue;
+      currentRun = {
+        id: `agy_step_${stepIdx}`,
+        ordinal: ordinal++,
+        provider: "agy",
+        nativeSessionId: null,
+        status: "completed",
+        prompt,
+        items: [
+          {
+            id: `agy_user_${stepIdx}`,
+            runOrdinal: ordinal - 1,
+            provider: "agy",
+            kind: "user_message",
+            role: "user",
+            text: prompt,
+            timestamp: ts,
+          },
+        ],
+        startedAt: ts,
+        completedAt: ts,
+      };
+      runs.push(currentRun);
+    } else if (
+      type === "PLANNER_RESPONSE" &&
+      typeof rec.content === "string" &&
+      rec.content.trim().length > 0 &&
+      currentRun
+    ) {
+      currentRun.items.push({
+        id: `agy_asst_${stepIdx}`,
+        runOrdinal: currentRun.ordinal,
+        provider: "agy",
+        kind: "assistant_message",
+        role: "assistant",
+        text: rec.content.trim(),
+        timestamp: ts,
+      });
+      currentRun.completedAt = ts;
+    }
+  }
+  return runs;
+}
+
 function parseLog(provider: ProviderKind, logPath: string): ThreadRun[] {
   if (provider === "claude") return parseClaudeNativeLog(logPath, 1);
   if (provider === "codex") return parseCodexNativeLog(logPath, 1);
+  if (provider === "agy") return parseAgyTranscript(logPath);
   return [];
 }
 
@@ -231,8 +300,20 @@ export class SplicedockHookClient {
     provider: ProviderKind,
     payload: HookPayload,
   ): Promise<{ injected: boolean; additionalContext: string | null }> {
-    const cwd = resolve(payload.cwd ?? process.cwd());
-    const sessionId = payload.session_id ?? payload.thread_id;
+    // Antigravity PreInvocation fires on every model call in a turn; only run on invocationNum === 0
+    if (
+      provider === "agy" &&
+      typeof payload.invocationNum === "number" &&
+      payload.invocationNum > 0
+    ) {
+      return { injected: false, additionalContext: null };
+    }
+
+    const cwd = resolve(
+      payload.cwd ?? payload.workspacePaths?.[0] ?? process.cwd(),
+    );
+    const sessionId =
+      payload.session_id ?? payload.thread_id ?? payload.conversationId;
 
     // 1. Push any unsynced local turns from OTHER CLIs in this cwd (in case a prior session crashed before Stop)
     for (const disc of discoverOtherNativeSessions(
@@ -269,14 +350,18 @@ export class SplicedockHookClient {
     provider: ProviderKind,
     payload: HookPayload,
   ): Promise<{ pushedRuns: number }> {
-    const cwd = resolve(payload.cwd ?? process.cwd());
-    const sessionId = payload.session_id ?? payload.thread_id;
+    const cwd = resolve(
+      payload.cwd ?? payload.workspacePaths?.[0] ?? process.cwd(),
+    );
+    const sessionId =
+      payload.session_id ?? payload.thread_id ?? payload.conversationId;
     const discovered = discoverLatestNativeSession(
       provider,
       cwd,
       this.discovery,
     );
-    const logPath = payload.transcript_path ?? discovered?.logPath;
+    const logPath =
+      payload.transcript_path ?? payload.transcriptPath ?? discovered?.logPath;
     if (!logPath) return { pushedRuns: 0 };
 
     const pushedRuns = await this.pushUnsyncedRunsFromLog({
