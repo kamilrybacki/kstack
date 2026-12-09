@@ -74,8 +74,11 @@ export interface HcPort {
   send(address: string, text: string): Promise<void>;
   tail(address: string, lines: number): Promise<string>;
   kill(address: string): Promise<void>;
+  rm?(address: string): Promise<void>;
   /** Pin a terminal as a tab in its matching project space (or Orchestrator fallback) in herdr-app doc. */
   attachToSpace?(a: { address: string; cwd: string; tabName: string }): Promise<string | null>;
+  /** Remove a terminal's tab from herdr-app doc on cleanup/cancel. */
+  detachFromSpace?(address: string): Promise<void>;
 }
 
 export interface HandoffPort {

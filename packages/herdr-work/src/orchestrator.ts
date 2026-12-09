@@ -207,6 +207,53 @@ export class Orchestrator {
   }
 
   /**
+   * Stop and cancel a task cleanly:
+   * - kills & removes all hc terminals belonging to this task (and removes their tabs in Ovis)
+   * - closes any open/in_progress Beads subtasks (`parent:<taskId>`)
+   * - closes the parent Beads task as cancelled so the daemon stops monitoring/retrying it
+   */
+  async cancel(taskId: string, reason = "cancelled by user"): Promise<{
+    killedTerminals: string[];
+    closedSubtasks: string[];
+  }> {
+    const terminals = await this.hc.list().catch(() => [] as TermInfo[]);
+    const mine = terminals.filter((t) => attemptOf(t.name, taskId) !== null);
+    const killedTerminals: string[] = [];
+
+    for (const t of mine) {
+      if (t.state === "live") {
+        await this.hc.kill(t.address).catch(() => {});
+        killedTerminals.push(t.address);
+      }
+      if (this.hc.detachFromSpace) {
+        await this.hc.detachFromSpace(t.address).catch(() => {});
+      }
+      if (this.hc.rm) {
+        await this.hc.rm(t.address).catch(() => {});
+      }
+    }
+
+    const subtasks = await this.beads
+      .list({ labels: [`parent:${taskId}`] })
+      .catch(() => [] as Issue[]);
+    const closedSubtasks: string[] = [];
+    for (const sub of subtasks) {
+      if (sub.status !== "closed") {
+        await this.beads.close(sub.id, reason).catch(() => {});
+        closedSubtasks.push(sub.id);
+      }
+    }
+
+    await this.beads.note(
+      taskId,
+      `[orch] cancelled: ${reason} (killed=${killedTerminals.join(",") || "none"}, closed_subtasks=${closedSubtasks.length})`,
+    ).catch(() => {});
+    await this.beads.close(taskId, reason);
+
+    return { killedTerminals, closedSubtasks };
+  }
+
+  /**
    * One reconciliation pass.
    * The deterministic daemon does NOT decompose or execute work itself:
    * - picks a supervisor model based on current limits (`use_jev__route_task`)

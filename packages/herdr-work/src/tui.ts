@@ -107,7 +107,8 @@ export async function runTui(deps: {
   let projIdx = 0;
   let atIdx = 0;
   let atDismissed = false;
-  let toast = "Wpisz zadanie (lub @projekt) i Enter  •  Ctrl+G / /p: projekt  •  Tab: lista  •  /help";
+  let pendingCancelId: string | null = null;
+  let toast = "Wpisz zadanie (lub @projekt) i Enter  •  Ctrl+G / /p: projekt  •  Tab: lista (x: anuluj)  •  /help";
   let toastIsError = false;
   let lastSync = "—";
   let selectedTail = "";
@@ -428,9 +429,22 @@ export async function runTui(deps: {
         return;
       }
       if (line === "/help") {
-        toast = "@projekt: podpowiedzi na żywo • Ctrl+G lub /p: pełny picker • /cd DIR • /tail • /r • !review • Tab: lista";
+        toast = "@projekt: podpowiedzi • Ctrl+G / /p: projekt • /cancel [id]: zatrzymaj • /tail • /r • !review • Tab: lista (x: anuluj)";
         toastIsError = false;
         render();
+        return;
+      }
+      if (line === "/cancel" || line.startsWith("/cancel ")) {
+        const argId = line.slice("/cancel".length).trim();
+        const targetId = argId || rows[selectedIdx]?.issue.id;
+        if (!targetId) throw new Error("Podaj ID zadania: /cancel <taskId> (lub zaznacz w liście)");
+        toast = `Zatrzymuję i anuluję ${targetId}...`;
+        toastIsError = false;
+        render();
+        const res = await deps.orch.cancel(targetId);
+        toast = `✓ Anulowano ${targetId} (zabite terminale: ${res.killedTerminals.join(", ") || "brak"}, zamknięte subtaski: ${res.closedSubtasks.length})`;
+        toastIsError = false;
+        await refresh(false);
         return;
       }
       if (line === "/p" || line === "/project" || line === "/projects") {
@@ -653,6 +667,35 @@ export async function runTui(deps: {
 
     if (mode === "list") {
       if (s === "q") return cleanup();
+      if (s === "x") {
+        const sel = rows[selectedIdx];
+        if (!sel) return;
+        if (pendingCancelId === sel.issue.id) {
+          pendingCancelId = null;
+          toast = `Zatrzymuję i anuluję ${sel.issue.id}...`;
+          toastIsError = false;
+          render();
+          void deps.orch
+            .cancel(sel.issue.id)
+            .then(async (res) => {
+              toast = `✓ Anulowano ${sel.issue.id} (zabite: ${res.killedTerminals.join(", ") || "brak"}, subtaski: ${res.closedSubtasks.length})`;
+              toastIsError = false;
+              await refresh(false);
+            })
+            .catch((e) => {
+              toast = `Błąd anulowania: ${e instanceof Error ? e.message : String(e)}`;
+              toastIsError = true;
+              render();
+            });
+        } else {
+          pendingCancelId = sel.issue.id;
+          toast = `Potwierdź zatrzymanie i anulowanie ${sel.issue.id}: naciśnij ponownie 'x' (inny klawisz anuluje)`;
+          toastIsError = true;
+          render();
+        }
+        return;
+      }
+      pendingCancelId = null;
       if (s === "p") {
         projects = discoverProjects([cwd]);
         projQuery = "";

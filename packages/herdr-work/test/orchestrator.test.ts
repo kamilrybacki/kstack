@@ -369,4 +369,25 @@ describe("herdr-work orchestrator", () => {
     assert.match(hc.sent[0]!.text, /Audit API routes/);
     assert.match(beads.issues.get(id)!.notes!, /\[orch\] prompt_sent attempt=1/);
   });
+
+  it("cancel kills live terminals, closes open subtasks, and closes parent task", async () => {
+    const { orch, beads, hc } = setup();
+    const id = await orch.submit("Cancelable task", { cwd: "/work/app" });
+    await orch.tick();
+    const addr = hc.terms.get(hc.runs[0]!.name)!.address;
+
+    beads.issues.set("sub-open", {
+      id: "sub-open",
+      title: "Remaining subtask",
+      status: "open",
+      labels: [`parent:${id}`, "subtask"],
+    });
+
+    const res = await orch.cancel(id);
+    assert.deepEqual(res.killedTerminals, [addr]);
+    assert.deepEqual(res.closedSubtasks, ["sub-open"]);
+    assert.equal(beads.issues.get(id)!.status, "closed");
+    assert.equal(beads.issues.get("sub-open")!.status, "closed");
+    assert.deepEqual(hc.killed, [addr]);
+  });
 });

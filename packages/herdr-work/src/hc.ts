@@ -138,6 +138,40 @@ export class HcCli implements HcPort {
     await this.exec(["kill", address]);
   }
 
+  async rm(address: string): Promise<void> {
+    await this.exec(["rm", address]);
+  }
+
+  async detachFromSpace(address: string): Promise<void> {
+    const res = await this.rpc([
+      { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
+      { jsonrpc: "2.0", id: 2, method: "doc.get", params: { name: "herdr-app" } },
+    ]);
+    const doc = res[1]?.result as { value?: { spaces?: HerdrSpace[] } | null; version?: number } | undefined;
+    const spaces = doc?.value?.spaces;
+    if (!Array.isArray(spaces)) return;
+
+    let changed = false;
+    for (const s of spaces) {
+      const before = s.tabs.length;
+      s.tabs = s.tabs.filter(
+        (tab) => !tab.root?.children?.some((c) => c.content?.terminal === address),
+      );
+      if (s.tabs.length !== before) changed = true;
+    }
+    if (!changed) return;
+
+    await this.rpc([
+      { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "doc.set",
+        params: { name: "herdr-app", value: doc!.value, version: doc!.version ?? 0 },
+      },
+    ]);
+  }
+
   /**
    * Attach a newly spawned terminal as a tab in the project's matching `herdr.space`
    * (by `folder === resolve(cwd)`), falling back to the `◈ Orchestrator` space so

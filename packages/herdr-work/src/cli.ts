@@ -21,6 +21,7 @@ const HELP = `work - one entry point for orchestrating agent work
   work tui [--cwd DIR]   Explicitly launch the TUI dashboard
   work repl              Plain line-oriented prompt (no ANSI TUI)
   work ls                Tasks and their agents
+  work cancel <taskId>   Stop and cancel a task (kills hc terminals, removes Ovis tab, closes Beads task & subtasks)
   work open              Start the 'orch' hc terminal running the TUI (hc attach orch / Ovis)
   work daemon [--interval S] [--max N] [--attempts N]
                          Dispatch and monitor queued tasks (run by systemd)
@@ -159,6 +160,17 @@ async function main(): Promise<void> {
   if (!cmd) return void console.log(HELP);
 
   if (cmd === "ls") return void console.log(await listTasks());
+
+  if (cmd === "cancel" || cmd === "stop" || cmd === "rm") {
+    const taskId = pos[1];
+    if (!taskId) throw new Error("Usage: work cancel <taskId>");
+    const { orch } = build();
+    const res = await orch.cancel(taskId);
+    console.log(
+      `Cancelled ${taskId} (killed terminals: ${res.killedTerminals.join(", ") || "none"}, closed subtasks: ${res.closedSubtasks.length})`,
+    );
+    return;
+  }
 
   if (cmd === "once") {
     const { orch, hc, cfg } = build();
