@@ -118,3 +118,41 @@ def test_mcp_server_exposes_all_expected_tools():
         "select_context",
         "ask",
     }
+
+
+def test_agent_argv_per_provider():
+    argv = model_route.agent_argv
+    assert argv({"provider": "claude", "template": "claude", "model": "claude-opus-5-5", "effort": "high"}) == [
+        "claude", "--model", "claude-opus-5-5", "--effort", "high"]
+    assert argv({"provider": "codex", "template": "codex", "model": "gpt-5.5", "effort": "minimal"}) == [
+        "codex", "-m", "gpt-5.5", "-c", 'model_reasoning_effort="minimal"']
+    assert argv({"provider": "opencode", "template": "opencode", "model": "go/kimi", "variant": "high"}) == [
+        "opencode", "-m", "go/kimi"]
+    assert argv({"provider": "pi", "template": "pi", "model": "jev/free"}) == ["pi", "--model", "jev/free"]
+    assert argv({"provider": "claude", "template": "claude", "effort": "xhigh"}) == ["claude", "--effort", "xhigh"]
+    assert argv({"provider": "claude", "template": "claude", "effort": "minimal"}) == ["claude", "--effort", "low"]
+    assert argv({"provider": "unknown", "template": "x", "model": "m"}) is None
+    assert argv({"provider": "claude", "template": "claude"}) is None
+    assert argv(None) is None
+
+
+def test_route_task_returns_routed_argv_command(fake_jev):
+    def reply(_state, questions):
+        if "tier" in questions:
+            return {"tier": {"choice": "standard", "confidence": 0.92, "probabilities": {"standard": 0.99}}}
+        return {
+            "role": {"probabilities": {"implement": 0.9, "design": 0.1}},
+            "criticality": {"probabilities": {"material": 0.8, "limited": 0.2}},
+            "host": {"probabilities": {"either": 0.85, "laptop": 0.1, "main-host": 0.05}},
+        }
+
+    fake_jev.handler = reply
+    res = model_route.route_task(
+        "Implement CSV export helper in src/report.py",
+        current_host="laptop",
+        budget_pressure={"opencode": 3, "claude": 0, "codex": 0},
+    )
+    assert res["herdr_command"] == "hc run --bg claude"
+    assert res["agent_argv"][0] == "claude"
+    assert res["target"]["model"] in res["agent_argv"]
+    assert res["herdr_command_routed"] == "hc run --bg -- " + " ".join(res["agent_argv"])

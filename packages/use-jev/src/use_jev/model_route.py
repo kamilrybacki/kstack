@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from concurrent.futures import ThreadPoolExecutor
 
 from . import client, host_route, sensitivity
@@ -321,12 +322,59 @@ def route_task(
 
     decision["host"] = host_decision["host"]
     decision["host_routing"] = host_decision
-    if decision.get("target"):
-        tpl = decision["target"].get("template", "claude")
-        decision["herdr_command"] = f"{host_decision['hc_prefix']} {tpl}"
-    else:
-        decision["herdr_command"] = None
+    target = decision.get("target")
+    argv = agent_argv(target)
+    decision["herdr_command"] = (
+        f"{host_decision['hc_prefix']} {target.get('template', 'claude')}" if target else None
+    )
+    decision["agent_argv"] = argv
+    decision["herdr_command_routed"] = f"{host_decision['hc_prefix']} -- {shlex.join(argv)}" if argv else None
     return decision
+
+
+# Effort values each CLI accepts, lowest to highest. Out-of-range values clamp to the nearest end.
+_EFFORT_SCALE = {
+    "claude": ["low", "medium", "high", "xhigh", "max"],
+    "codex": ["minimal", "low", "medium", "high", "xhigh"],
+    "pi": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+}
+_LOWEST = ("minimal", "off")
+
+
+def _clamp_effort(provider: str, effort: str) -> str:
+    scale = _EFFORT_SCALE[provider]
+    if effort in scale:
+        return effort
+    return scale[0] if effort in _LOWEST else scale[-1]
+
+
+def agent_argv(target: dict | None) -> list[str] | None:
+    """CLI argv that runs the target's agent with its routed model and effort.
+
+    hc templates do not forward arguments, so a routed model or effort only takes effect when this
+    argv follows `hc run ... --`. That raw launch skips the template's env setup (PATH, MCP token)
+    and its preamble: the caller must supply both. `herdr_command` keeps the template launch.
+    opencode has no variant flag, so the variant is dropped. None when there is nothing to pass.
+    """
+    if not target:
+        return None
+    provider, model = target.get("provider"), target.get("model")
+    effort = target.get("effort") or target.get("variant")
+    if provider not in ("claude", "codex", "opencode", "pi") or not (model or effort):
+        return None
+    flags: list[str] = []
+    if provider == "claude":
+        flags += ["--model", model] if model else []
+        flags += ["--effort", _clamp_effort(provider, effort)] if effort else []
+    elif provider == "codex":
+        flags += ["-m", model] if model else []
+        flags += ["-c", f'model_reasoning_effort="{_clamp_effort(provider, effort)}"'] if effort else []
+    elif provider == "opencode":
+        flags += ["-m", model] if model else []
+    else:
+        flags += ["--model", model] if model else []
+        flags += ["--thinking", _clamp_effort(provider, effort)] if target.get("effort") else []
+    return [provider, *flags] if flags else None
 
 
 def _safe_ask(state: dict, questions: dict, timeout: float) -> dict:

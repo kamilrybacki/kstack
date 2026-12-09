@@ -88,7 +88,7 @@ def route_task(
     """Batched 1-shot routing: decides model, execution host (laptop vs main-host), and sensitivity in one Jev call.
 
     Prefer this over calling choose_model + choose_host separately when dispatching a task via Herdr.
-    Returns `target`, `fallback`, `review`, `escalate`, `host`, `host_routing`, and `herdr_command`.
+    Returns `target`, `fallback`, `review`, `escalate`, `host`, `host_routing`, `herdr_command` (template launch, no model), `agent_argv` and `herdr_command_routed` (raw argv with the routed model and effort; the caller must supply the env the template sets).
     """
     return model_route.route_task(
         task,
