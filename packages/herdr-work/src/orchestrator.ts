@@ -46,11 +46,46 @@ function loadPendingPrompt(taskId: string, attempt: number): string | null {
   return existsSync(p) ? readFileSync(p, "utf8") : null;
 }
 
+export const SUPPORTED_PROVIDERS = ["claude", "codex", "opencode", "pi"] as const;
+export type SupportedProvider = (typeof SUPPORTED_PROVIDERS)[number];
+
+export function normalizeProvider(raw: string | null | undefined): SupportedProvider | undefined {
+  const clean = (raw ?? "").trim().toLowerCase();
+  if (!clean || clean === "auto" || clean === "none" || clean === "default") return undefined;
+  if ((SUPPORTED_PROVIDERS as readonly string[]).includes(clean)) {
+    return clean as SupportedProvider;
+  }
+  return undefined;
+}
+
+function prefsFilePath(): string {
+  const base = process.env.WORK_STATE_DIR ?? join(homedir(), ".local", "state", "herdr-work");
+  return join(base, "prefs.json");
+}
+
+export function loadPreferredProvider(): SupportedProvider | undefined {
+  const p = prefsFilePath();
+  if (!existsSync(p)) return undefined;
+  try {
+    const j = JSON.parse(readFileSync(p, "utf8")) as { preferredProvider?: string };
+    return normalizeProvider(j.preferredProvider);
+  } catch {
+    return undefined;
+  }
+}
+
+export function savePreferredProvider(provider: SupportedProvider | undefined): void {
+  const p = prefsFilePath();
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify({ preferredProvider: provider ?? null }, null, 2), "utf8");
+}
+
 export const ORCH_LABEL = "orch";
 
 export interface TaskMeta {
   cwd: string;
   review?: boolean;
+  preferredProvider?: string;
 }
 
 const META_RE = /^<!-- orch (\{.*?\}) -->\n?/;
@@ -153,8 +188,10 @@ function pickNextTarget(
   return plan.find((t) => !usedProviders.has(t.provider) && isAvailable(t)) ?? plan.find(isAvailable);
 }
 
-function buildCandidatePlan(route: Route | null): Target[] {
+function buildCandidatePlan(route: Route | null, preferredProvider?: string): Target[] {
   const isRestricted = route?.sensitivity === "restricted";
+  const pref = normalizeProvider(preferredProvider);
+  const prefTarget: Target | undefined = pref ? { provider: pref, template: pref } : undefined;
   const backups: Target[] = isRestricted
     ? [
         { provider: "codex", template: "codex" },
@@ -166,7 +203,9 @@ function buildCandidatePlan(route: Route | null): Target[] {
         { provider: "pi", template: "pi" },
         { provider: "claude", template: "claude" },
       ];
-  const raw = [route?.target, route?.fallback, route?.escalate, ...backups].filter(Boolean) as Target[];
+  const raw = [prefTarget, route?.target, route?.fallback, route?.escalate, ...backups].filter(
+    Boolean,
+  ) as Target[];
   const seen = new Set<string>();
   const out: Target[] = [];
   for (const t of raw) {
@@ -181,9 +220,10 @@ function buildCandidatePlan(route: Route | null): Target[] {
 function chooseAvailableTarget(
   route: Route,
   exhausted: Map<string, string>,
+  preferredProvider?: string,
 ): { target: Target | null; skipped: Array<{ provider: string; reason: string }> } {
   const skipped: Array<{ provider: string; reason: string }> = [];
-  for (const cand of buildCandidatePlan(route)) {
+  for (const cand of buildCandidatePlan(route, preferredProvider)) {
     const key = cand.provider.toLowerCase();
     const reason = exhausted.get(key);
     if (reason) {
@@ -279,15 +319,20 @@ export class Orchestrator {
   /** The single entry point: a plain-language request becomes a queued Beads epic/task. */
   async submit(
     text: string,
-    opts: { cwd: string; priority?: number; review?: boolean },
+    opts: { cwd: string; priority?: number; review?: boolean; preferredProvider?: string },
   ): Promise<string> {
     const clean = text.trim();
     if (!clean) throw new Error("Empty task");
     const title = clean.length > 80 ? `${clean.slice(0, 77)}...` : clean;
     const proj = basename(opts.cwd).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+    const pref = normalizeProvider(opts.preferredProvider);
     return this.beads.create({
       title,
-      description: encodeDescription(clean, { cwd: opts.cwd, review: opts.review }),
+      description: encodeDescription(clean, {
+        cwd: opts.cwd,
+        review: opts.review,
+        ...(pref ? { preferredProvider: pref } : {}),
+      }),
       priority: opts.priority ?? 2,
       labels: proj ? [ORCH_LABEL, `project:${proj}`] : [ORCH_LABEL],
     });
@@ -389,7 +434,7 @@ export class Orchestrator {
       }
       const route = await this.router.route({ task: text, currentHost: this.cfg.currentHost });
       const exhausted = await this.getExhausted();
-      const { target, skipped } = chooseAvailableTarget(route, exhausted);
+      const { target, skipped } = chooseAvailableTarget(route, exhausted, meta.preferredProvider);
       if (!target) {
         const summary = skipped.map((s) => `${s.provider}: ${s.reason}`).join("; ");
         const marker = `[orch] preflight_waiting:`;
@@ -559,8 +604,11 @@ export class Orchestrator {
 
     const route = await this.router.route({ task: text, currentHost: this.cfg.currentHost });
     const exhausted = await this.getExhausted();
-    const { target, skipped } = chooseAvailableTarget(route, exhausted);
-    await this.beads.note(candidate.id, `[orch] route ${JSON.stringify(route)}`);
+    const { target, skipped } = chooseAvailableTarget(route, exhausted, meta.preferredProvider);
+    await this.beads.note(
+      candidate.id,
+      `[orch] route ${JSON.stringify(route)}${meta.preferredProvider ? ` preferred=${meta.preferredProvider}` : ""}`,
+    );
     if (!target) {
       const summary = skipped.map((s) => `${s.provider}: ${s.reason}`).join("; ");
       await this.beads.note(

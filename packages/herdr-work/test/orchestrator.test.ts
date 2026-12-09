@@ -518,4 +518,28 @@ describe("herdr-work orchestrator", () => {
     assert.match(hc.sent[0]!.text, /Immediate prompt test/);
     assert.match(beads.issues.get(id)!.notes!, /immediate post-boot delivery/);
   });
+
+  it("honors preferredProvider ahead of router default, while still respecting preflight quota", async () => {
+    const { orch, hc } = setup();
+    const id1 = await orch.submit("Use Claude please", {
+      cwd: "/work/app",
+      preferredProvider: "claude",
+    });
+    await orch.tick();
+    assert.equal(hc.runs.length, 1);
+    assert.equal(hc.runs[0]!.template, "claude");
+    assert.equal(hc.runs[0]!.labels["herdr.task"], id1);
+
+    // If preferredProvider is exhausted in preflight, gracefully fall back to router target
+    const { orch: orch2, hc: hc2 } = setup({
+      quota: { exhausted: () => new Map([["claude", "weekly 100% used"]]) },
+    });
+    await orch2.submit("Fallback when preferred is exhausted", {
+      cwd: "/work/app",
+      preferredProvider: "claude",
+    });
+    await orch2.tick();
+    assert.equal(hc2.runs.length, 1);
+    assert.equal(hc2.runs[0]!.template, "opencode");
+  });
 });

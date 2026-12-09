@@ -1,6 +1,15 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { decodeDescription, ORCH_LABEL, type Orchestrator } from "./orchestrator.js";
+import {
+  decodeDescription,
+  loadPreferredProvider,
+  normalizeProvider,
+  ORCH_LABEL,
+  savePreferredProvider,
+  SUPPORTED_PROVIDERS,
+  type Orchestrator,
+  type SupportedProvider,
+} from "./orchestrator.js";
 import type { BeadsPort, HcPort, Issue, TermInfo } from "./ports.js";
 import {
   discoverProjects,
@@ -114,9 +123,10 @@ export async function runTui(deps: {
   let atIdx = 0;
   let atDismissed = false;
   let pendingCancelId: string | null = null;
+  let preferredProvider: SupportedProvider | undefined = loadPreferredProvider();
   let quotaSnap: QuotaSnapshot | null = readQuotaSnapshot();
   let quotaRefreshing = false;
-  let toast = "Wpisz zadanie (lub @projekt) • Ctrl+G: projekt • /limits (l): limity • Tab: lista (x: anuluj) • /help";
+  let toast = "@projekt • #provider (np. #claude) • /prefer • /limits (l) • Ctrl+G: projekt • Tab: lista (m: provider, x: anuluj)";
   let toastIsError = false;
   let lastSync = "—";
   let selectedTail = "";
@@ -171,9 +181,13 @@ export async function runTui(deps: {
             ? `${FG.yellow}[LIMITY]${RESET}`
             : `${FG.brightCyan}[LISTA]${RESET}`;
     const activeProj = basename(cwd) || cwd;
+    const prefTag = preferredProvider
+      ? `${BOLD}${FG.brightCyan}${preferredProvider}${RESET}`
+      : `${FG.gray}auto${RESET}`;
     const sub =
       ` ${modeTag}  ${FG.gray}projekt:${RESET} ${BOLD}${FG.magenta}${activeProj}${RESET} ` +
-      `${FG.gray}(${trunc(cwd, Math.max(12, cols - 32 - activeProj.length))})${RESET}`;
+      `${FG.gray}• provider:${RESET} ${prefTag} ` +
+      `${FG.gray}(${trunc(cwd, Math.max(10, cols - 50 - activeProj.length))})${RESET}`;
     lines.push(padRight(sub, cols));
     lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
 
@@ -499,7 +513,34 @@ export async function runTui(deps: {
         return;
       }
       if (line === "/help") {
-        toast = "@projekt • Ctrl+G: projekt • /limits (l): limity • /cancel [id]: zatrzymaj • /tail • /r • !review • Tab: lista (x: anuluj)";
+        toast = "@projekt • #claude/#codex/#opencode/#pi • /prefer <p|auto> • /limits (l) • /cancel [id] • Ctrl+G • Tab: lista (m, x)";
+        toastIsError = false;
+        render();
+        return;
+      }
+      if (line === "/prefer" || line.startsWith("/prefer ")) {
+        const arg = line.slice("/prefer".length).trim().toLowerCase();
+        if (!arg) {
+          toast = `Preferowany provider: ${preferredProvider ?? "auto"}  (użyj: /prefer claude|codex|opencode|pi|auto)`;
+          toastIsError = false;
+          render();
+          return;
+        }
+        if (arg === "auto" || arg === "none" || arg === "default") {
+          preferredProvider = undefined;
+          savePreferredProvider(undefined);
+          toast = "✓ Preferowany provider: auto (decyduje use-jev + limity)";
+          toastIsError = false;
+          render();
+          return;
+        }
+        const norm = normalizeProvider(arg);
+        if (!norm) {
+          throw new Error(`Nieznany provider "${arg}". Dostępne: ${SUPPORTED_PROVIDERS.join(", ")}, auto`);
+        }
+        preferredProvider = norm;
+        savePreferredProvider(norm);
+        toast = `✓ Preferowany provider: ${norm} (preflight nadal pominie go, jeśli limit ≤2% wolnego)`;
         toastIsError = false;
         render();
         return;
@@ -554,9 +595,18 @@ export async function runTui(deps: {
         throw new Error(`Nieznana komenda: ${line} (wpisz /help)`);
       }
 
-      // Support inline `@projectName <task>` shorthand!
+      // Support inline `@projectName <task>` and `#provider` (e.g. `#claude`, `#codex`, `#opencode`, `#pi`) shorthand!
       let targetCwd = cwd;
       let taskLine = line;
+      let taskProvider: SupportedProvider | undefined = preferredProvider;
+
+      const provRe = /(?:^|\s)#(claude|codex|opencode|pi|auto)\b/i;
+      const provMatch = taskLine.match(provRe);
+      if (provMatch) {
+        taskProvider = normalizeProvider(provMatch[1]);
+        taskLine = taskLine.replace(provRe, " ").replace(/\s+/g, " ").trim();
+      }
+
       const atMatch = taskLine.match(/^@([a-zA-Z0-9._-]+)\s+(.+)$/);
       if (atMatch) {
         projects = discoverProjects([cwd]);
@@ -572,11 +622,15 @@ export async function runTui(deps: {
 
       const review = / !review$/.test(taskLine);
       const text = review ? taskLine.replace(/ !review$/, "") : taskLine;
-      toast = `Dodaję zadanie do Beads (${basename(targetCwd)})...`;
+      toast = `Dodaję zadanie do Beads (${basename(targetCwd)}${taskProvider ? `, pref: ${taskProvider}` : ""})...`;
       toastIsError = false;
       render();
-      const id = await deps.orch.submit(text, { cwd: targetCwd, review });
-      toast = `✓ Zakolejkowano ${id} → ${basename(targetCwd)}${review ? " (+review)" : ""} — daemon przydzieli model przez use-jev`;
+      const id = await deps.orch.submit(text, {
+        cwd: targetCwd,
+        review,
+        preferredProvider: taskProvider,
+      });
+      toast = `✓ Zakolejkowano ${id} → ${basename(targetCwd)}${taskProvider ? ` [pref: ${taskProvider}]` : ""}${review ? " (+review)" : ""}`;
       toastIsError = false;
       await refresh(false);
     } catch (e) {
@@ -807,6 +861,16 @@ export async function runTui(deps: {
       if (s === "l") {
         quotaSnap = readQuotaSnapshot();
         mode = "limits";
+        render();
+        return;
+      }
+      if (s === "m") {
+        const order: Array<SupportedProvider | undefined> = [undefined, ...SUPPORTED_PROVIDERS];
+        const idx = order.indexOf(preferredProvider);
+        preferredProvider = order[(idx + 1) % order.length];
+        savePreferredProvider(preferredProvider);
+        toast = `✓ Preferowany provider: ${preferredProvider ?? "auto"}`;
+        toastIsError = false;
         render();
         return;
       }

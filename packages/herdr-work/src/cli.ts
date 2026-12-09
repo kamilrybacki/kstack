@@ -5,7 +5,15 @@ import { createInterface } from "node:readline";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { HcCli, resolveHc } from "./hc.js";
-import { decodeDescription, Orchestrator, ORCH_LABEL } from "./orchestrator.js";
+import {
+  decodeDescription,
+  loadPreferredProvider,
+  normalizeProvider,
+  Orchestrator,
+  ORCH_LABEL,
+  savePreferredProvider,
+  SUPPORTED_PROVIDERS,
+} from "./orchestrator.js";
 import type { OrchestratorConfig } from "./ports.js";
 import { formatLimitsText, QuotaAxiCache, readQuotaSnapshot, refreshQuotaSnapshot } from "./quota.js";
 import { SplicedockBeads, SplicedockClient, SplicedockHandoff, UseJevRouter } from "./splicedock.js";
@@ -15,9 +23,11 @@ const execFileP = promisify(execFile);
 
 const HELP = `work - one entry point for orchestrating agent work
 
-  work "<what you want done>" [--cwd DIR] [--review] [--priority N]
-        Queue a task. The daemon picks it up, asks use-jev which model/host fits,
-        and starts it in an hc terminal in DIR (default: the current directory).
+  work "<what you want done>" [--cwd DIR] [--provider P] [--review] [--priority N]
+        Queue a task. The daemon picks it up, asks use-jev which model/host fits
+        (honoring --provider or saved preferred provider if quota allows), and starts it in hc.
+  work prefer [claude|codex|opencode|pi|auto]
+        Show or set the default preferred provider for new tasks.
   work                   Full-screen TUI dashboard (live tasks + input prompt)
   work tui [--cwd DIR]   Explicitly launch the TUI dashboard
   work repl              Plain line-oriented prompt (no ANSI TUI)
@@ -177,6 +187,20 @@ async function main(): Promise<void> {
     return void console.log(formatLimitsText(snap));
   }
 
+  if (cmd === "prefer") {
+    const arg = pos[1];
+    if (!arg) return void console.log(`Preferred provider: ${loadPreferredProvider() ?? "auto"}`);
+    const clean = arg.trim().toLowerCase();
+    if (clean === "auto" || clean === "none" || clean === "default") {
+      savePreferredProvider(undefined);
+      return void console.log("Preferred provider set to: auto");
+    }
+    const norm = normalizeProvider(clean);
+    if (!norm) throw new Error(`Unknown provider "${arg}". Supported: ${SUPPORTED_PROVIDERS.join(", ")}, auto`);
+    savePreferredProvider(norm);
+    return void console.log(`Preferred provider set to: ${norm}`);
+  }
+
   if (cmd === "cancel" || cmd === "stop" || cmd === "rm") {
     const taskId = pos[1];
     if (!taskId) throw new Error("Usage: work cancel <taskId>");
@@ -211,12 +235,22 @@ async function main(): Promise<void> {
   const text = pos.join(" ");
   const { orch } = build();
   const cwd = checkDir(typeof flags.cwd === "string" ? flags.cwd : process.cwd());
+  const rawPref =
+    typeof flags.provider === "string"
+      ? flags.provider
+      : typeof flags.prefer === "string"
+        ? flags.prefer
+        : undefined;
+  const preferredProvider = rawPref ? normalizeProvider(rawPref) : loadPreferredProvider();
   const id = await orch.submit(text, {
     cwd,
     review: flags.review === true,
     priority: typeof flags.priority === "string" ? Number(flags.priority) : undefined,
+    preferredProvider,
   });
-  console.log(`queued ${id} (cwd=${cwd}). Follow it: work ls`);
+  console.log(
+    `queued ${id} (cwd=${cwd}${preferredProvider ? `, prefer=${preferredProvider}` : ""}). Follow it: work ls`,
+  );
 }
 
 main().catch((e) => {
