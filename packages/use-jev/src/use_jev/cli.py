@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 
-from . import host_route, model_route, sensitivity, server
+from . import host_route, kstack_config, model_route, sensitivity, server
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -20,7 +20,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cm.add_argument("task", nargs="+")
     cm.add_argument("--file", action="append", default=[])
 
-    ch = sub.add_parser("choose-host", help="Choose execution host (main-host vs laptop)")
+    ch = sub.add_parser("choose-host", help="Choose execution host (main host vs laptop)")
     ch.add_argument("task", nargs="+")
     ch.add_argument("--file", action="append", default=[])
     ch.add_argument("--current-host", default="laptop")
@@ -45,14 +45,18 @@ def main(argv: list[str] | None = None) -> int:
             server.run_http()
         return 0
     task = " ".join(args.task).strip()
-    if args.cmd == "choose-model":
-        res = model_route.choose_model(task, files=args.file)
-    elif args.cmd == "choose-host":
-        res = host_route.choose_host(task, files=args.file, current_host=args.current_host)
-    elif args.cmd == "route-task":
-        res = model_route.route_task(task, files=args.file, current_host=args.current_host)
-    else:
-        res = sensitivity.classify(task, files=args.file)
+    try:
+        if args.cmd == "choose-model":
+            res = model_route.choose_model(task, files=args.file)
+        elif args.cmd == "choose-host":
+            res = host_route.choose_host(task, files=args.file, current_host=args.current_host)
+        elif args.cmd == "route-task":
+            res = model_route.route_task(task, files=args.file, current_host=args.current_host)
+        else:
+            res = sensitivity.classify(task, files=args.file)
+    except kstack_config.ConfigError as exc:
+        print(f"use-jev: {exc}", file=sys.stderr)
+        return 2
     print(json.dumps(res, indent=2))
     return 0
 

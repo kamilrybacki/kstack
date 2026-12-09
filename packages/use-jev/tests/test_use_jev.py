@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 
-from use_jev import context_select, host_route, model_route, redact, sensitivity, server
+import pytest
+
+from use_jev import context_select, host_route, kstack_config, model_route, redact, sensitivity, server
 
 
 def test_redact_scrubs_tokens_and_bearer():
@@ -20,7 +22,13 @@ def test_sensitivity_rule_blocks_secrets_paths(fake_jev):
     assert fake_jev.calls == []
 
 
-def test_host_route_deterministic_rules(fake_jev):
+def test_host_route_without_config_raises_clear_error(fake_jev):
+    with pytest.raises(kstack_config.ConfigError, match="KSTACK_MAIN_HOST"):
+        host_route.choose_host("Run ansible-playbook site.yml", current_host="laptop")
+    assert fake_jev.calls == []
+
+
+def test_host_route_deterministic_rules(fake_jev, main_host):
     lw = host_route.choose_host("Run ansible-playbook site.yml against k3s nodes", current_host="laptop")
     assert lw["host"] == "main-host"
     assert lw["remote"] is True
@@ -35,7 +43,14 @@ def test_host_route_deterministic_rules(fake_jev):
     assert fake_jev.calls == []
 
 
-def test_host_route_jev_classification(fake_jev):
+def test_host_route_nas_mount_goes_to_main_host_but_wsl_drives_do_not(main_host):
+    nas = host_route.detect_rule("Sync backups", ["/mnt/nas/code/repo/file.txt"])
+    assert nas == ("main-host", nas[1])
+    wsl = host_route.detect_rule("Read the file", ["/mnt/c/notes/todo.md"])
+    assert wsl is None
+
+
+def test_host_route_jev_classification(fake_jev, main_host):
     fake_jev.handler = lambda _s, _q: {
         "host": {"probabilities": {"main-host": 0.85, "laptop": 0.05, "either": 0.1, "other": 0.0}}
     }
@@ -51,7 +66,7 @@ def test_host_route_jev_classification(fake_jev):
     assert res_local["hc_prefix"] == "hc run --bg"
 
 
-def test_route_task_batches_model_and_host_and_respects_budget(fake_jev):
+def test_route_task_batches_model_and_host_and_respects_budget(fake_jev, main_host):
     def reply(_state, questions):
         if "tier" in questions:
             return {"tier": {"choice": "standard", "confidence": 0.92, "probabilities": {"open": 0.1, "standard": 0.88, "restricted": 0.01, "other": 0.01}}}
@@ -73,7 +88,7 @@ def test_route_task_batches_model_and_host_and_respects_budget(fake_jev):
     assert res["herdr_command"] == "hc run --bg claude"
 
 
-def test_route_task_on_ansible_targets_lw_main_and_restricted(fake_jev):
+def test_route_task_on_ansible_targets_main_host_and_restricted(fake_jev, main_host):
     def reply(_state, questions):
         if "tier" in questions:
             return {"tier": {"choice": "restricted", "confidence": 0.95, "probabilities": {"restricted": 0.95}}}
@@ -136,7 +151,7 @@ def test_agent_argv_per_provider():
     assert argv(None) is None
 
 
-def test_route_task_returns_routed_argv_command(fake_jev):
+def test_route_task_returns_routed_argv_command(fake_jev, main_host):
     def reply(_state, questions):
         if "tier" in questions:
             return {"tier": {"choice": "standard", "confidence": 0.92, "probabilities": {"standard": 0.99}}}
@@ -156,3 +171,11 @@ def test_route_task_returns_routed_argv_command(fake_jev):
     assert res["agent_argv"][0] == "claude"
     assert res["target"]["model"] in res["agent_argv"]
     assert res["herdr_command_routed"] == "hc run --bg -- " + " ".join(res["agent_argv"])
+
+
+def test_cli_choose_host_without_config_exits_2_with_clear_message(capsys):
+    from use_jev import cli
+
+    assert cli.main(["choose-host", "Run ansible-playbook site.yml"]) == 2
+    err = capsys.readouterr().err
+    assert "KSTACK_MAIN_HOST" in err

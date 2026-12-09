@@ -6,8 +6,12 @@
   claude-home.py check    read-only drift report (exit 1 on drift)
   claude-home.py url      print the splicedock MCP URL this host uses
   claude-home.py render-mcp <mcp.jsonc> <claudecode|codexcli>
-                          rewrite the splicedock line of a STAGED copy of
-                          .rulesync/mcp.jsonc for this host and agent
+                          fill ${KSTACK_SPLICEDOCK_URL} in a STAGED copy of
+                          .rulesync/mcp.jsonc and pin the splicedock line for
+                          this host and agent
+
+Site values (splicedock URL, per-host SPLICEDOCK_MCP_URL override) come from the
+environment or ~/.config/kstack/env, never from this repo (config/kstack.env.example).
 
 The settings merge is additive and idempotent. It never touches permissions,
 sandbox, autoMode, skipDangerousModePermissionPrompt or any env key it does not
@@ -20,17 +24,19 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import kstack_env  # noqa: E402
+
+PLACEHOLDER = "${KSTACK_SPLICEDOCK_URL}"
 SRC = ROOT / "claude-home"
 HOME = Path.home()
 CLAUDE = HOME / ".claude"
 SETTINGS = CLAUDE / "settings.json"
 
-EDGE_URL = "https://splicedock-mcp.example.invalid/mcp?profile=workspace"
 RTK_HOOK = "rtk-rewrite.sh"
 RTK_HASH = CLAUDE / "hooks" / ".rtk-hook.sha256"
 HOOK_FILES = [RTK_HOOK, "ov-mirror-reminder.sh"]
@@ -38,11 +44,6 @@ HOOK_FILES = [RTK_HOOK, "ov-mirror-reminder.sh"]
 
 def load_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
-
-
-def host_overlay() -> dict:
-    host = os.environ.get("CLAUDE_HOME_HOST") or socket.gethostname().split(".")[0]
-    return load_json(SRC / "hosts" / f"{host}.json")
 
 
 def expand(cmd: str) -> str:
@@ -170,8 +171,15 @@ def check() -> int:
     return rc
 
 
+def splicedock_base() -> str:
+    """KSTACK_SPLICEDOCK_URL: the edge MCP URL without a query string."""
+    return kstack_env.get("KSTACK_SPLICEDOCK_URL").rstrip("?")
+
+
 def splicedock_url() -> str:
-    return os.environ.get("SPLICEDOCK_MCP_URL") or host_overlay().get("splicedockUrl") or EDGE_URL
+    """SPLICEDOCK_MCP_URL (env or kstack env file) pins this host, e.g. a local
+    aggregator; otherwise the edge with profile `workspace`."""
+    return kstack_env.get("SPLICEDOCK_MCP_URL", required=False) or f"{splicedock_base()}?profile=workspace"
 
 
 def render_mcp(path: str, target: str) -> int:
@@ -188,7 +196,8 @@ def render_mcp(path: str, target: str) -> int:
     elif url.startswith("https://"):
         entry["bearer_token_env_var"] = "SPLICEDOCK_MCP_TOKEN"
     src = Path(path)
-    lines = src.read_text().splitlines(keepends=True)
+    text = src.read_text().replace(PLACEHOLDER, splicedock_base())
+    lines = text.splitlines(keepends=True)
     hits = [i for i, line in enumerate(lines) if line.lstrip().startswith('"splicedock":')]
     if len(hits) != 1:
         sys.exit(f"render-mcp: expected exactly one splicedock line in {path}, found {len(hits)}")

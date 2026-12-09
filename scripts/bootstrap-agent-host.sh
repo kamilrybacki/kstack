@@ -17,7 +17,7 @@
 #   8. verifies the splicedock MCP endpoint answers and agents:check is clean.
 #
 # Off-LAN hosts reach the homelab MCP tools through the public edge
-# (HTTPS + Bearer, see .rulesync/mcp.jsonc); main-host uses its local :8788.
+# (HTTPS + Bearer, see .rulesync/mcp.jsonc); the main host pins its local :8788 via SPLICEDOCK_MCP_URL in ~/.config/kstack/env.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

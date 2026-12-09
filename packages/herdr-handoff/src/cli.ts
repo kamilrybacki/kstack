@@ -84,7 +84,7 @@ Usage:
   herdr-handoff serve [--host 127.0.0.1] [--port 7420] [--token <secret>]
 
 Storage backends (selected in priority order):
-  --database-url <postgres://...>  PostgreSQL (recommended for main-host + laptop)
+  --database-url <postgres://...>  PostgreSQL (recommended for homelab host + laptop)
   --pg-schema <name>               PostgreSQL schema (default: herdr_handoff)
   --url <http://host:port>         Remote HTTP store server
   --token <secret>                 Bearer token for remote HTTP store

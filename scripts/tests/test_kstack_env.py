@@ -1,0 +1,146 @@
+"""Tests for the shared kstack config loader (scripts/lib/kstack_env.py)."""
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import kstack_env  # noqa: E402
+
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL"):
+        monkeypatch.delenv(key, raising=False)
+    path = tmp_path / "kstack" / "env"
+    path.parent.mkdir()
+    return path
+
+
+def test_config_path_follows_xdg(cfg):
+    assert kstack_env.config_path() == cfg
+
+
+def test_parse_file_skips_comments_blanks_and_strips_quotes(cfg):
+    cfg.write_text('# comment\n\nKSTACK_MAIN_HOST=main-host\nexport KSTACK_SPLICEDOCK_URL="https://s.example.invalid/mcp"\nBAD LINE\n')
+    assert kstack_env.load_file() == {
+        "KSTACK_MAIN_HOST": "main-host",
+        "KSTACK_SPLICEDOCK_URL": "https://s.example.invalid/mcp",
+    }
+
+
+def test_env_wins_over_file(cfg, monkeypatch):
+    cfg.write_text("KSTACK_MAIN_HOST=from-file\n")
+    monkeypatch.setenv("KSTACK_MAIN_HOST", "from-env")
+    assert kstack_env.get("KSTACK_MAIN_HOST") == "from-env"
+
+
+def test_file_used_when_env_missing(cfg):
+    cfg.write_text("KSTACK_MAIN_HOST=from-file\n")
+    assert kstack_env.get("KSTACK_MAIN_HOST") == "from-file"
+
+
+def test_missing_optional_returns_none(cfg):
+    assert kstack_env.get("KSTACK_MAIN_HOST", required=False) is None
+
+
+def test_missing_file_is_fine_for_optional(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "nowhere"))
+    monkeypatch.delenv("KSTACK_MAIN_HOST", raising=False)
+    assert kstack_env.get("KSTACK_MAIN_HOST", required=False) is None
+
+
+def test_missing_required_names_key_and_file(cfg):
+    with pytest.raises(kstack_env.MissingConfig) as err:
+        kstack_env.get("KSTACK_SPLICEDOCK_URL")
+    msg = str(err.value)
+    assert "KSTACK_SPLICEDOCK_URL" in msg and str(cfg) in msg
+
+
+def test_empty_value_counts_as_missing(cfg, monkeypatch):
+    monkeypatch.setenv("KSTACK_MAIN_HOST", "  ")
+    assert kstack_env.get("KSTACK_MAIN_HOST", required=False) is None
+
+
+def _load_script(name: str, path: Path):
+    spec = importlib.util.spec_from_loader(name, loader=None)
+    from importlib.machinery import SourceFileLoader
+    loader = SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_claude_home_url_from_kstack_url(cfg):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    assert mod.splicedock_url() == "https://s.example.invalid/mcp?profile=workspace"
+
+
+def test_claude_home_local_override_wins(cfg):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\nSPLICEDOCK_MCP_URL=http://localhost:8788/mcp?profile=default\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    assert mod.splicedock_url() == "http://localhost:8788/mcp?profile=default"
+
+
+def test_render_mcp_fills_placeholder(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    src = tmp_path / "mcp.jsonc"
+    src.write_text((ROOT / ".rulesync" / "mcp.jsonc").read_text())
+    assert mod.render_mcp(str(src), "claudecode") == 0
+    out = src.read_text()
+    assert "${KSTACK_SPLICEDOCK_URL}" not in out
+    assert "https://s.example.invalid/mcp?profile=operator" in out
+    assert "https://s.example.invalid/mcp?profile=workspace" in out
+
+
+def test_headers_edge_host_from_config(cfg, monkeypatch, capsys):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    monkeypatch.setenv("SPLICEDOCK_MCP_TOKEN", "tok")
+    monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "https://s.example.invalid/mcp?profile=workspace")
+    mod = _load_script("splicedock_headers", ROOT / "splicedock" / "splicedock-headers")
+    assert mod.main() == 0
+    assert "Bearer tok" in capsys.readouterr().out
+
+
+def test_headers_refuses_other_host(cfg, monkeypatch):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    monkeypatch.setenv("SPLICEDOCK_MCP_TOKEN", "tok")
+    monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "https://evil.example.invalid/mcp")
+    mod = _load_script("splicedock_headers", ROOT / "splicedock" / "splicedock-headers")
+    assert mod.main() == 1
+
+
+def test_headers_refuses_when_unconfigured(cfg, monkeypatch):
+    monkeypatch.setenv("SPLICEDOCK_MCP_TOKEN", "tok")
+    monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "https://s.example.invalid/mcp")
+    mod = _load_script("splicedock_headers", ROOT / "splicedock" / "splicedock-headers")
+    assert mod.main() == 1
+
+
+def _gen_validate():
+    return _load_script("gen_validate", ROOT / "skills" / "gen-validate" / "gen-validate.py")
+
+
+def test_gen_validate_base_from_kstack(cfg, monkeypatch):
+    monkeypatch.delenv("LITELLM_BASE_URL", raising=False)
+    monkeypatch.delenv("KSTACK_LITELLM_URL", raising=False)
+    cfg.write_text("KSTACK_LITELLM_URL='http://10.0.0.60:30400/'\n")
+    assert _gen_validate().default_base() == "http://10.0.0.60:30400/v1"
+
+
+def test_gen_validate_explicit_base_wins(cfg, monkeypatch):
+    cfg.write_text("KSTACK_LITELLM_URL=http://10.0.0.60:30400\n")
+    monkeypatch.setenv("LITELLM_BASE_URL", "https://llm.example.invalid/v1")
+    assert _gen_validate().default_base() == "https://llm.example.invalid/v1"
+
+
+def test_gen_validate_no_base_configured(cfg, monkeypatch):
+    monkeypatch.delenv("LITELLM_BASE_URL", raising=False)
+    monkeypatch.delenv("KSTACK_LITELLM_URL", raising=False)
+    assert _gen_validate().default_base() == ""

@@ -1,7 +1,7 @@
 ---
 root: true
 targets: ["claudecode", "codexcli"]
-description: "optimAIzr: token-spend analysis of this agent's own Claude Code / Codex logs (local agents on main-host)"
+description: "optimAIzr: token-spend analysis of this agent's own Claude Code / Codex logs (local agents on the main host)"
 globs: ["**/*"]
 ---
 

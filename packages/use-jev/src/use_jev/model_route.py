@@ -287,7 +287,7 @@ def route_task(
 
     questions = dict(MODEL_QUESTIONS)
     if not host_rule:
-        questions["host"] = host_route.QUESTION
+        questions["host"] = host_route.host_question()
 
     state = {
         "task": clean_task,
@@ -311,7 +311,7 @@ def route_task(
             host_rule[0], current_host=current_host, source="rule", reason=host_rule[1]
         )
     else:
-        picked_host, host_reason = host_route.pick_host(probs.get("host", {}))
+        picked_host, host_reason = host_route.pick_host(probs.get("host", {}), host_route.main_host())
         host_decision = host_route.format_result(
             picked_host,
             current_host=current_host,

@@ -2,9 +2,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BeadsPort, HandoffPort, Issue, Route, RouterPort, Target } from "./ports.js";
+import { type KstackConfigSource, requireKstackValue } from "./kstack-config.js";
 
-export const DEFAULT_SPLICEDOCK_URL =
-  "https://splicedock-mcp.example.invalid/mcp?profile=workspace";
+/**
+ * Splicedock MCP endpoint. WORK_SPLICEDOCK_URL (full URL) wins; otherwise
+ * KSTACK_SPLICEDOCK_URL (base URL, no query) plus `?profile=workspace`.
+ */
+export function resolveSplicedockUrl(src: KstackConfigSource = {}): string {
+  const override = (src.env ?? process.env).WORK_SPLICEDOCK_URL?.trim();
+  if (override) return override;
+  return `${requireKstackValue("KSTACK_SPLICEDOCK_URL", src)}?profile=workspace`;
+}
 
 export function resolveToken(): string {
   if (process.env.SPLICEDOCK_MCP_TOKEN?.trim()) return process.env.SPLICEDOCK_MCP_TOKEN.trim();
@@ -20,7 +28,7 @@ export function resolveToken(): string {
 /** Minimal MCP-over-HTTP tool caller for Splicedock. */
 export class SplicedockClient {
   constructor(
-    private readonly url: string = process.env.WORK_SPLICEDOCK_URL ?? DEFAULT_SPLICEDOCK_URL,
+    private readonly url: string = resolveSplicedockUrl(),
     private readonly token: string = resolveToken(),
     private readonly timeoutMs = 30_000,
   ) {}

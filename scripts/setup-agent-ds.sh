@@ -2,7 +2,7 @@
 # Set up the isolated WSL account `agent-ds` for a third-party (DeepSeek) agent harness.
 # Run on the laptop as your normal sudo user, with the WireGuard tunnel up:
 #   bash scripts/setup-agent-ds.sh
-# Idempotent: safe to re-run. Secrets go straight from Vault (via main-host) into
+# Idempotent: safe to re-run. Secrets go straight from Vault (via the main host) into
 # agent-ds files and are never printed.
 #
 # What agent-ds gets: Claude Code pointed at the homelab LiteLLM (DeepSeek-only key,
@@ -11,11 +11,15 @@
 # splicedock token.
 set -euo pipefail
 
-LW="${AGENT_DS_LW:-user@10.0.0.111}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/kstack-env.sh
+source "$here/lib/kstack-env.sh"
+# Site values come from the env or ~/.config/kstack/env (config/kstack.env.example).
+LW="${AGENT_DS_LW:-$(kstack_get KSTACK_LW_SSH)}"
 AGENT="agent-ds"
 AH="/home/${AGENT}"
-LITELLM_URL="${AGENT_DS_LITELLM_URL:-http://10.0.0.60:30400}"
-MCP_URL="${AGENT_DS_MCP_URL:-https://splicedock-mcp.example.invalid/mcp}"
+LITELLM_URL="${AGENT_DS_LITELLM_URL:-$(kstack_get KSTACK_LITELLM_URL)}"
+MCP_URL="${AGENT_DS_MCP_URL:-$(kstack_get KSTACK_SPLICEDOCK_URL)}"
 MODEL="deepseek/deepseek-chat"
 
 step() { printf '\n== %s ==\n' "$*"; }
@@ -37,7 +41,7 @@ step "preflight"
 sudo -v
 command -v jq >/dev/null || sudo apt-get install -y jq
 command -v curl >/dev/null || sudo apt-get install -y curl
-ssh -o BatchMode=yes -o ConnectTimeout=8 "$LW" true || die "cannot ssh to main-host; is the WireGuard tunnel up?"
+ssh -o BatchMode=yes -o ConnectTimeout=8 "$LW" true || die "cannot ssh to ${LW}; is the WireGuard tunnel up?"
 curl -fsS -m8 "${LITELLM_URL}/health/liveliness" >/dev/null || die "LiteLLM unreachable at ${LITELLM_URL}"
 echo "tunnel, ssh and LiteLLM ok"
 

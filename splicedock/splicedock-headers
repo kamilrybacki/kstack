@@ -4,15 +4,16 @@
 Claude Code runs this before connecting and passes the server URL in
 CLAUDE_CODE_MCP_SERVER_URL. It prints a JSON object of HTTP headers:
 
-- localhost (the main-host :8788 aggregator): `{}`. That proxy rejects ANY
+- localhost (the main host's :8788 aggregator): `{}`. That proxy rejects ANY
   Authorization header (400 invalid_profile_token / 401), so none is sent.
-- the splicedock edge host: `{"Authorization": "Bearer <token>"}`, the token
+- the splicedock edge host (the host of KSTACK_SPLICEDOCK_URL, from the env or
+  ~/.config/kstack/env): `{"Authorization": "Bearer <token>"}`, the token
   taken from $SPLICEDOCK_MCP_TOKEN or ~/.config/splicedock/token (written by
   splicedock-token-sync). A per-profile file ~/.config/splicedock/token-<profile>
   (profile from the URL's ?profile=) takes precedence, so each MCP server can
   carry its own labelled profile token.
-- any other host: refuse, so a redirected SPLICEDOCK_MCP_URL can never
-  receive the token.
+- any other host, or no edge configured: refuse, so a redirected
+  SPLICEDOCK_MCP_URL can never receive the token.
 
 The token value is never written to stderr.
 """
@@ -23,7 +24,9 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-EDGE_HOST = "splicedock-mcp.example.invalid"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "lib"))
+import kstack_env  # noqa: E402
+
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -75,7 +78,10 @@ def main() -> int:
     if host in LOCAL_HOSTS:
         print("{}")
         return 0
-    if host != EDGE_HOST or parts.scheme != "https":
+    edge = kstack_env.get("KSTACK_SPLICEDOCK_URL", required=False)
+    if not edge:
+        return fail(f"KSTACK_SPLICEDOCK_URL is not set (env or {kstack_env.config_path()})")
+    if host != (urlsplit(edge).hostname or "").lower() or parts.scheme != "https":
         return fail(f"refusing to send a token to {parts.scheme}://{host or '?'}")
 
     profile = (parse_qs(parts.query).get("profile") or [""])[0]

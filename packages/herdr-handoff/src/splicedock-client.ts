@@ -17,11 +17,9 @@ import {
 } from "./auto-discover.js";
 import type { HookPayload } from "./auto-takeover.js";
 import { resolveHcBin } from "./hc-bridge.js";
+import { type KstackConfigSource, requireKstackValue } from "./kstack-config.js";
 import { defaultStateDir } from "./store.js";
 import type { ProviderKind, ThreadRun } from "./types.js";
-
-export const DEFAULT_SPLICEDOCK_URL =
-  "https://splicedock-mcp.example.invalid/mcp?profile=workspace";
 
 export function resolveSplicedockToken(): string | null {
   if (process.env.SPLICEDOCK_MCP_TOKEN?.trim()) {
@@ -40,12 +38,15 @@ export function resolveSplicedockToken(): string | null {
   return null;
 }
 
-export function resolveSplicedockUrl(): string {
-  return (
-    process.env.HERDR_HANDOFF_SPLICEDOCK_URL ||
-    process.env.SPLICEDOCK_MCP_URL ||
-    DEFAULT_SPLICEDOCK_URL
-  );
+/**
+ * Splicedock MCP endpoint. HERDR_HANDOFF_SPLICEDOCK_URL or SPLICEDOCK_MCP_URL (full URLs)
+ * win; otherwise KSTACK_SPLICEDOCK_URL (base URL, no query) plus `?profile=workspace`.
+ */
+export function resolveSplicedockUrl(src: KstackConfigSource = {}): string {
+  const env = src.env ?? process.env;
+  const override = env.HERDR_HANDOFF_SPLICEDOCK_URL || env.SPLICEDOCK_MCP_URL;
+  if (override) return override;
+  return `${requireKstackValue("KSTACK_SPLICEDOCK_URL", src)}?profile=workspace`;
 }
 
 interface SyncedCache {
@@ -333,7 +334,7 @@ export class SplicedockHookClient {
 
   /**
    * Notify a supervisor `hc` terminal when a child agent completes a turn.
-   * Uses Splicedock `herdr__run` (`hc send`) so it works across hosts (laptop -> main-host),
+   * Uses Splicedock `herdr__run` (`hc send`) so it works across hosts (laptop -> homelab host),
    * falling back to local `hc send`. Always fail-open.
    */
   async notifyParent(params: {

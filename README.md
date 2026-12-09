@@ -22,6 +22,7 @@ so `git log -- packages/use-jev` and `git blame` still work.
 | `packages/herdr-work/` | `work`: deterministic task orchestrator (Beads queue, use-jev routing, herdr dispatch). TypeScript. |
 | `packages/herdr-handoff/` | Thread handoff between harnesses over herdr; CLI, hooks and MCP server. TypeScript. |
 | `packages/use-jev/` | MCP server that turns Jev typed decisions into routing (model, host, context, sensitivity). Python, runs in-cluster. |
+| `config/` | `kstack.env.example`: the site config keys. Real values live outside the repo. |
 | `scripts/` | Bootstrap, sync, check and install scripts. |
 
 ## Install on a new machine
@@ -29,6 +30,8 @@ so `git log -- packages/use-jev` and `git blame` still work.
 ```bash
 git clone https://github.com/kamilrybacki/kstack ~/Code/kstack
 cd ~/Code/kstack
+mkdir -p ~/.config/kstack && cp config/kstack.env.example ~/.config/kstack/env
+$EDITOR ~/.config/kstack/env  # fill in your hosts and URLs
 npm run agents:bootstrap      # prerequisites, plugins, graft, jev, rules, MCP, hooks, secrets
 npm run packages:install      # build herdr-work + herdr-handoff, link `work`, user systemd units
 ```
@@ -42,6 +45,16 @@ npm run agents:sync     # render rules + MCP, copy skills and claude-home
 npm run hooks:sync      # apply hooks/registry.json to every harness
 npm run agents:check    # verify live files match the repo
 ```
+
+## Site config
+
+The repo shows the structure; the values of one site live in
+`${XDG_CONFIG_HOME:-~/.config}/kstack/env` (`KEY=VALUE`). An environment variable of
+the same name wins. A missing required key stops the tool with an error that names
+the key and the file. Keys are listed in `config/kstack.env.example`. Readers:
+`scripts/lib/kstack_env.py`, `scripts/lib/kstack-env.sh`, and a `kstack-config`
+module in each package. The herdr-work systemd unit loads the file with
+`EnvironmentFile=`. In-cluster `use-jev` needs `KSTACK_MAIN_HOST` in its Deployment.
 
 Secrets never live here. Tokens come from Vault at bootstrap time, or from the
 command `bootstrap` prints when Vault is not reachable.

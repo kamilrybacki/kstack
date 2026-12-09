@@ -29,7 +29,7 @@ at the harness's high-frequency decision points.
 - **Audit log.** Every decision goes to `~/.local/state/jev/decisions.jsonl`
   (redacted, command truncated to 300 chars).
 
-## Install (main-host / any workstation)
+## Install (main host / any workstation)
 
 ```bash
 ./jev/install.sh        # symlinks bin + fragments, registers hooks (backs up configs)

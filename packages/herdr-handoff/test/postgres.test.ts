@@ -194,7 +194,7 @@ describe("PostgresThreadStore", () => {
         initialProvider: "claude",
       });
 
-      // Turn 1 (Claude on main-host)
+      // Turn 1 (Claude on homelab host)
       const r1 = await orch.sendTurn({
         threadId: thread.id,
         provider: "claude",
@@ -214,7 +214,7 @@ describe("PostgresThreadStore", () => {
       assert.equal(r2.handoff?.delivery.status, "delivered");
       assert.equal(r2.thread.sessions.codex.deliveredUpToOrdinal, 2);
 
-      // Turn 3 (Claude back on main-host -> delta ONLY of run 2)
+      // Turn 3 (Claude back on homelab host -> delta ONLY of run 2)
       const r3 = await orch.sendTurn({
         threadId: thread.id,
         provider: "claude",

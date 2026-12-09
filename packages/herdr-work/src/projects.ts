@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
+import { type KstackConfigSource, readKstackValue } from "./kstack-config.js";
 
 export interface ProjectEntry {
   name: string;
@@ -8,28 +9,40 @@ export interface ProjectEntry {
   source: "nas" | "local" | "hc";
 }
 
-function defaultRoots(): Array<{ dir: string; source: "nas" | "local" }> {
-  const roots: Array<{ dir: string; source: "nas" | "local" }> = [];
-  const envRoots = process.env.WORK_PROJECT_ROOTS;
+export type ProjectRoot = { dir: string; source: "nas" | "local" };
+
+/**
+ * Project roots to scan. WORK_PROJECT_ROOTS (colon-separated) replaces the defaults; a root
+ * is "nas" when it sits under KSTACK_NAS_CODE_ROOT. Without KSTACK_NAS_CODE_ROOT the NAS
+ * root is skipped entirely.
+ */
+export function projectRoots(src: KstackConfigSource = {}): ProjectRoot[] {
+  const env = src.env ?? process.env;
+  const nasRoot = readKstackValue("KSTACK_NAS_CODE_ROOT", src);
+  const nas = nasRoot ? resolve(nasRoot) : undefined;
+  const isNas = (dir: string) => nas !== undefined && (dir === nas || dir.startsWith(nas + sep));
+  const roots: ProjectRoot[] = [];
+  const envRoots = env.WORK_PROJECT_ROOTS;
   if (envRoots) {
     for (const r of envRoots.split(":").filter(Boolean)) {
-      roots.push({ dir: resolve(r), source: r.includes("nas") ? "nas" : "local" });
+      const dir = resolve(r);
+      roots.push({ dir, source: isNas(dir) ? "nas" : "local" });
     }
     return roots;
   }
-  roots.push({ dir: "/mnt/nas/code", source: "nas" });
+  if (nas) roots.push({ dir: nas, source: "nas" });
   roots.push({ dir: join(homedir(), "Code"), source: "local" });
   return roots;
 }
 
 /**
- * Scan known project roots (/mnt/nas/code, ~/Code) for project directories
+ * Scan known project roots (KSTACK_NAS_CODE_ROOT, ~/Code) for project directories
  * (preferring git repos / non-hidden folders), deduplicated by resolved path.
  */
 export function discoverProjects(extraCwds: string[] = []): ProjectEntry[] {
   const byPath = new Map<string, ProjectEntry>();
 
-  for (const { dir, source } of defaultRoots()) {
+  for (const { dir, source } of projectRoots()) {
     if (!existsSync(dir)) continue;
     let entries: string[];
     try {

@@ -9,6 +9,10 @@ Splicedock clients, plus the herdr and use-jev packages. Public repo.
 
 - **Public repo.** Never commit secrets, tokens, internal hostnames with credentials,
   or private email addresses. Secrets come from Vault at runtime.
+- **No site values.** Real hostnames, IPs, domains, SSH targets and mount paths go in
+  `~/.config/kstack/env`, never in the repo. Code reads them through the kstack config
+  readers; tests and docs use fixtures (`main-host`, `*.example.invalid`, `10.0.0.x`,
+  `/mnt/nas/code`). Add every new key to `config/kstack.env.example`.
 - **Live config.** Symlinks in `~/.local/bin`, `~/.config/jev/fragments`, user systemd
   units and hook commands in `~/.claude/settings.json` point into this checkout at
   `~/Code/kstack`. Moving or renaming a file can break a running harness. Grep
@@ -21,7 +25,7 @@ Splicedock clients, plus the herdr and use-jev packages. Public repo.
   state dir with that name are kept on purpose: renaming them orphans installed hooks.
 - **Packages** are independent. Run each package's tests from its own directory:
   `packages/use-jev`: `uv run ruff check src tests && uv run pytest -q`;
-  `packages/herdr-*`: `npm test`; root: `python3 -m pytest -q jev/tests`.
+  `packages/herdr-*`: `npm test`; root: `python3 -m pytest -q jev/tests scripts/tests`.
 - **Releases** are tags with a package prefix (`use-jev-v0.1.3`). A bare `v*` tag
   builds nothing.
 - Conventional commits. Never push to `main` without being asked.

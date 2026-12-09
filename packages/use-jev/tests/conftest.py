@@ -4,6 +4,8 @@ import pytest
 
 from use_jev import client
 
+TEST_MAIN_HOST = "main-host"
+
 
 class FakeJev:
     def __init__(self) -> None:
@@ -15,6 +17,20 @@ class FakeJev:
         if self.handler is not None:
             return self.handler(state, questions)
         return {}
+
+
+@pytest.fixture(autouse=True)
+def isolated_kstack_config(tmp_path, monkeypatch):
+    """Never read the real ~/.config: point XDG at an empty tmp dir and clear the env var."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("KSTACK_MAIN_HOST", raising=False)
+    return tmp_path / "xdg" / "kstack" / "env"
+
+
+@pytest.fixture()
+def main_host(monkeypatch) -> str:
+    monkeypatch.setenv("KSTACK_MAIN_HOST", TEST_MAIN_HOST)
+    return TEST_MAIN_HOST
 
 
 @pytest.fixture()

@@ -22,7 +22,7 @@ export interface HttpThreadStoreOptions {
 /**
  * Remote HTTP+JSON client implementing `ThreadStoreBackend`.
  * Lets agents on a laptop (or another machine) share the exact same SQLite WAL
- * thread store hosted on `main-host` via `herdr-handoff serve`.
+ * thread store hosted on homelab host via `herdr-handoff serve`.
  */
 export class HttpThreadStore implements ThreadStoreBackend {
   private readonly baseUrl: string;

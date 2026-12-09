@@ -6,16 +6,17 @@
   //
   // splicedock is reached two ways, chosen per host:
   //   - any machine (laptop, off-LAN too): the public edge
-  //     https://splicedock-mcp.<domain>/mcp (Cloudflare -> Caddy -> in-cluster
+  //     ${KSTACK_SPLICEDOCK_URL} (Cloudflare -> Caddy -> in-cluster
   //     splicedock, profile `workspace`). It needs `Authorization: Bearer`; the
   //     `splicedock-headers` headersHelper (splicedock/, linked into ~/.local/bin)
   //     adds it from ~/.config/splicedock/token (filled by splicedock-token-sync).
-  //   - main-host: the local aggregator on :8788 (profile `default` = all tools; it
+  //   - the main host: the local aggregator on :8788 (profile `default` = all tools; it
   //     REJECTS any Authorization header, so the helper sends none to localhost).
   // agents:sync never generates from this file directly: scripts/lib/stage-mcp.sh
-  // copies it and `claude-home.py render-mcp` pins the splicedock line to this
-  // host's URL (claude-home/hosts/<hostname>.json `splicedockUrl`, env
-  // SPLICEDOCK_MCP_URL, else the edge below). Codex has no headersHelper, so it
+  // copies it and `claude-home.py render-mcp` fills ${KSTACK_SPLICEDOCK_URL}
+  // and pins the splicedock line to this host's URL: SPLICEDOCK_MCP_URL (env or
+  // ~/.config/kstack/env), else the edge with profile `workspace`. Real values
+  // live only in ~/.config/kstack/env (see config/kstack.env.example). Codex has no headersHelper, so it
   // gets bearer_token_env_var = SPLICEDOCK_MCP_TOKEN (export it in your shell rc).
   // Keep the splicedock entry on ONE line — render-mcp matches it.
   //
@@ -24,7 +25,7 @@
   "mcpServers": {
     "graft": { "command": "graft", "args": ["mcp"] },
     "jcodemunch": { "command": "uvx", "args": ["--from", "jcodemunch-mcp==1.108.401", "jcodemunch-mcp"] },
-    "splicedock-operator": { "targets": ["claudecode"], "type": "http", "url": "https://splicedock-mcp.example.invalid/mcp?profile=operator", "headersHelper": "splicedock-headers" },
-    "splicedock": { "type": "http", "url": "https://splicedock-mcp.example.invalid/mcp?profile=workspace", "headersHelper": "splicedock-headers" }
+    "splicedock-operator": { "targets": ["claudecode"], "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=operator", "headersHelper": "splicedock-headers" },
+    "splicedock": { "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=workspace", "headersHelper": "splicedock-headers" }
   }
 }

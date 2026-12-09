@@ -82,7 +82,7 @@ implement, consolidate and fix. Reviewers never edit files. Never merge.
 
 ## Notes
 
-- Install: `bash scripts/agents-sync.sh` on each host (main-host and the WSL laptop).
+- Install: `bash scripts/agents-sync.sh` on each host (the main host and the WSL laptop).
   That copies this skill to `~/.claude/skills/cross-review` and the `reviewer` agent to
   `~/.config/opencode/agent/`. Restart the OpenCode thread after syncing.
 - Reviewer B needs `opencode agent list` to show `reviewer`. Otherwise it is skipped.

@@ -77,15 +77,18 @@ registered only when `jcodemunch-mcp` is on PATH.
 ## MCP: one config, any host
 
 `.rulesync/mcp.jsonc` points the `splicedock` server at the public edge
-(`https://splicedock-mcp.<domain>/mcp?profile=workspace`). Before rulesync runs,
+(`${KSTACK_SPLICEDOCK_URL}?profile=workspace`). Before rulesync runs,
 `scripts/lib/stage-mcp.sh` copies `.rulesync/` to a temp dir and
-`claude-home.py render-mcp` rewrites that one line per host and agent:
+`claude-home.py render-mcp` fills `${KSTACK_SPLICEDOCK_URL}` and rewrites that
+one line per host and agent. Values come from the env or `~/.config/kstack/env`
+(see `config/kstack.env.example`); the repo holds none:
 
-- URL: `$SPLICEDOCK_MCP_URL`, else `claude-home/hosts/<hostname -s>.json`
-  (`splicedockUrl`), else the edge. main-host's overlay pins `http://localhost:8788/mcp?profile=default`.
+- URL: `SPLICEDOCK_MCP_URL` (env or kstack env file), else the edge. The main
+  host sets `SPLICEDOCK_MCP_URL=http://localhost:8788/mcp?profile=default` in
+  its own `~/.config/kstack/env`.
 - Claude Code: `headersHelper: splicedock-headers`. The helper sends `{}` to
   localhost (`:8788` rejects any Authorization header), a Bearer token to the
-  edge host only, and refuses every other host.
+  edge host only (the host of `KSTACK_SPLICEDOCK_URL`), and refuses every other host.
 - Codex: `bearer_token_env_var = "SPLICEDOCK_MCP_TOKEN"` for https URLs only.
   Export it in your shell rc from `~/.config/splicedock/token`.
 
@@ -95,7 +98,7 @@ Gotchas: rulesync `-g` replaces each MCP server entry as a whole (stale fields
 vanish), and passes unknown keys such as `bearer_token_env_var` through to Codex.
 Claude Code runs a `headersHelper` only in a trusted workspace — accept the
 trust dialog. The `workspace` profile has no lightpanda, silverbullet or codex
-tools; those exist only on main-host's local aggregator.
+tools; those exist only on the main host's local aggregator.
 
 ## Bare-install contract
 

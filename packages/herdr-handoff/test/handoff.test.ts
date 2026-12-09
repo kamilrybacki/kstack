@@ -337,7 +337,7 @@ describe("herdr-handoff MVP (SQLite WAL + Remote HTTP)", () => {
       const unauthStore = new HttpThreadStore({ baseUrl: url });
       await assert.rejects(() => unauthStore.list(), /Unauthorized/);
 
-      // Authorized remote client (simulating laptop agent connecting to main-host)
+      // Authorized remote client (simulating laptop agent connecting to homelab host)
       const remoteStore = new HttpThreadStore({
         baseUrl: url,
         token: "test-secret-token",
@@ -354,7 +354,7 @@ describe("herdr-handoff MVP (SQLite WAL + Remote HTTP)", () => {
         laptopCodex,
       ]);
 
-      // Turn 1 on main-host (local SQLite)
+      // Turn 1 on homelab host (local SQLite)
       const thread = await sqlite.create({
         cwd: dir,
         initialProvider: "claude",
@@ -362,10 +362,10 @@ describe("herdr-handoff MVP (SQLite WAL + Remote HTTP)", () => {
       await localOrch.sendTurn({
         threadId: thread.id,
         provider: "claude",
-        prompt: "Work started on main-host",
+        prompt: "Work started on homelab host",
       });
 
-      // Turn 2 on laptop (remote HTTP client -> main-host SQLite)
+      // Turn 2 on laptop (remote HTTP client -> homelab host SQLite)
       const laptopTurn = await laptopOrch.sendTurn({
         threadId: thread.id,
         provider: "codex",
@@ -378,11 +378,11 @@ describe("herdr-handoff MVP (SQLite WAL + Remote HTTP)", () => {
       });
       assert.equal(laptopTurn.handoff?.delivery.status, "delivered");
 
-      // Turn 3 back on main-host -> receives ONLY delta (run 2 from laptop)
+      // Turn 3 back on homelab host -> receives ONLY delta (run 2 from laptop)
       const backLocal = await localOrch.sendTurn({
         threadId: thread.id,
         provider: "claude",
-        prompt: "Finish on main-host",
+        prompt: "Finish on homelab host",
       });
       assert.equal(backLocal.handoff?.strategy, "delta_since_target_last_seen");
       assert.deepEqual(backLocal.handoff?.coveredRunOrdinals, {

@@ -14,3 +14,4 @@ graft/
 .env.*
 *.pem
 *.key
+config/kstack.env

@@ -67,10 +67,10 @@ def choose_host(
     files: list[str] | None = None,
     current_host: str = "laptop",
 ) -> dict[str, Any]:
-    """Decide whether a task should execute on `main-host` (inside homelab Linux) or `laptop` (Windows).
+    """Decide whether a task should execute on the homelab Linux host (`KSTACK_MAIN_HOST`) or `laptop` (Windows).
 
     Returns target `host`, whether it requires remote execution (`remote`), the
-    Herdr launch prefix (`hc run --bg` vs `hc run --bg --on main-host`), and probabilities.
+    Herdr launch prefix (`hc run --bg` vs `hc run --bg --on <main host>`), and probabilities.
     """
     return host_route.choose_host(task, files=files, current_host=current_host)
 
@@ -85,7 +85,7 @@ def route_task(
     history: str = "none",
     budget_pressure: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Batched 1-shot routing: decides model, execution host (laptop vs main-host), and sensitivity in one Jev call.
+    """Batched 1-shot routing: decides model, execution host (laptop vs the homelab main host), and sensitivity in one Jev call.
 
     Prefer this over calling choose_model + choose_host separately when dispatching a task via Herdr.
     Returns `target`, `fallback`, `review`, `escalate`, `host`, `host_routing`, `herdr_command` (template launch, no model), `agent_argv` and `herdr_command_routed` (raw argv with the routed model and effort; the caller must supply the env the template sets).

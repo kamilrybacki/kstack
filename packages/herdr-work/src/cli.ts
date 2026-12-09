@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { delegate } from "./delegate.js";
 import { HcCli, resolveHc } from "./hc.js";
+import { resolveMainHost } from "./kstack-config.js";
 import {
   decodeDescription,
   loadPreferredProvider,
@@ -44,8 +45,9 @@ const HELP = `work - one entry point for orchestrating agent work
         for it, as a child of the calling terminal ($HC_TERMINAL_ID), so
         \`hc wait --children\` covers it. Prints JSON {address, provider, model, effort}.
 
-Env: WORK_HOST (default main-host), WORK_PARENT (default orch), WORK_MAX (3),
-     WORK_ATTEMPTS (3), SPLICEDOCK_MCP_TOKEN or ~/.config/splicedock/token`;
+Env: WORK_HOST (default: KSTACK_MAIN_HOST), WORK_PARENT (default orch), WORK_MAX (3),
+     WORK_ATTEMPTS (3), KSTACK_SPLICEDOCK_URL, SPLICEDOCK_MCP_TOKEN or ~/.config/splicedock/token.
+     KSTACK_* keys also read from ~/.config/kstack/env (env wins)`;
 
 function parseArgs(argv: string[]) {
   const pos: string[] = [];
@@ -71,7 +73,7 @@ function build(over: Partial<OrchestratorConfig> = {}) {
   const cfg: OrchestratorConfig = {
     maxParallel: Number(process.env.WORK_MAX ?? 3),
     maxAttempts: Number(process.env.WORK_ATTEMPTS ?? 3),
-    currentHost: process.env.WORK_HOST ?? "main-host",
+    currentHost: resolveMainHost(),
     promptReadyWaitMs: Number(process.env.WORK_PROMPT_WAIT_MS ?? 8000),
     ...over,
   };
@@ -223,7 +225,7 @@ async function main(): Promise<void> {
       throw new Error('Usage: work delegate "<subtask>" --parent TASK_ID [--cwd DIR] [--name N]');
     const sd = new SplicedockClient();
     const res = await delegate(
-      { router: new UseJevRouter(sd), hc: new HcCli(), currentHost: process.env.WORK_HOST ?? "main-host" },
+      { router: new UseJevRouter(sd), hc: new HcCli(), currentHost: resolveMainHost() },
       {
         text,
         parentTask: flags.parent,

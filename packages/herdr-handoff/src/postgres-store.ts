@@ -236,7 +236,7 @@ function mapHandoff(row: QueryResultRow): ContextHandoffRecord {
 
 /**
  * Multi-host PostgreSQL store backend for `herdr-handoff`.
- * Allows agents on both `main-host` and a laptop to share logical threads,
+ * Allows agents on both homelab host and a laptop to share logical threads,
  * per-session cursors, and delta handoffs concurrently with ACID transactions
  * and row-level locking (`SELECT ... FOR UPDATE`), without needing an extra HTTP daemon.
  */

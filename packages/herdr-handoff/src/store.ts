@@ -117,7 +117,7 @@ export interface ImportRunsInput {
 
 /**
  * Storage backend abstraction implemented by both:
- * - `SqliteThreadStore` (local SQLite WAL on main-host, indexed queries + ACID transactions)
+ * - `SqliteThreadStore` (local SQLite WAL on homelab host, indexed queries + ACID transactions)
  * - `HttpThreadStore` (remote HTTP+JSON client for agents on the laptop)
  */
 export interface ThreadStoreBackend {

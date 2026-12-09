@@ -30,7 +30,33 @@ try:
 except ImportError:
     sensitivity = None
 
-DEFAULT_BASE = "http://10.0.0.60:30400/v1"  # override with LITELLM_BASE_URL
+
+
+def kstack_value(key: str) -> str:
+    """Env first, then ${XDG_CONFIG_HOME:-~/.config}/kstack/env (KEY=VALUE).
+    Inline copy of scripts/lib/kstack_env.py: skills are copied, not linked."""
+    val = os.environ.get(key, "").strip()
+    if val:
+        return val
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    try:
+        with open(os.path.join(base, "kstack", "env")) as fh:
+            for line in fh:
+                k, sep, v = line.strip().removeprefix("export ").partition("=")
+                if sep and k.strip() == key:
+                    val = v.strip().strip("\"'")
+    except OSError:
+        pass
+    return val
+
+
+def default_base() -> str:
+    """LITELLM_BASE_URL, else KSTACK_LITELLM_URL + /v1. No baked-in host."""
+    explicit = os.environ.get("LITELLM_BASE_URL", "").strip()
+    if explicit:
+        return explicit
+    root = kstack_value("KSTACK_LITELLM_URL")
+    return f"{root.rstrip('/')}/v1" if root else ""
 DEFAULT_GEN = "deepseek/deepseek-chat"
 DEFAULT_JUDGE_A = "deepseek/deepseek-chat"
 DEFAULT_JUDGE_B = "groq/gpt-oss-120b"
@@ -51,7 +77,7 @@ def parse_args(argv):
     p.add_argument("--generator", default=DEFAULT_GEN)
     p.add_argument("--judge-a", default=DEFAULT_JUDGE_A)
     p.add_argument("--judge-b", default=DEFAULT_JUDGE_B)
-    p.add_argument("--base-url", default=os.environ.get("LITELLM_BASE_URL", DEFAULT_BASE))
+    p.add_argument("--base-url", default=default_base())
     p.add_argument("--key-env", default="LITELLM_GEN_KEY")
     p.add_argument("--vault-path", default="secret/homelab/litellm/gen-validate")
     p.add_argument("--vault-field", default="api_key")
@@ -72,6 +98,9 @@ def parse_args(argv):
     for m in (a.generator, a.judge_a, a.judge_b):
         if m.lower().startswith("opencode-go/") or "opencode" in a.base_url.lower():
             die(2, f"refusing {m}: OpenCode Go is not for bulk data; use LiteLLM")
+    if not a.base_url:
+        die(2, "no LiteLLM base URL: pass --base-url, or set LITELLM_BASE_URL or "
+               "KSTACK_LITELLM_URL (env or ~/.config/kstack/env)")
     # Parse rather than prefix-match: "HTTP://" or a bare host must not slip past.
     u = urllib.parse.urlsplit(a.base_url)
     scheme, host = u.scheme.lower(), (u.hostname or "").lower()

@@ -89,9 +89,19 @@ node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js resolve demo-thread <h
 node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js resolve demo-thread <handoffId> --as unsent
 ```
 
+## Konfiguracja
+
+Splicedock URL czyta się z env, a gdy go brakuje, z pliku `${XDG_CONFIG_HOME:-~/.config}/kstack/env` (format `KEY=VALUE`, komentarze `#`):
+
+| Klucz | Znaczenie |
+|-------|-----------|
+| `KSTACK_SPLICEDOCK_URL` | bazowy URL Splicedock (`?profile=workspace` dopisywane automatycznie) |
+
+Nadpisania specyficzne dla pakietu (mają pierwszeństwo): `HERDR_HANDOFF_SPLICEDOCK_URL`, `SPLICEDOCK_MCP_URL`. Brak wymaganego klucza kończy się błędem wskazującym nazwę klucza i plik.
+
 ## Zmienne środowiskowe
 
-- `HERDR_HANDOFF_DATABASE_URL` — connection string do PostgreSQL (rekomendowany backend wielohostowy dla `main-host` + laptopa)
+- `HERDR_HANDOFF_DATABASE_URL` — connection string do PostgreSQL (rekomendowany backend wielohostowy dla homelab host + laptopa)
 - `HERDR_HANDOFF_PG_SCHEMA` — nazwa schematu PostgreSQL (domyślnie `herdr_handoff`, tworzony automatycznie przy pierwszym użyciu)
 - `HERDR_HANDOFF_STATE_DIR` — lokalny katalog fallbackowej bazy SQLite WAL (domyślnie `~/.local/state/herdr-handoff/handoff.db`)
 - `HERDR_HANDOFF_URL` — opcjonalny adres zdalnego serwera HTTP store
@@ -100,12 +110,12 @@ node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js resolve demo-thread <h
 - `HERDR_HANDOFF_CLAUDE_BIN` — binarka Claude Code (domyślnie `claude`)
 - `HERDR_HANDOFF_CODEX_BIN` — binarka Codex CLI (domyślnie `codex`)
 
-## Store PostgreSQL (współdzielony między `main-host` i laptopem)
+## Store PostgreSQL (współdzielony między homelab host i laptopem)
 
 Gdy ustawione jest `HERDR_HANDOFF_DATABASE_URL` (lub flaga `--database-url`), `herdr-handoff` używa `PostgresThreadStore`:
 - automatycznie tworzy odizolowany schemat `herdr_handoff` z tabelami `threads`, `provider_sessions`, `runs`, `run_items`, `handoffs` oraz indeksami `(thread_id, ordinal)`,
 - używa transakcji ACID z blokadą na wierszu wątku (`SELECT ... FOR UPDATE`) oraz monotonicznego `GREATEST(...)` dla kursorów dostarczenia,
-- nie wymaga żadnego dodatkowego demona HTTP ani współdzielenia pliku SQLite po NFS — wystarczy ustawić ten sam `HERDR_HANDOFF_DATABASE_URL` na `main-host` i na laptopie:
+- nie wymaga żadnego dodatkowego demona HTTP ani współdzielenia pliku SQLite po NFS — wystarczy ustawić ten sam `HERDR_HANDOFF_DATABASE_URL` na homelab host i na laptopie:
 
 ```bash
 export HERDR_HANDOFF_DATABASE_URL="postgres://<user>:<pass>@<pg-host>:5432/<db>"
@@ -120,7 +130,7 @@ Gdy `HERDR_HANDOFF_DATABASE_URL` nie jest ustawione, narzędzie automatycznie ko
 Zamiast ręcznego `init` / `sync` / `switch`, `herdr-handoff` działa automatycznie w oparciu o katalog roboczy (`cwd`) i natywne hooki **`UserPromptSubmit`** + **`Stop`** (wspierane zarówno przez `~/.claude/settings.json`, jak i `~/.codex/hooks.json`):
 
 1. **Podczas pracy w jednym CLI** — `UserPromptSubmit` nie widzi nowych tur drugiego modelu, więc nic nie wstrzykuje (brak narzutu). Na `Stop` zapisuje zakończoną turę z natywnego logu JSONL do wspólnej bazy (PostgreSQL / SQLite).
-2. **Gdy przejdziesz do drugiego CLI w tym samym repo** (lokalnie na `main-host` lub z laptopa podpiętego do tego samego Postgresa) i wpiszesz kolejne polecenie:
+2. **Gdy przejdziesz do drugiego CLI w tym samym repo** (lokalnie na homelab host lub z laptopa podpiętego do tego samego Postgresa) i wpiszesz kolejne polecenie:
    - `UserPromptSubmit` automatycznie synchronizuje brakujące tury pierwszego modelu, wylicza pełną historię (przy pierwszym przejęciu) albo **wyłącznie deltę** (przy powrocie) i zwraca `hookSpecificOutput.additionalContext`,
    - `Stop` po zakończeniu tury zatwierdza dostarczenie (`delivered`) i przesuwa kursor `deliveredUpToOrdinal` (bez duplikacji po przerwaniu).
 
@@ -164,7 +174,7 @@ node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js record-turn --provider
 - `handoff_resolve_delivery` — ręczne rozstrzygnięcie niejednoznacznego dostarczenia (`delivered` / `unsent`)
 - `handoff_open_terminal` — otwarcie/wznowienie terminala w `hc` z etykietami wątku
 
-Przykładowa definicja backendu MCP w **Splicedock** (wspólny PostgreSQL, dostępny dla wszystkich agentów z `main-host` i laptopa):
+Przykładowa definicja backendu MCP w **Splicedock** (wspólny PostgreSQL, dostępny dla wszystkich agentów z homelab host i laptopa):
 
 ```json
 {
