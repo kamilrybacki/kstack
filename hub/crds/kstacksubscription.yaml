@@ -1,0 +1,84 @@
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {"name": "kstacksubscriptions.kstack.homelab"},
+  "spec": {
+    "group": "kstack.homelab",
+    "scope": "Namespaced",
+    "names": {
+      "kind": "KstackSubscription",
+      "listKind": "KstackSubscriptionList",
+      "plural": "kstacksubscriptions",
+      "singular": "kstacksubscription",
+      "shortNames": ["ksub"]
+    },
+    "versions": [
+      {
+        "name": "v1alpha1",
+        "served": true,
+        "storage": true,
+        "subresources": {"status": {}},
+        "schema": {
+          "openAPIV3Schema": {
+            "type": "object",
+            "description": "Which harnesses a host managed by kstack-hub receives, and the hub's push state for it. Connection facts live only in the hub inventory, never here.",
+            "properties": {
+              "apiVersion": {"type": "string"},
+              "kind": {"type": "string"},
+              "metadata": {"type": "object"},
+              "spec": {
+                "type": "object",
+                "required": ["harnesses", "enabled"],
+                "properties": {
+                  "harnesses": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["claude", "codex", "agy", "pi", "opencode"]}
+                  },
+                  "enabled": {"type": "boolean"},
+                  "override_digest": {"type": "string", "nullable": true, "pattern": "^sha256:[0-9a-f]{64}$"}
+                }
+              },
+              "status": {
+                "type": "object",
+                "properties": {
+                  "target": {
+                    "type": "object",
+                    "nullable": true,
+                    "required": ["generation", "digest", "source_sha", "op", "issued_at"],
+                    "properties": {
+                      "generation": {"type": "integer", "minimum": 1},
+                      "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                      "source_sha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+                      "op": {"type": "string", "enum": ["apply", "rollback"]},
+                      "issued_at": {"type": "string"}
+                    }
+                  },
+                  "applied": {
+                    "type": "object",
+                    "nullable": true,
+                    "required": ["generation", "digest", "at"],
+                    "properties": {
+                      "generation": {"type": "integer", "minimum": 1},
+                      "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                      "at": {"type": "string"}
+                    }
+                  },
+                  "last_error": {
+                    "type": "object",
+                    "nullable": true,
+                    "required": ["code", "message", "at"],
+                    "properties": {
+                      "code": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"},
+                      "message": {"type": "string"},
+                      "at": {"type": "string"}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

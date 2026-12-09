@@ -9,7 +9,11 @@ import tempfile
 from . import HubError
 from .bundle import build_bundle, envelope
 from .profile import load_profile
+from .inventory import load_inventory
+from .push import DEFAULT_TIMEOUT
+from .reconcile import OK_STATUSES, reconcile as run_reconcile
 from .sign import sign
+from .store import FileStore, utc_now
 from kstack_apply import protocol
 
 REPO = Path(__file__).resolve().parents[2]
@@ -26,6 +30,24 @@ def _parser():
     render.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
     render.add_argument('--repo', default=str(REPO))
     render.add_argument('--out', help='output file; stdout when omitted')
+    rec = sub.add_parser('reconcile', help='push the rendered bundle to every enabled subscription (one shot)')
+    rec.add_argument('--inventory', required=True)
+    rec.add_argument('--store', required=True)
+    rec.add_argument('--repo', default=str(REPO))
+    rec.add_argument('--source-sha', required=True)
+    rec.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
+    rec.add_argument('--ssh-key', default=os.environ.get('KSTACK_HUB_SSH_KEY'))
+    rec.add_argument('--host')
+    rec.add_argument('--issued-at')
+    rec.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT)
+    state = sub.add_parser('state', help='print stored subscription state')
+    state.add_argument('--store', required=True)
+    state.add_argument('--host')
+    subscribe = sub.add_parser('subscribe', help='create or update a subscription')
+    subscribe.add_argument('--store', required=True)
+    subscribe.add_argument('--host', required=True)
+    subscribe.add_argument('--harnesses', required=True, help='comma-separated harness names')
+    subscribe.add_argument('--disable', action='store_true')
     inspect = sub.add_parser('inspect', help='decode a bundle and list its header and members')
     inspect.add_argument('file')
     return parser
@@ -65,15 +87,53 @@ def inspect(args):
     print(json.dumps({'header': header, 'signature_bytes': len(signature), 'members': members}, indent=2, sort_keys=True))
 
 
+def reconcile(args):
+    if args.timeout <= 0:
+        raise HubError('timeout must be positive')
+    if not args.signing_key:
+        raise HubError('a signing key is required (--signing-key or KSTACK_HUB_SIGNING_KEY)')
+    if not args.ssh_key:
+        raise HubError('an SSH key is required (--ssh-key or KSTACK_HUB_SSH_KEY)')
+    inventory = load_inventory(args.inventory)
+    store = FileStore(args.store)
+    ctx = {'repo': args.repo, 'source_sha': args.source_sha, 'signing_key': args.signing_key,
+           'ssh_key': args.ssh_key, 'issued_at': args.issued_at or utc_now(), 'timeout': args.timeout,
+           'env': dict(os.environ)}
+    failed = False
+    for result in run_reconcile(store, inventory, ctx, only=args.host):
+        failed = failed or result['status'] not in OK_STATUSES
+        print(json.dumps(result, sort_keys=True), flush=True)
+    return 1 if failed else 0
+
+
+def state(args):
+    store = FileStore(args.store)
+    if args.host:
+        view = store.get(args.host)
+        if view is None:
+            raise HubError(f'no subscription for {args.host}')
+        print(json.dumps(view, indent=2, sort_keys=True))
+    else:
+        print(json.dumps({host: store.get(host) for host in store.list()}, indent=2, sort_keys=True))
+
+
+def subscribe(args):
+    harnesses = [h.strip() for h in args.harnesses.split(',') if h.strip()]
+    FileStore(args.store).set_subscription(args.host, harnesses, enabled=not args.disable)
+
+
+COMMANDS = {'render': render, 'inspect': inspect, 'reconcile': reconcile, 'state': state, 'subscribe': subscribe}
+
+
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
-        (render if args.command == 'render' else inspect)(args)
+        code = COMMANDS[args.command](args)
     except (HubError, protocol.ProtocolError, protocol.UnsafeTar, OSError) as exc:
         message = str(exc) if isinstance(exc, (HubError, protocol.ProtocolError)) else type(exc).__name__
         print(f'kstack-hub: {message}', file=sys.stderr)
         return 1
-    return 0
+    return code or 0
 
 
 if __name__ == '__main__':

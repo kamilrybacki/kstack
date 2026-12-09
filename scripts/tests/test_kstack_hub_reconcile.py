@@ -1,0 +1,402 @@
+"""SSH push and one-shot reconcile, end to end through a fake `ssh` that runs kstack-apply locally.
+
+The shim is first on PATH. It records its argv, enforces the hub's exact option list, sets the SSH
+environment a forced command would see, and runs scripts/kstack-apply against a tmp HOME. The real
+ssh binary is never invoked and no host is contacted.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from kstack_apply import protocol  # noqa: E402
+from kstack_hub import push as hubpush  # noqa: E402
+from kstack_hub.store import FileStore  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+SHA = 'b' * 40
+ISSUED = '2026-01-01T00:00:00Z'
+
+SHIM = r'''#!{python}
+import json, os, subprocess, sys
+CONFIG = {config!r}
+argv = sys.argv[1:]
+with open(CONFIG['log'], 'a') as log:
+    log.write(json.dumps(argv) + '\n')
+dest = argv[-1] if argv else ''
+host = CONFIG['hosts'].get(dest)
+def fail(message):
+    sys.stderr.write('shim: ' + message + '\n')
+    sys.exit(255)
+if host is None:
+    fail('unknown destination')
+try:
+    known = [a for a in argv if a.startswith('UserKnownHostsFile=')][0][len('UserKnownHostsFile='):]
+    expected = ['-F', 'none', '-T', '-a', '-x', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+                '-o', 'UserKnownHostsFile=' + known, '-o', 'GlobalKnownHostsFile=/dev/null',
+                '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10',
+                '-i', CONFIG['key'], '-p', str(host['port']), '--', dest]
+except IndexError:
+    fail('bad argv')
+if argv != expected:
+    fail('bad argv')
+with open(known) as handle:
+    if host['known_line'] not in handle.read().splitlines():
+        fail('Host key verification failed.')
+counter = host['counter']
+calls = int(open(counter).read()) if os.path.exists(counter) else 0
+open(counter, 'w').write(str(calls + 1))
+modes = host['modes']
+mode = modes[calls] if calls < len(modes) else 'normal'
+if mode == 'unreachable':
+    fail('connect to host port: Connection refused')
+if mode == 'sleep':
+    os.execvp('sleep', ['sleep', '30'])
+payload = sys.stdin.buffer.read()
+if mode == 'oversize':
+    sys.stdout.write('x' * (2 << 20))
+    sys.exit(0)
+if mode == 'garbage':
+    sys.stdout.write('not json\n')
+    sys.exit(0)
+if mode == 'reject':
+    sys.stdout.write(json.dumps({{'ok': False, 'host': host['id'], 'error': {{'code': 'invalid_request', 'message': 'nope'}}}}))
+    sys.exit(1)
+env = dict(host['env'], SSH_CONNECTION='10.0.0.1 50000 10.0.0.10 22', SSH_ORIGINAL_COMMAND='')
+proc = subprocess.run([sys.executable, CONFIG['apply']], input=payload, capture_output=True, env=env)
+if mode == 'lost_ack':
+    sys.exit(255)
+sys.stdout.buffer.write(proc.stdout)
+sys.stderr.buffer.write(proc.stderr)
+sys.exit(proc.returncode)
+'''
+
+
+def write(path, content, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    path.chmod(mode)
+
+
+class Lab:
+    """Hub-side files, receiver homes and the shim for a set of fixture hosts."""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.base_env = {k: v for k, v in os.environ.items() if not k.startswith(('KSTACK_', 'SSH_'))}
+        self.base_env.update(HOME=str(tmp_path / 'hubhome'), XDG_CONFIG_HOME=str(tmp_path / 'hubconfig'),
+                             XDG_STATE_HOME=str(tmp_path / 'hubstate'))
+        self.signing_key = tmp_path / 'signing_key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.signing_key)],
+                       check=True, env=self.base_env)
+        self.ssh_key = tmp_path / 'ssh_key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.ssh_key)],
+                       check=True, env=self.base_env)
+        host_key = tmp_path / 'host_key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(host_key)],
+                       check=True, env=self.base_env)
+        self.host_key = ' '.join(host_key.with_suffix('.pub').read_text().split()[:2])
+        self.allowed = tmp_path / 'allowed'
+        self.allowed.write_text('kstack-hub ' + self.signing_key.with_suffix('.pub').read_text())
+        self.bin = tmp_path / 'bin'
+        self.bin.mkdir()
+        self.log = tmp_path / 'ssh-argv.jsonl'
+        self.hosts = {}
+        self.inventory = tmp_path / 'inventory.json'
+        self.store_dir = tmp_path / 'store'
+        self.store = FileStore(self.store_dir)
+        self.repo = tmp_path / 'repo'
+        write(self.repo / 'skills/alpha/SKILL.md', b'alpha\n')
+        write(self.repo / 'skills/beta/SKILL.md', b'beta\n')
+        write(self.repo / 'pi/extensions/router.ts', b'export {}\n')
+        write(self.repo / 'hub/bundle.json', (ROOT / 'hub/bundle.json').read_bytes())
+        write(self.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': []}).encode())
+
+    def add_host(self, host_id, address, modes=(), home=None, subscribe=True):
+        root = self.tmp / host_id
+        receiver_home = root / 'home'
+        receiver_home.mkdir(parents=True)
+        env = dict(self.base_env, HOME=str(receiver_home), XDG_CONFIG_HOME=str(root / 'config'),
+                   XDG_STATE_HOME=str(root / 'state'), KSTACK_HOST_ID=host_id,
+                   KSTACK_APPLY_ALLOWED_SIGNERS=str(self.allowed), KSTACK_APPLY_STATE_DIR=str(root / 'apply'))
+        self.hosts[f'example@{address}'] = {
+            'id': host_id, 'port': 22, 'env': env, 'modes': list(modes), 'counter': str(root / 'calls'),
+            'known_line': f'{address} {self.host_key}'}
+        entries = json.loads(self.inventory.read_text())['hosts'] if self.inventory.exists() else {}
+        entries[host_id] = {'address': address, 'port': 22, 'user': 'example', 'host_key': self.host_key,
+                            'home': home or str(receiver_home), 'harnesses': ['claude', 'codex', 'pi']}
+        self.inventory.write_text(json.dumps({'version': 1, 'hosts': entries}))
+        if subscribe:
+            self.store.set_subscription(host_id, ['claude', 'pi'])
+        self._write_shim()
+        return receiver_home
+
+    def set_modes(self, host_id, modes):
+        for dest, host in self.hosts.items():
+            if host['id'] == host_id:
+                host['modes'] = list(modes)
+                Path(host['counter']).unlink(missing_ok=True)
+        self._write_shim()
+
+    def _write_shim(self):
+        config = {'log': str(self.log), 'key': str(self.ssh_key), 'hosts': self.hosts,
+                  'apply': str(ROOT / 'scripts/kstack-apply')}
+        write(self.bin / 'ssh', SHIM.format(python=sys.executable, config=config).encode(), 0o755)
+
+    @property
+    def env(self):
+        return dict(self.base_env, PATH=f'{self.bin}{os.pathsep}{self.base_env.get("PATH", "")}')
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def reconcile(self, *extra, timeout='20'):
+        proc = subprocess.run([sys.executable, str(ROOT / 'scripts/kstack-hub'), 'reconcile',
+                               '--inventory', str(self.inventory), '--store', str(self.store_dir),
+                               '--repo', str(self.repo), '--source-sha', SHA, '--issued-at', ISSUED,
+                               '--signing-key', str(self.signing_key), '--ssh-key', str(self.ssh_key),
+                               '--timeout', timeout, *extra],
+                              capture_output=True, env=self.env, text=True)
+        results = {r['host']: r for r in map(json.loads, proc.stdout.splitlines())}
+        return proc, results
+
+
+@pytest.fixture
+def lab(tmp_path):
+    if not shutil.which('ssh-keygen'):
+        pytest.skip('ssh-keygen is required')
+    return Lab(tmp_path)
+
+
+def assert_shim_only(lab):
+    """Every hub ssh invocation went through the shim (the log exists and is non-empty)."""
+    assert lab.calls(), 'the ssh shim was not used'
+
+
+# --- push ------------------------------------------------------------------------------------
+
+def entry(lab, host_id='main-host'):
+    from kstack_hub.inventory import load_inventory
+    return load_inventory(lab.inventory)[host_id]
+
+
+def test_ssh_argv_is_exact(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    argv = hubpush.ssh_argv(entry(lab), lab.ssh_key, '/tmp/known')
+    assert argv == ['ssh', '-F', 'none', '-T', '-a', '-x', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+                    '-o', 'UserKnownHostsFile=/tmp/known', '-o', 'GlobalKnownHostsFile=/dev/null',
+                    '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10',
+                    '-i', str(lab.ssh_key), '-p', '22', '--', 'example@10.0.0.10']
+
+
+def status_envelope(lab, host_id='main-host'):
+    from kstack_hub.bundle import build_bundle, envelope
+    from kstack_hub.sign import sign
+    profile = {'host': host_id, 'home': '/home/example', 'harnesses': ['claude']}
+    bundle = build_bundle(lab.repo, profile, 0, ISSUED, 'status')
+    return envelope(bundle, sign(bundle.raw, lab.signing_key))
+
+
+def test_push_status_through_shim(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    result = hubpush.push(entry(lab), status_envelope(lab), lab.ssh_key, env=lab.env)
+    assert result.reply['ok'] is True and result.reply['preflight']['home'] == str(home)
+    assert_shim_only(lab)
+    assert lab.calls()[0][-1] == 'example@10.0.0.10'
+
+
+@pytest.mark.parametrize('mode,transport', [
+    ('sleep', 'timeout'), ('oversize', 'oversize'), ('garbage', 'no_json'), ('unreachable', 'no_json')])
+def test_push_failures_are_unknown(lab, mode, transport):
+    lab.add_host('main-host', '10.0.0.10', modes=[mode])
+    result = hubpush.push(entry(lab), status_envelope(lab), lab.ssh_key, env=lab.env, timeout=2)
+    assert result.reply is None and result.transport == transport
+    assert hubpush.classify(result, 'main-host', 1, 'sha256:' + '0' * 64) == 'unknown'
+    assert len(result.stderr) <= hubpush.MAX_STDERR + 32
+    assert_shim_only(lab)
+
+
+def test_push_nonzero_with_json_is_rejected(lab):
+    lab.add_host('main-host', '10.0.0.10', modes=['reject'])
+    result = hubpush.push(entry(lab), status_envelope(lab), lab.ssh_key, env=lab.env)
+    assert result.returncode == 1 and result.reply['ok'] is False
+    assert hubpush.classify(result, 'main-host', 1, 'sha256:' + '0' * 64) == 'rejected'
+
+
+def test_host_key_mismatch_is_unknown(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    data = json.loads(lab.inventory.read_text())
+    other = lab.tmp / 'other_host_key'
+    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(other)], check=True, env=lab.base_env)
+    data['hosts']['main-host']['host_key'] = ' '.join(other.with_suffix('.pub').read_text().split()[:2])
+    lab.inventory.write_text(json.dumps(data))
+    result = hubpush.push(entry(lab), status_envelope(lab), lab.ssh_key, env=lab.env)
+    assert result.reply is None and 'Host key verification failed' in result.stderr
+
+
+def test_recover_refused_over_ssh(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    header = {'v': 1, 'op': 'recover', 'host': 'main-host', 'digest': 'sha256:' + hashlib.sha256(b'').hexdigest(),
+              'generation': 0, 'issued_at': ISSUED, 'managed': {'entries': {}, 'files': [], 'symlinks': []}}
+    raw = protocol.canonical(header)
+    payload = struct.pack('>I', len(raw)) + raw + struct.pack('>I', 0)
+    result = hubpush.push(entry(lab), payload, lab.ssh_key, env=lab.env)
+    assert result.reply['ok'] is False and result.reply['error']['message'] == 'recover forbidden over SSH'
+    assert_shim_only(lab)
+
+
+# --- reconcile -------------------------------------------------------------------------------
+
+def test_round_trip_in_sync_then_prune(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    first = results['main-host']
+    assert first['status'] == 'applied' and first['generation'] == 1
+    assert (home / '.claude/skills/alpha/SKILL.md').read_bytes() == b'alpha\n'
+    assert (home / '.claude/skills/beta/SKILL.md').exists()
+    assert (home / '.pi/agent/extensions/router.ts').exists()
+    assert len(lab.calls()) == 2  # preflight status + apply
+    state = lab.store.get('main-host')
+    assert state['applied'] == {'generation': 1, 'digest': first['digest'], 'at': state['applied']['at']}
+
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0 and results['main-host']['status'] == 'in_sync'
+    assert results['main-host']['generation'] == 1
+    assert lab.store.get('main-host')['target']['generation'] == 1
+    assert len(lab.calls()) == 3  # preflight only
+
+    shutil.rmtree(lab.repo / 'skills/beta')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0 and results['main-host']['status'] == 'applied'
+    assert results['main-host']['generation'] == 2 and results['main-host']['digest'] != first['digest']
+    assert not (home / '.claude/skills/beta/SKILL.md').exists()  # the receiver keeps emptied dirs
+    assert_shim_only(lab)
+
+
+def test_key_content_never_in_argv_or_output(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    proc, _ = lab.reconcile()
+    secret_lines = [line for key in (lab.ssh_key, lab.signing_key) for line in key.read_text().splitlines()
+                    if line and 'PRIVATE KEY' not in line]
+    seen = lab.log.read_text() + proc.stdout + proc.stderr + ''.join(
+        p.read_text() for p in lab.store_dir.glob('*.json'))
+    assert all(line not in seen for line in secret_lines)
+    assert 'PRIVATE KEY' not in seen
+    assert all(call[call.index('-i') + 1] == str(lab.ssh_key) for call in lab.calls())
+
+
+def test_lost_ack_is_resolved_by_status_probe(lab):
+    home = lab.add_host('main-host', '10.0.0.10', modes=['normal', 'lost_ack', 'normal'])
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert results['main-host']['status'] == 'applied' and results['main-host']['generation'] == 1
+    assert len(lab.calls()) == 3  # preflight, apply (ack lost), status probe
+    assert (home / '.claude/skills/alpha/SKILL.md').exists()
+    assert lab.store.get('main-host')['applied']['generation'] == 1
+    shutil.rmtree(lab.repo / 'skills/beta')
+    _, results = lab.reconcile()
+    assert results['main-host']['generation'] == 2  # never resends 1
+
+
+def test_timeout_then_probe_records_failure_and_next_run_uses_new_generation(lab):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'sleep', 'normal'])
+    proc, results = lab.reconcile(timeout='2')
+    assert proc.returncode == 1
+    assert results['main-host']['status'] == 'rejected'
+    assert results['main-host']['error']['code'] == 'not_applied'
+    state = lab.store.get('main-host')
+    assert state['applied'] is None and state['target']['generation'] == 1 and state['last_error']
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'applied' and results['main-host']['generation'] == 2
+
+
+def test_probe_failure_is_unknown(lab):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'garbage', 'unreachable'])
+    proc, results = lab.reconcile()
+    assert proc.returncode == 1 and results['main-host']['status'] == 'unknown'
+    assert lab.store.get('main-host')['last_error']['code'] == 'unknown'
+
+
+def test_rejected_apply(lab):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'reject'])
+    proc, results = lab.reconcile()
+    assert proc.returncode == 1 and results['main-host']['status'] == 'rejected'
+    assert results['main-host']['error']['code'] == 'invalid_request'
+    assert len(lab.calls()) == 2  # a definite rejection is not probed
+
+
+def test_home_mismatch_blocks_apply(lab):
+    home = lab.add_host('main-host', '10.0.0.10', home='/home/example')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 1
+    assert results['main-host']['status'] == 'error' and results['main-host']['error']['code'] == 'home_mismatch'
+    assert len(lab.calls()) == 1
+    assert not (home / '.claude').exists()
+    assert lab.store.get('main-host')['target'] is None
+
+
+def test_one_failing_host_does_not_stop_another(lab):
+    lab.add_host('broken-host', '10.0.0.11', modes=['unreachable'])
+    home = lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 1
+    assert results['broken-host']['status'] == 'error'
+    assert results['main-host']['status'] == 'applied'
+    assert (home / '.claude/skills/alpha/SKILL.md').exists()
+
+
+def test_subscription_outside_inventory_is_reported_and_skipped(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.store.set_subscription('ghost-host', ['claude'])
+    lab.store.set_subscription('quiet-host', ['claude'], enabled=False)
+    proc, results = lab.reconcile()
+    assert proc.returncode == 1
+    assert results['ghost-host']['status'] == 'error'
+    assert results['ghost-host']['error']['code'] == 'not_in_inventory'
+    assert 'quiet-host' not in results
+    assert results['main-host']['status'] == 'applied'
+    assert all(call[-1] == 'example@10.0.0.10' for call in lab.calls())
+
+
+def test_host_filter(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.add_host('second-host', '10.0.0.11')
+    proc, results = lab.reconcile('--host', 'second-host')
+    assert proc.returncode == 0 and list(results) == ['second-host']
+
+
+def test_pending_target_from_crash_is_not_reused(lab):
+    """A target allocated before a crash (never pushed) is skipped: the next push uses a new generation."""
+    lab.add_host('main-host', '10.0.0.10')
+    lab.store.allocate('main-host', 'sha256:' + '9' * 64, SHA, 'apply', ISSUED)
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0 and results['main-host']['generation'] == 2
+
+
+def test_lost_store_floors_at_host_high_water(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    for path in lab.store_dir.iterdir():
+        path.unlink()
+    lab.store.set_subscription('main-host', ['claude', 'pi'])
+    shutil.rmtree(lab.repo / 'skills/beta')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0 and results['main-host']['generation'] == 2
+
+
+def test_state_command(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    proc = subprocess.run([sys.executable, str(ROOT / 'scripts/kstack-hub'), 'state', '--store', str(lab.store_dir),
+                           '--host', 'main-host'], capture_output=True, text=True, env=lab.env)
+    assert proc.returncode == 0
+    assert json.loads(proc.stdout)['applied']['generation'] == 1

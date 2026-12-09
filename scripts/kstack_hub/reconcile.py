@@ -1,0 +1,127 @@
+"""One-shot reconcile: bring every enabled subscription to the bundle rendered from the repo.
+
+Per host: signed status preflight, render, in_sync check, then allocate a fresh generation, sign,
+push and record. A generation is never resent: every push attempt allocates a new one, floored at
+the host's reported high-water mark. A lost or unreadable reply is resolved by a status probe.
+"""
+from .bundle import build_bundle, envelope
+from .inventory import profile_for
+from .push import DEFAULT_TIMEOUT, classify, push
+from .sign import sign
+from . import HubError
+from .store import ERROR_CODE
+
+OK_STATUSES = ('applied', 'in_sync')
+
+
+class HostError(HubError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _signed(bundle, signing_key):
+    return envelope(bundle, sign(bundle.raw, signing_key))
+
+
+def _status(ctx, host_id, entry, profile):
+    bundle = build_bundle(ctx['repo'], profile, 0, ctx['issued_at'], 'status')
+    return push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
+
+
+def _valid_status(result, host_id):
+    reply = result.reply
+    return (reply is not None and reply['ok'] is True and reply.get('host') == host_id
+            and type(reply.get('generation')) is int and reply['generation'] >= 0)
+
+
+def _preflight(ctx, host_id, entry, profile):
+    result = _status(ctx, host_id, entry, profile)
+    if not _valid_status(result, host_id):
+        if result.reply is not None and result.reply['ok'] is False:
+            raise HostError('preflight_rejected', _error_message(result.reply))
+        raise HostError('unreachable', f'preflight failed ({result.transport or "invalid reply"})')
+    home = (result.reply.get('preflight') or {}).get('home')
+    if home != entry['home']:
+        raise HostError('home_mismatch', 'the host reports a different home than the inventory')
+    return result.reply
+
+
+def _error_message(reply):
+    error = reply.get('error') if isinstance(reply.get('error'), dict) else {}
+    return str(error.get('message', 'rejected'))[:500]
+
+
+def _error_code(reply):
+    error = reply.get('error') if isinstance(reply.get('error'), dict) else {}
+    code = error.get('code')
+    return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else 'rejected'
+
+
+def reconcile_host(ctx, store, host_id, entry, harnesses):
+    profile = profile_for(host_id, entry, harnesses)
+    pre = _preflight(ctx, host_id, entry, profile)
+    digest = build_bundle(ctx['repo'], profile, 1, ctx['issued_at']).summary['digest']
+    state = store.get(host_id)
+    target = state['target']
+    # Catch up a push whose result was never recorded (the hub stopped after the host applied it).
+    if (target and target['generation'] == pre['generation'] and target['digest'] == pre.get('digest')
+            and (state['applied'] or {}).get('generation') != target['generation']):
+        store.record_result(host_id, target['generation'], {'status': 'applied', 'digest': target['digest']})
+        state = store.get(host_id)
+    applied = state['applied']
+    if applied and applied['digest'] == digest and pre.get('digest') == digest:
+        return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest}
+    override = state['subscription'].get('override_digest')
+    if override and override != digest:
+        raise HostError('pinned', 'an override digest pins this host to a different bundle')
+    generation = store.allocate(host_id, digest, ctx['source_sha'], 'apply', ctx['issued_at'],
+                                minimum=pre['generation'])
+    bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'])
+    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
+    verdict = classify(result, host_id, generation, digest)
+    if verdict == 'applied':
+        store.record_result(host_id, generation, {'status': 'applied', 'digest': digest})
+        return {'status': 'applied', 'generation': generation, 'digest': digest}
+    if verdict == 'rejected':
+        code = _error_code(result.reply)
+        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply))
+    probe = _status(ctx, host_id, entry, profile)
+    if _valid_status(probe, host_id):
+        if probe.reply['generation'] == generation and probe.reply.get('digest') == digest:
+            store.record_result(host_id, generation, {'status': 'applied', 'digest': digest})
+            return {'status': 'applied', 'generation': generation, 'digest': digest}
+        message = f'push outcome {result.transport or "unclear"}; the host did not apply it'
+        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message)
+    message = f'push outcome {result.transport or "unclear"}; status probe failed'
+    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message)
+
+
+def _fail(store, host_id, generation, digest, status, code, message):
+    store.record_result(host_id, generation, {'status': status, 'error': {'code': code, 'message': message}})
+    return {'status': status, 'generation': generation, 'digest': digest,
+            'error': {'code': code, 'message': message}}
+
+
+def reconcile(store, inventory, ctx, only=None):
+    """Yield one result dict per host, in host order. Never raises for a single host's failure."""
+    for host_id in store.list():
+        if only and host_id != only:
+            continue
+        try:
+            subscription = store.get(host_id)
+            if subscription is None or not subscription['subscription'].get('enabled', True):
+                continue
+            if host_id not in inventory:
+                raise HostError('not_in_inventory', 'the host is not in the inventory')
+            outcome = reconcile_host(ctx, store, host_id, inventory[host_id],
+                                     subscription['subscription']['harnesses'])
+        except HostError as exc:
+            outcome = {'status': 'error', 'error': {'code': exc.code, 'message': str(exc)}}
+        except HubError as exc:
+            outcome = {'status': 'error', 'error': {'code': 'hub_error', 'message': str(exc)[:500]}}
+        except OSError as exc:
+            outcome = {'status': 'error', 'error': {'code': 'os_error', 'message': type(exc).__name__}}
+        yield {'host': host_id, **outcome}
+
+__all__ = ['DEFAULT_TIMEOUT', 'OK_STATUSES', 'HostError', 'reconcile', 'reconcile_host']
