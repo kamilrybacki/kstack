@@ -106,6 +106,23 @@ def test_subscription_cannot_change_address():
 
 def test_known_hosts_lines():
     hosts = validate_inventory(inventory())
-    assert known_hosts_lines(hosts['main-host']) == [f'[10.0.0.10]:22 {KEY}', f'10.0.0.10 {KEY}']
+    assert known_hosts_lines(hosts['main-host']) == [f'10.0.0.10 {KEY}']
     hosts = validate_inventory(inventory(port=2222))
     assert known_hosts_lines(hosts['main-host']) == [f'[10.0.0.10]:2222 {KEY}']
+    hosts = validate_inventory(inventory(address='main.example.invalid', port=2222))
+    assert known_hosts_lines(hosts['main-host']) == [f'[main.example.invalid]:2222 {KEY}']
+
+
+@pytest.mark.parametrize('host_id', ['Main-host', 'main_host', 'main.host', 'main-', 'a' * 64, ''])
+def test_host_id_must_be_dns_label(host_id):
+    data = inventory()
+    data['hosts'] = {host_id: data['hosts']['main-host']}
+    with pytest.raises(HubError, match='DNS-1123'):
+        validate_inventory(data)
+
+
+@pytest.mark.parametrize('host_id', ['main-host', 'h1', 'a' * 63, '0-host'])
+def test_host_id_dns_label_accepted(host_id):
+    data = inventory()
+    data['hosts'] = {host_id: data['hosts']['main-host']}
+    assert list(validate_inventory(data)) == [host_id]

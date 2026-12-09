@@ -17,7 +17,7 @@ import re
 import tempfile
 
 from . import HubError
-from .profile import HARNESSES, HOST
+from .profile import HARNESSES, HOST_ID, check_host_id
 
 API_VERSION = 'kstack.homelab/v1alpha1'
 KIND = 'KstackSubscription'
@@ -38,9 +38,7 @@ def utc_now():
 
 
 def _host(host):
-    if not isinstance(host, str) or not HOST.fullmatch(host):
-        raise HubError('store host must be a simple host identifier')
-    return host
+    return check_host_id(host, 'store host')
 
 
 def _harnesses(harnesses):
@@ -107,7 +105,7 @@ class FileStore:
         if not self.directory.is_dir():
             return []
         return sorted(p.stem for p in self.directory.glob('*.json')
-                      if not p.name.startswith('.') and HOST.fullmatch(p.stem))
+                      if not p.name.startswith('.') and HOST_ID.fullmatch(p.stem))
 
     # --- writing -------------------------------------------------------------------------------
 

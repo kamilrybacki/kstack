@@ -40,6 +40,8 @@ def test_subscription_state_shape(store):
 def test_subscription_validation(store):
     with pytest.raises(HubError):
         store.set_subscription('-bad', ['claude'])
+    with pytest.raises(HubError, match='DNS-1123'):
+        store.set_subscription('Main_Host', ['claude'])
     with pytest.raises(HubError):
         store.set_subscription('main-host', ['vim'])
     with pytest.raises(HubError):

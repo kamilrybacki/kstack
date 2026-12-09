@@ -13,7 +13,7 @@ import re
 import struct
 
 from . import HubError
-from .profile import HARNESSES, HOST, validate_profile
+from .profile import HARNESSES, check_host_id, validate_profile
 
 ENTRY_KEYS = {'address', 'port', 'user', 'host_key', 'home', 'harnesses'}
 LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
@@ -78,8 +78,7 @@ def _harnesses(value):
 
 
 def _entry(host_id, entry):
-    if not isinstance(host_id, str) or not HOST.fullmatch(host_id):
-        raise HubError('inventory host id must be a simple host identifier')
+    check_host_id(host_id, 'inventory host id')
     if not isinstance(entry, dict) or set(entry) != ENTRY_KEYS:
         raise HubError(f'inventory host {host_id} must have exactly the keys ' + ', '.join(sorted(ENTRY_KEYS)))
     return {'address': _address(entry['address']), 'port': _port(entry['port']), 'user': _user(entry['user']),
@@ -121,8 +120,11 @@ def profile_for(host_id, entry, harnesses=None):
 
 
 def known_hosts_lines(entry):
-    """known_hosts lines pinning the inventory host key for the address and port ssh will look up."""
-    lines = [f"[{entry['address']}]:{entry['port']} {entry['host_key']}"]
+    """The one known_hosts line pinning the inventory host key under the name ssh looks up.
+
+    ssh looks up a bare address on port 22 and [address]:port on any other port, so exactly one form
+    is written: a key pinned under the other form would also be trusted for that address and port.
+    """
     if entry['port'] == 22:
-        lines.append(f"{entry['address']} {entry['host_key']}")
-    return lines
+        return [f"{entry['address']} {entry['host_key']}"]
+    return [f"[{entry['address']}]:{entry['port']} {entry['host_key']}"]
