@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import {
   decodeDescription,
   encodeDescription,
+  formatTabTitle,
   Orchestrator,
   terminalName,
 } from "../src/orchestrator.js";
@@ -373,6 +374,11 @@ describe("herdr-work orchestrator", () => {
 
     assert.equal(hc.attached.length, 1);
     assert.equal(hc.attached[0]!.cwd, "/mnt/nas/code/ddu");
+    assert.equal(hc.attached[0]!.tabName, "Audit API routes · opencode");
+    assert.equal(
+      formatTabTitle("kontynuujmy nasze planowanie architektury dla całego systemu", "codex"),
+      "Kontynuujmy nasze planowanie… · codex",
+    );
     const addr = hc.terms.get(hc.runs[0]!.name)!.address;
 
     // Tick while startup menu is still on screen -> flagged as blocked_menu, prompt NOT sent yet

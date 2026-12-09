@@ -216,8 +216,7 @@ export class HcCli implements HcPort {
       },
     });
 
-    const tabNum = targetSpace.tabs.length;
-    const whereLabel = `${targetSpace.name || "Orchestrator"} / ${tabNum}`;
+    const whereLabel = `${targetSpace.name || "Orchestrator"} · ${a.tabName}`;
 
     await this.rpc([
       { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },

@@ -79,6 +79,31 @@ export function terminalName(taskId: string, attempt: number): string {
   return `w-${safe}`.slice(0, 32 - suffix.length) + suffix;
 }
 
+/** Human-readable tab/agent title for Ovis & hc (derived from the user's task prompt). */
+export function formatTabTitle(text: string, provider: string, maxLen = 34): string {
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) ?? "";
+  const cleaned = firstLine
+    .replace(/^@[a-z0-9._-]+\s+/i, "")
+    .replace(/^[-*#>\s]+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned) return `Task · ${provider}`;
+
+  const cap = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  let short = cap;
+  if (cap.length > maxLen) {
+    const cut = cap.slice(0, maxLen - 1);
+    const lastSpace = cut.lastIndexOf(" ");
+    short = `${(lastSpace > maxLen * 0.5 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+  }
+  return `${short} · ${provider}`;
+}
+
 function attemptOf(name: string | null, taskId: string): number | null {
   if (!name) return null;
   const base = terminalName(taskId, 0).slice(0, -3); // strip "-a0"
@@ -644,12 +669,13 @@ export class Orchestrator {
     });
 
     // Pin terminal into its matching project space (e.g. DDU) or ◈ Orchestrator in Ovis/Herdr!
+    const tabName = formatTabTitle(text, target.provider);
     const where = this.hc.attachToSpace
       ? await this.hc
           .attachToSpace({
             address,
             cwd: meta.cwd,
-            tabName: `${id} (${target.provider})`,
+            tabName,
           })
           .catch(() => null)
       : null;
