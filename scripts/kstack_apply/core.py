@@ -142,6 +142,17 @@ def check_managed(managed, cfg, members):
     return result
 
 
+def member_bytes(members, bundle, name):
+    """Bytes and permission bits of a validated archive member, following links."""
+    import io
+    import tarfile
+    source = members[name]
+    resolved = members.targets[name] if source.issym() or source.islnk() else name
+    with tarfile.open(fileobj=io.BytesIO(bundle), mode='r:') as archive:
+        with archive.extractfile(members[resolved]) as content:
+            return content.read(), members[resolved].mode & 0o777
+
+
 def build_plan(managed, cfg, members, bundle, old):
     """Everything here is read-only. This must succeed before creating state."""
     desired = check_managed(managed, cfg, members)
@@ -152,20 +163,19 @@ def build_plan(managed, cfg, members, bundle, old):
     for kind in ('files', 'symlinks'):
         for item in desired[kind]:
             target = Path(item['target'])
+            if kind == 'files':
+                data, mode = member_bytes(members, bundle, item['source'])
             if (target.exists() or target.is_symlink()) and str(target) not in owned:
+                # Adopt an unowned regular file whose bytes already match: no write.
+                if kind == 'files' and not target.is_symlink() and target.is_file() and target.read_bytes() == data:
+                    next_inventory[kind].append(str(target))
+                    continue
                 raise ProtocolError('refusing to overwrite unmanaged target')
             if target.exists() and not target.is_file() and not target.is_symlink():
                 raise ProtocolError('refusing to overwrite directory')
             next_inventory[kind].append(str(target))
             if kind == 'files':
-                import io
-                import tarfile
-                source = members[item['source']]
-                resolved = members.targets[item['source']] if source.issym() or source.islnk() else item['source']
-                with tarfile.open(fileobj=io.BytesIO(bundle), mode='r:') as archive:
-                    with archive.extractfile(members[resolved]) as content:
-                        data = content.read()
-                operations.append({'action': 'write', 'path': target, 'content': data, 'mode': members[resolved].mode & 0o777})
+                operations.append({'action': 'write', 'path': target, 'content': data, 'mode': mode})
             else:
                 digest = 'sha256:' + hashlib.sha256(bundle).hexdigest()
                 link = cfg.state / 'releases' / storage.release_name(digest) / item['source']

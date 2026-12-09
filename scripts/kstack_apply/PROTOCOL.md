@@ -120,6 +120,13 @@ whitespace, key order and escapes) survive merging. Malformed settings fail the
 whole plan. Inventory-owned files and links absent from the desired set are
 pruned, with before-state backups; unrelated items are never pruned.
 
+An existing target that is not in inventory is refused, with one exception: a
+desired file target that is already a regular file (not a symlink) whose bytes
+equal the bundle bytes is adopted into inventory without a write. Permission
+bits are not compared and are left as found. Any byte difference, a symlink, a
+directory or a desired link target still refuses the whole plan. Once adopted,
+the file is owned and is pruned like any other when a later generation drops it.
+
 Status reports candidates in `.local/bin`, `jev/fragments` and the user systemd
 directory under the HOME/config roots. Candidates are dangling links pointing
 into kstack/cellarette/dotfiles checkouts, or bounded files with a recognized

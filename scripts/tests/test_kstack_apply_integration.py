@@ -129,6 +129,31 @@ def test_refuses_to_overwrite_unmanaged_file(client):
     assert target.read_text() == 'user data'
 
 
+def test_adopts_identical_unmanaged_file_then_prunes_it(client):
+    target = client.home / 'custom'
+    target.write_bytes(b'bundle')
+    target.chmod(0o600)
+    desired = {'files': [{'source': 'payload', 'target': str(target)}], 'entries': {}, 'symlinks': []}
+    proc, result = client(bundle=archive([('payload', 'file', b'bundle')]), managed=desired, generation=1)
+    assert proc.returncode == 0, result
+    assert target.read_bytes() == b'bundle'
+    assert target.stat().st_mode & 0o777 == 0o600  # adopted without a write
+    proc, result = client(bundle=archive([]), generation=2)
+    assert proc.returncode == 0, result
+    assert not target.exists()
+
+
+def test_does_not_adopt_identical_content_behind_symlink(client):
+    real = client.home / 'real'
+    real.write_bytes(b'bundle')
+    target = client.home / 'custom'
+    target.symlink_to(real)
+    desired = {'files': [{'source': 'payload', 'target': str(target)}], 'entries': {}, 'symlinks': []}
+    proc, result = client(bundle=archive([('payload', 'file', b'bundle')]), managed=desired)
+    assert proc.returncode != 0 and not result['ok']
+    assert target.is_symlink() and real.read_bytes() == b'bundle'
+
+
 def test_legacy_inventory_does_not_authorize_unrelated_file_deletion(client):
     target = client.home / 'custom'
     target.write_text('user data')
