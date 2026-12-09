@@ -133,16 +133,32 @@ export class UseJevRouter implements RouterPort {
       host?: string;
       host_routing?: { remote?: boolean };
     };
-    const target = toTarget(r.target);
-    if (!target) throw new Error(`use_jev__route_task returned no target: ${JSON.stringify(r).slice(0, 200)}`);
+    const sensitivity = r.sensitivity ?? "standard";
+    const isRestricted = sensitivity === "restricted";
+    const defaultTarget: Target = { provider: "codex", template: "codex" };
+    const defaultFallback: Target = isRestricted
+      ? { provider: "claude", template: "claude" }
+      : { provider: "opencode", template: "opencode" };
+    const defaultEscalate: Target = { provider: "claude", template: "claude" };
+
+    const target = toTarget(r.target) ?? toTarget(r.fallback) ?? toTarget(r.escalate) ?? defaultTarget;
+    const fallback =
+      toTarget(r.fallback) ??
+      (target.provider !== defaultFallback.provider ? defaultFallback : defaultEscalate);
+    const escalate =
+      toTarget(r.escalate) ??
+      (target.provider !== defaultEscalate.provider && fallback.provider !== defaultEscalate.provider
+        ? defaultEscalate
+        : undefined);
+
     return {
       role: r.role,
       tier: r.tier,
-      sensitivity: r.sensitivity,
+      sensitivity,
       target,
-      fallback: toTarget(r.fallback),
+      fallback,
       review: toTarget(r.review),
-      escalate: toTarget(r.escalate),
+      escalate,
       host: r.host,
       remote: r.host_routing?.remote === true,
     };

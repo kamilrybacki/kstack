@@ -210,9 +210,21 @@ export class Orchestrator {
     const latest = mine.at(-1);
 
     if (!latest) {
-      await this.beads.note(issue.id, "[orch] released: claimed but no supervisor terminal was started");
-      await this.beads.update(issue.id, { status: "open" });
+      // Claimed but no supervisor terminal exists yet (e.g., daemon died or router failed after claim).
+      // Recover directly in place instead of bouncing status back to "open" (avoids beads-mcp reopen bug).
+      const full = await this.beads.show(issue.id);
+      const { text, meta } = decodeDescription(full.description);
+      if (!meta) {
+        await this.beads.note(issue.id, "[orch] in_progress without meta header; marking blocked");
+        await this.beads.update(issue.id, { status: "blocked" }).catch(() => {});
+        report.failed.push(issue.id);
+        return;
+      }
+      const route = await this.router.route({ task: text, currentHost: this.cfg.currentHost });
+      await this.beads.note(issue.id, `[orch] route ${JSON.stringify(route)}`);
+      await this.launchSupervisor(issue.id, text, meta, route.target, 1, null);
       report.released.push(issue.id);
+      report.dispatched.push(issue.id);
       return;
     }
 
