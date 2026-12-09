@@ -105,7 +105,9 @@ export async function runTui(deps: {
   let inputBuf = "";
   let projQuery = "";
   let projIdx = 0;
-  let toast = "Wpisz zadanie (+ opcjonalnie @projekt) i Enter  •  Ctrl+P: wybór projektu  •  Tab: lista  •  /help";
+  let atIdx = 0;
+  let atDismissed = false;
+  let toast = "Wpisz zadanie (lub @projekt) i Enter  •  Ctrl+G / /p: projekt  •  Tab: lista  •  /help";
   let toastIsError = false;
   let lastSync = "—";
   let selectedTail = "";
@@ -114,6 +116,16 @@ export async function runTui(deps: {
 
   const stdout = process.stdout;
   const stdin = process.stdin;
+
+  /** Active `@query` token at the start of inputBuf (before first space), if autocomplete is open. */
+  function getAtMatches(): { query: string; matches: ProjectEntry[] } | null {
+    if (mode !== "input" || atDismissed) return null;
+    const m = inputBuf.match(/^@([a-zA-Z0-9._-]*)$/);
+    if (!m) return null;
+    const query = m[1] ?? "";
+    const matches = filterProjects(projects, query);
+    return { query, matches };
+  }
 
   function render(): void {
     if (disposed) return;
@@ -305,10 +317,40 @@ export async function runTui(deps: {
       lines.push(` ${detailLines[i] ?? ""}`);
     }
 
-    // 6. Divider + toast
-    lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
-    const toastColor = toastIsError ? FG.red : FG.gray;
-    lines.push(` ${toastColor}${trunc(toast, cols - 2)}${RESET}`);
+    // 6. Optional live `@` autocomplete popup OR divider + toast
+    const atState = getAtMatches();
+    if (atState) {
+      const shown = atState.matches.slice(0, 6);
+      atIdx = Math.max(0, Math.min(atIdx, Math.max(0, shown.length - 1)));
+      // Reclaim rows from the details panel so total screen height stays exact
+      const popupRows = Math.max(1, shown.length) + 1;
+      const trimCount = Math.min(popupRows - 1, Math.max(0, lines.length - 6));
+      for (let k = 0; k < trimCount; k++) lines.pop();
+
+      const hdrTxt = `─ @projekty (${atState.matches.length}) — ↑/↓ wybór, Tab/Enter wstaw, Esc ukryj `;
+      lines.push(`${FG.magenta}${hdrTxt}${"─".repeat(Math.max(0, cols - visLen(hdrTxt)))}${RESET}`);
+      if (shown.length === 0) {
+        lines.push(` ${FG.gray}Brak projektu pasującego do "@${atState.query}"${RESET}`);
+      } else {
+        for (let i = 0; i < shown.length; i++) {
+          const p = shown[i]!;
+          const isSel = i === atIdx;
+          const badge = p.source === "nas" ? `${FG.cyan}[nas]${RESET}` : `${FG.green}[loc]${RESET}`;
+          const rowStr =
+            `${isSel ? BG.selected : ""}` +
+            `${isSel ? FG.brightCyan + "▸ " : "  "}${RESET}${isSel ? BG.selected : ""}` +
+            padRight(`${FG.white}@${trunc(p.name, 24)}${RESET}${isSel ? BG.selected : ""}`, 26) +
+            " " +
+            `${badge}${isSel ? BG.selected : ""} ` +
+            `${FG.gray}${trunc(p.path, Math.max(10, cols - 38))}${RESET}`;
+          lines.push(`${isSel ? BG.selected : ""}${padRight(rowStr, cols)}${RESET}`);
+        }
+      }
+    } else {
+      lines.push(`${FG.gray}${"─".repeat(cols)}${RESET}`);
+      const toastColor = toastIsError ? FG.red : FG.gray;
+      lines.push(` ${toastColor}${trunc(toast, cols - 2)}${RESET}`);
+    }
 
     // 7. Prompt bar
     const promptPrefix = mode === "input" ? `${BOLD}${FG.brightGreen}work❯ ${RESET}` : `${FG.gray}work❯ ${RESET}`;
@@ -386,7 +428,7 @@ export async function runTui(deps: {
         return;
       }
       if (line === "/help") {
-        toast = "Ctrl+P lub /p: wybór projektu • @projekt <zadanie> • /cd DIR • /tail • /r • !review • Tab: lista";
+        toast = "@projekt: podpowiedzi na żywo • Ctrl+G lub /p: pełny picker • /cd DIR • /tail • /r • !review • Tab: lista";
         toastIsError = false;
         render();
         return;
@@ -431,7 +473,7 @@ export async function runTui(deps: {
         const matched = resolveProjectRef(atMatch[1]!, projects);
         if (!matched) {
           throw new Error(
-            `Nie znaleziono projektu "@${atMatch[1]}" — naciśnij Ctrl+P aby wybrać z listy.`,
+            `Nie znaleziono projektu "@${atMatch[1]}" — wpisz @ aby wybrać z podpowiedzi lub Ctrl+G.`,
           );
         }
         targetCwd = matched.path;
@@ -484,8 +526,8 @@ export async function runTui(deps: {
       return;
     }
 
-    // Ctrl+P opens/closes the interactive project picker from any mode
-    if (s === "\x10") {
+    // Ctrl+G opens/closes the full project picker from any mode (safe in browsers/Ovis, unlike Ctrl+P!)
+    if (s === "\x07") {
       if (mode === "project") {
         mode = "input";
       } else {
@@ -546,6 +588,34 @@ export async function runTui(deps: {
         render();
       }
       return;
+    }
+
+    // Handle active `@` autocomplete navigation/selection before default Tab/Esc/Arrow handlers
+    const atState = getAtMatches();
+    if (atState) {
+      const shown = atState.matches.slice(0, 6);
+      if (s === "\x1b[A" && shown.length > 0) {
+        atIdx = Math.max(0, atIdx - 1);
+        render();
+        return;
+      }
+      if (s === "\x1b[B" && shown.length > 0) {
+        atIdx = Math.min(shown.length - 1, atIdx + 1);
+        render();
+        return;
+      }
+      if ((s === "\t" || s === "\r" || s === "\n") && shown.length > 0) {
+        const picked = shown[Math.min(atIdx, shown.length - 1)]!;
+        inputBuf = `@${picked.name} `;
+        atIdx = 0;
+        render();
+        return;
+      }
+      if (s === "\x1b") {
+        atDismissed = true;
+        render();
+        return;
+      }
     }
 
     // Tab toggles between input and list mode
@@ -630,6 +700,8 @@ export async function runTui(deps: {
     if (s === "\x7f" || s === "\b") {
       if (inputBuf.length > 0) {
         inputBuf = inputBuf.slice(0, -1);
+        atIdx = 0;
+        atDismissed = false;
         render();
       }
       return;
@@ -637,6 +709,8 @@ export async function runTui(deps: {
     if (s === "\x15") {
       // Ctrl+U clears line
       inputBuf = "";
+      atIdx = 0;
+      atDismissed = false;
       render();
       return;
     }
@@ -646,7 +720,12 @@ export async function runTui(deps: {
     // Append printable text (including pasted multi-char chunks, stripping newlines)
     const clean = s.replace(/[\r\n]/g, " ");
     if (clean) {
+      if (inputBuf === "" && clean.startsWith("@")) {
+        projects = discoverProjects([cwd]);
+      }
       inputBuf += clean;
+      atIdx = 0;
+      atDismissed = false;
       render();
     }
   }
