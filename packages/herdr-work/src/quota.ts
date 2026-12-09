@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { QuotaPort } from "./ports.js";
 
@@ -298,6 +298,126 @@ export function readCodexSessionQuota(
   return null;
 }
 
+function agyQuotaCachePath(): string {
+  const base = process.env.WORK_STATE_DIR ?? join(homedir(), ".local", "state", "herdr-work");
+  return join(base, "agy-quota.json");
+}
+
+function resolveAgyBin(): string | null {
+  if (process.env.WORK_AGY_BIN && existsSync(process.env.WORK_AGY_BIN)) {
+    return process.env.WORK_AGY_BIN;
+  }
+  const candidates = [
+    join(homedir(), ".local", "bin", "agy"),
+    "/usr/local/bin/agy",
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  try {
+    for (const entry of readdirSync("/tmp")) {
+      if (!entry.startsWith("neon-")) continue;
+      const p = join("/tmp", entry, "bin", "agy");
+      if (existsSync(p)) return p;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+interface AgyUsageJson {
+  status?: string;
+  command?: {
+    data?: {
+      groups?: Array<{
+        name?: string;
+        buckets?: Array<{
+          id?: string;
+          name?: string;
+          window?: string;
+          remaining_fraction?: number;
+          reset_time?: string;
+        }>;
+      }>;
+    };
+  };
+}
+
+export function parseAgyUsageJson(raw: string): QuotaSnapshotProvider | null {
+  try {
+    const parsed = JSON.parse(raw) as AgyUsageJson;
+    const groups = parsed.command?.data?.groups;
+    if (!Array.isArray(groups) || groups.length === 0) return null;
+
+    const windows: QuotaSnapshotWindow[] = [];
+    for (const g of groups) {
+      const gPrefix = (g.name ?? "")
+        .replace(/Models?/i, "")
+        .replace(/Claude and GPT/i, "Claude/GPT")
+        .trim();
+      for (const b of g.buckets ?? []) {
+        if (typeof b.remaining_fraction !== "number") continue;
+        const rem = Math.max(0, Math.min(100, Math.round(b.remaining_fraction * 100)));
+        const used = 100 - rem;
+        const win = (b.window ?? "").toLowerCase();
+        const kind = win === "weekly" ? "weekly" : win === "5h" ? "session" : win || "unknown";
+        const label = `${gPrefix} ${win === "weekly" ? "week" : win || b.id}`.trim();
+        windows.push({
+          id: b.id ?? label,
+          label,
+          kind,
+          percentUsed: used,
+          percentRemaining: rem,
+          resetsAt: b.reset_time ?? null,
+        });
+      }
+    }
+    if (windows.length === 0) return null;
+
+    return {
+      provider: "agy",
+      label: "Antigravity",
+      plan: "oauth",
+      status: "fresh",
+      stale: false,
+      error: null,
+      windows,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function readAgyQuotaCache(cachePath = agyQuotaCachePath()): QuotaSnapshotProvider | null {
+  if (!existsSync(cachePath)) return null;
+  try {
+    return parseAgyUsageJson(readFileSync(cachePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshAgyQuota(cachePath = agyQuotaCachePath()): Promise<QuotaSnapshotProvider | null> {
+  const bin = resolveAgyBin();
+  if (!bin) return readAgyQuotaCache(cachePath);
+  try {
+    const { stdout } = await execFileP(bin, ["usage", "--json"], {
+      timeout: 15_000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const parsed = parseAgyUsageJson(stdout);
+    if (parsed) {
+      mkdirSync(dirname(cachePath), { recursive: true });
+      writeFileSync(cachePath, stdout, "utf8");
+      return parsed;
+    }
+  } catch {
+    /* ignore */
+  }
+  return readAgyQuotaCache(cachePath);
+}
+
 const HIDE_IF_UNAUTH = new Set(["cursor", "copilot", "grok"]);
 
 function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
@@ -368,16 +488,18 @@ function discoverLocalHarnesses(): QuotaSnapshotProvider[] {
     });
   }
 
-  // 3. Antigravity (~/.gemini/antigravity-cli/antigravity-oauth-token)
-  const agyTokenPath = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-  if (existsSync(agyTokenPath)) {
+  // 3. Antigravity (`agy usage --json` cache, or oauth ready fallback)
+  const agyLive = readAgyQuotaCache();
+  if (agyLive) {
+    out.push(agyLive);
+  } else if (existsSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))) {
     out.push({
       provider: "agy",
       label: "Antigravity",
       plan: "oauth",
       status: "ready",
       stale: false,
-      error: "brak publicznego API limitów",
+      error: "naciśnij 'r' aby pobrać przez agy usage",
       windows: [],
     });
   }
@@ -458,11 +580,10 @@ export function readQuotaSnapshot(
 export async function refreshQuotaSnapshot(cachePath = defaultQuotaCachePath()): Promise<QuotaSnapshot | null> {
   const localBin = join(homedir(), ".local", "bin", "quota-axi");
   const bin = existsSync(localBin) ? localBin : "quota-axi";
-  try {
-    await execFileP(bin, ["--json"], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
-  } catch {
-    // quota-axi may still have refreshed partial providers or be unavailable; fall back to cache read
-  }
+  await Promise.all([
+    execFileP(bin, ["--json"], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }).catch(() => {}),
+    refreshAgyQuota().catch(() => {}),
+  ]);
   return readQuotaSnapshot(cachePath);
 }
 
