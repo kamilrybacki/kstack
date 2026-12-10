@@ -115,7 +115,7 @@ def test_unreadable_manifest_is_a_hub_error(repo):
 
 def test_settings_keys_gated_by_flag(repo):
     off, _ = managed(repo, 'claude')
-    assert off['settings'] == {'claude': {'mode': 'keys', 'keys': {'hooks': HOOKS}}}
+    assert 'settings' not in off  # flag off: the additive merge on the host stays in charge of hooks
     on, _ = managed(repo, 'claude', plugins=True)
     keys = on['settings']['claude']['keys']
     assert set(keys) == {'hooks', 'enabledPlugins', 'extraKnownMarketplaces'}
@@ -158,3 +158,22 @@ def test_status_op_stays_empty(repo):
 def test_unknown_op_is_rejected(repo):
     with pytest.raises(HubError, match='apply, status or plan'):
         managed(repo, 'claude', op='rollback')
+
+
+def test_exclusive_hooks_dir_is_gated_by_the_flag(repo):
+    write(repo / 'hub/bundle.json', {'version': 1, 'files': [
+        {'root': 'claude-home/hooks', 'target': '.claude/hooks', 'pattern': '*.sh', 'harness': 'claude', 'mode': 'exclusive'},
+        {'root': 'claude-home/rules', 'target': '.claude/rules', 'pattern': '*.md', 'harness': 'claude', 'mode': 'exclusive'}],
+        'symlinks': []})
+    write(repo / 'claude-home/hooks/x.sh', '#!/bin/sh\n')
+    write(repo / 'claude-home/rules/r.md', 'rule\n')
+    off, _ = managed(repo, 'claude')
+    on, _ = managed(repo, 'claude', plugins=True)
+    assert off['exclusive'] == ['.claude/rules']  # rules predate the flag and stay exclusive
+    assert on['exclusive'] == ['.claude/hooks', '.claude/rules']
+
+
+def test_flag_changes_identity_so_the_host_converges(repo):
+    _, off = managed(repo, 'claude')
+    _, on = managed(repo, 'claude', plugins=True)
+    assert off.summary['identity'] != on.summary['identity']

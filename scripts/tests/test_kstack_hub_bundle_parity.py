@@ -29,6 +29,12 @@ def targets(managed, kind='files'):
 
 @pytest.fixture(scope='module')
 def managed():
+    """The authoritative bundle: subscription flag on."""
+    return json.loads(build_bundle(ROOT, PROFILE, 1, '2026-01-01T00:00:00Z', plugins=True).raw)['managed']
+
+
+@pytest.fixture(scope='module')
+def managed_off():
     return json.loads(build_bundle(ROOT, PROFILE, 1, '2026-01-01T00:00:00Z').raw)['managed']
 
 
@@ -48,6 +54,12 @@ def test_claude_hooks_and_rules_are_the_exclusive_dirs_and_nothing_targets_skill
     assert managed['exclusive'] == ['.claude/hooks', '.claude/rules']
     every = targets(managed) | targets(managed, 'symlinks')
     assert not any(PurePosixPath(t).parts[:2] == ('.claude', 'skills') for t in every)
+
+
+def test_flag_off_keeps_hooks_additive_and_only_rules_exclusive(managed_off):
+    assert managed_off['exclusive'] == ['.claude/rules']
+    assert 'settings' not in managed_off
+    assert '.claude/hooks/rtk-rewrite.sh' in targets(managed_off)  # static files still ship
 
 
 def test_claude_mappings_are_claude_only():
@@ -80,6 +92,15 @@ def test_settings_json_hooks_key_is_what_the_bundle_replaces(managed):
 
 @pytest.fixture
 def lab(tmp_path):
+    return make_lab(tmp_path, True)
+
+
+@pytest.fixture
+def lab_off(tmp_path):
+    return make_lab(tmp_path, False)
+
+
+def make_lab(tmp_path, plugins):
     if not shutil.which('ssh-keygen'):
         pytest.skip('ssh-keygen is required for the round trip')
     home = tmp_path / 'home'
@@ -97,7 +118,7 @@ def lab(tmp_path):
     out = tmp_path / 'bundle.kstack'
     proc = subprocess.run([sys.executable, str(ROOT / 'scripts/kstack-hub'), 'render', '--repo', str(ROOT),
                            '--profile', str(profile), '--generation', '1', '--issued-at', '2026-01-01T00:00:00Z',
-                           '--signing-key', str(key), '--out', str(out)], capture_output=True, env=env)
+                           '--signing-key', str(key), '--out', str(out)] + (['--plugins'] if plugins else []), capture_output=True, env=env)
     assert proc.returncode == 0, proc.stderr.decode()
     return home, env, out, tmp_path / 'apply'
 
@@ -131,9 +152,35 @@ def test_apply_prunes_strays_in_claude_rules_and_claude_hooks(lab):
     after = json.loads(settings.read_text(encoding='utf-8'))
     assert after['model'] == 'x' and after['permissions'] == {'allow': ['Read']}
     assert after['hooks'] == json.loads((ROOT / 'claude-home/settings.json').read_text(encoding='utf-8'))['hooks']
-    assert after['enabledPlugins'] == {'a@b': True}  # plugin keys stay local until the subscription flag is on
+    manifest = json.loads((ROOT / 'plugins/manifest.json').read_text(encoding='utf-8'))['claude']['plugins']
+    assert after['enabledPlugins'] == {pid: spec['enabled'] for pid, spec in manifest.items()}  # flag on: hub-owned
     for rule in RULES:
         assert (home / '.claude/rules' / rule).read_bytes() == (ROOT / 'claude-home/rules' / rule).read_bytes()
     assert (home / '.claude/RTK.md').read_bytes() == (ROOT / 'claude-home/RTK.md').read_bytes()
     assert (home / '.claude/hooks/rtk-rewrite.sh').stat().st_mode & 0o100
     assert not (home / '.claude/skills').exists()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='runs the kstack-hub CLI, whose store uses fcntl (Linux container only)')
+def test_flag_off_apply_keeps_extra_hooks_and_hook_files(lab_off):
+    home, env, bundle, _ = lab_off
+    other_hook = home / '.claude/hooks/other-tool.sh'
+    other_hook.parent.mkdir(parents=True)
+    other_hook.write_bytes(b'#!/bin/sh\n')
+    stray_rule = home / '.claude/rules/hand-written.md'
+    stray_rule.parent.mkdir(parents=True)
+    stray_rule.write_bytes(b'stray rule\n')
+    settings = home / '.claude/settings.json'
+    before = {'model': 'x', 'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': '$HOME/.local/bin/other stop'}]}]},
+              'enabledPlugins': {'a@b': True}}
+    settings.write_text(json.dumps(before), encoding='utf-8')
+
+    proc = subprocess.run([sys.executable, str(ROOT / 'scripts/kstack-apply')], input=bundle.read_bytes(),
+                          capture_output=True, env=env)
+    result = json.loads(proc.stdout)
+    assert proc.returncode == 0, result
+
+    assert other_hook.exists() and str(other_hook) not in result['applied']['pruned']
+    assert not stray_rule.exists()  # rules were exclusive before the flag existed
+    assert json.loads(settings.read_text(encoding='utf-8')) == before
+    assert (home / '.claude/hooks/rtk-rewrite.sh').stat().st_mode & 0o100

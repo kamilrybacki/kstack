@@ -56,16 +56,22 @@ def _plugins_block(repo, harnesses, execute):
     return _check(check_plugins, {'manifest': filtered, 'execute': bool(execute)})
 
 
+AUTHORITATIVE_HOOKS_DIR = '.claude/hooks'
+
+
 def _settings_keys(repo, plugins_block, execute):
-    """Keys the hub owns in the claude settings.json. hooks always; plugin keys only when executing."""
+    """Keys the hub owns in the claude settings.json. Only with the subscription flag (execute):
+    hooks, enabledPlugins and extraKnownMarketplaces. Without it the host's additive merge stays in charge."""
     keys = {}
+    if not execute:
+        return keys
     path = repo / 'claude-home/settings.json'
     if path.is_file():
         hooks = _read_json(path, 'claude-home/settings.json').get('hooks')
         if isinstance(hooks, dict):
             keys['hooks'] = hooks
     claude = (plugins_block or {}).get('manifest', {}).get('claude')
-    if execute and claude:
+    if claude:
         keys['enabledPlugins'] = {pid: spec['enabled'] for pid, spec in claude.get('plugins', {}).items()}
         keys['extraKnownMarketplaces'] = {
             name: {'source': {'source': 'github', 'repo': spec['repo']}}
@@ -100,6 +106,8 @@ def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False
                    'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks],
                    'harnesses': list(profile['harnesses'])}
         exclusive = exclusive_dirs(manifest, profile['harnesses'], os_name)
+        if not plugins:  # authoritative hooks follow the subscription flag; rules predate it and stay exclusive
+            exclusive = [target for target in exclusive if target != AUTHORITATIVE_HOOKS_DIR]
         if exclusive:
             managed['exclusive'] = exclusive
         block = _plugins_block(repo, profile['harnesses'], plugins)
