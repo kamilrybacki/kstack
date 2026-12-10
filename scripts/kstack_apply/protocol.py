@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import ntpath
+import os
 import posixpath
 import re
 import struct
@@ -89,24 +90,52 @@ def check_header(header, bundle, host):
         raise ProtocolError('missing managed set')
 
 
+def ssh_keygen_path(*, windows=None, environ=None):
+    """Windows never searches PATH: the inbox OpenSSH client under SystemRoot is the only trusted copy."""
+    if windows is None:
+        windows = os.name == 'nt'
+    if not windows:
+        return 'ssh-keygen'
+    environ = os.environ if environ is None else environ
+    root = environ.get('SystemRoot') or environ.get('windir') or ''
+    if not ntpath.isabs(root) or not ntpath.splitdrive(root)[0]:
+        raise ProtocolError('SystemRoot is required to locate ssh-keygen')
+    return ntpath.join(root, 'System32', 'OpenSSH', 'ssh-keygen.exe')
+
+
 def verify(raw, signature, allowed):
     if not allowed or not signature:
         raise ProtocolError('missing signature or allowed signers')
     with tempfile.TemporaryDirectory(prefix='kstack-verify-') as tmp:
         sig = Path(tmp) / 'signature'
         sig.write_bytes(signature)
-        process = subprocess.run(
-            ['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'kstack-hub',
-             '-n', 'kstack-bundle', '-s', str(sig)], input=raw,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        try:
+            process = subprocess.run(
+                [ssh_keygen_path(), '-Y', 'verify', '-f', str(allowed), '-I', 'kstack-hub',
+                 '-n', 'kstack-bundle', '-s', str(sig)], input=raw,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except OSError as exc:
+            raise ProtocolError('ssh-keygen is unavailable') from exc
         if process.returncode:
             raise ProtocolError('signature verification failed')
 
 
-def safe_name(name):
+_RESERVED = re.compile(r'(?i)(?:con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])')
+
+
+def safe_name(name, *, windows=None):
+    """Reject names that escape or alias on POSIX; with windows also drive, stream, device and dot/space names."""
+    if windows is None:
+        windows = os.name == 'nt'
     if (not isinstance(name, str) or not name or '\\' in name or '\x00' in name
             or ':' in name or name.startswith('/') or ntpath.splitdrive(name)[0] or '..' in name.split('/')):
         raise UnsafeTar('unsafe member path')
+    if windows:
+        for part in name.split('/'):
+            if part in ('', '.'):
+                continue
+            if part[-1] in '. ' or _RESERVED.fullmatch(part.split('.', 1)[0].rstrip(' ')):
+                raise UnsafeTar('unsafe member path')
     return posixpath.normpath(name)
 
 
@@ -116,20 +145,31 @@ class ArchiveMembers(dict):
         self.targets = {}
 
 
-def validate_tar(data, *, max_members=MAX_MEMBERS, max_size=MAX_BUNDLE):
+def validate_tar(data, *, max_members=MAX_MEMBERS, max_size=MAX_BUNDLE, windows=None):
     """Return validated members. Ancestors must be directories, never links."""
+    if windows is None:
+        windows = os.name == 'nt'
     if len(data) > max_size:
         raise UnsafeTar('archive limits exceeded')
     try:
         members = ArchiveMembers()
+        folded = set()
         size = 0
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
             for member in archive:
-                name = safe_name(member.name)
+                name = safe_name(member.name, windows=windows)
                 if name in members:
                     raise UnsafeTar('duplicate member path')
+                if windows:
+                    # NTFS is case-insensitive: Foo and foo name the same file.
+                    key = name.casefold()
+                    if key in folded:
+                        raise UnsafeTar('duplicate member path')
+                    folded.add(key)
                 if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
                     raise UnsafeTar('special member')
+                if windows and (member.issym() or member.islnk()):
+                    raise UnsafeTar('links are not supported on windows')
                 if name == '.' and not member.isdir():
                     raise UnsafeTar('invalid archive root')
                 size += member.size

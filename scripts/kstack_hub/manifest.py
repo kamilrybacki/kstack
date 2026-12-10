@@ -6,12 +6,12 @@ import os
 from pathlib import Path, PurePosixPath
 
 from . import HubError
-from .profile import HARNESSES
+from .profile import HARNESSES, check_os
 
 TOP = {'version', 'files', 'symlinks'}
 TOP_OPTIONAL = {'exclude', 'todo'}
 MAPPING = {'root', 'pattern', 'target'}
-MAPPING_OPTIONAL = {'recursive', 'harness', 'mode'}
+MAPPING_OPTIONAL = {'recursive', 'harness', 'mode', 'os'}
 MODES = ('file', 'exclusive')
 
 
@@ -49,6 +49,9 @@ def _mapping(item):
     harness = item.get('harness')
     if 'harness' in item and (not isinstance(harness, str) or harness not in HARNESSES):
         raise HubError('manifest harness must be one of ' + ', '.join(HARNESSES))
+    os_name = item.get('os')
+    if 'os' in item:
+        check_os(os_name)
     mode = item.get('mode', 'file')
     if mode not in MODES:
         raise HubError('manifest mode must be one of ' + ', '.join(MODES))
@@ -56,7 +59,7 @@ def _mapping(item):
     _guard_skills(target, mode)
     return {'root': _relative(item['root'], 'root'), 'pattern': item['pattern'],
             'target': target, 'recursive': recursive,
-            'harness': harness, 'mode': mode}
+            'harness': harness, 'mode': mode, 'os': os_name}
 
 
 def validate_manifest(manifest):
@@ -119,24 +122,29 @@ def _walk(repo, mapping, exclude):
     return found
 
 
-def _active(mapping, harnesses):
-    """A mapping without a harness is shared. With harnesses=None nothing is filtered."""
+def _active(mapping, harnesses, os_name='posix'):
+    """A mapping without a harness is shared. With harnesses=None nothing is filtered.
+
+    A mapping with an os key (for example bash hooks, os "posix") only travels to hosts of that OS.
+    """
+    if mapping['os'] is not None and mapping['os'] != os_name:
+        return False
     return mapping['harness'] is None or harnesses is None or mapping['harness'] in harnesses
 
 
-def exclusive_dirs(manifest, harnesses=None):
+def exclusive_dirs(manifest, harnesses=None, os_name='posix'):
     """Target directories the hub fully owns, for the mappings active under these harnesses."""
     return sorted({m['target'] for kind in ('files', 'symlinks') for m in manifest[kind]
-                   if m['mode'] == 'exclusive' and _active(m, harnesses)})
+                   if m['mode'] == 'exclusive' and _active(m, harnesses, os_name)})
 
 
-def collect(repo, manifest, harnesses=None):
+def collect(repo, manifest, harnesses=None, os_name='posix'):
     """Return (files, symlinks) as sorted Mapping lists; targets must be unique."""
     result, targets = {}, set()
     for kind in ('files', 'symlinks'):
         items = []
         for mapping in manifest[kind]:
-            if not _active(mapping, harnesses):
+            if not _active(mapping, harnesses, os_name):
                 continue
             items.extend(_walk(repo, mapping, manifest['exclude']))
         for item in items:

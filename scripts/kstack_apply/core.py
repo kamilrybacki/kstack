@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 
-from . import safefs, storage
+from . import fsretry, safefs, storage
 from .merge import SUPPORTED, MARKER, merge_settings, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
@@ -1002,12 +1002,12 @@ def execute(header, bundle, cfg, result):
             try:
                 extract_tar(bundle, temporary, members)
                 if not release.exists():
-                    os.replace(temporary, release)
+                    fsretry.replace(temporary, release)
                 elif not trees_equal(release, temporary):
                     replace_release(release, temporary, cfg.state / 'releases')
             finally:
                 if temporary.exists():
-                    shutil.rmtree(temporary)
+                    fsretry.rmtree(temporary)
             transaction.apply()
         except Exception:
             # A journaled record may not be durable yet (the directory fsync can fail after the

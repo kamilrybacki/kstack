@@ -13,6 +13,8 @@ from test_kstack_apply_integration import archive, client  # noqa: F401  (client
 from test_kstack_apply_authoritative import managed, status
 from test_kstack_apply_fixes3 import config, header_for
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
+
 
 def journaled_but_unsettled(client, monkeypatch, content=b'one'):
     """Apply once with a journal write whose directory sync fails after the rename became visible."""

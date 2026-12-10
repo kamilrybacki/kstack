@@ -16,6 +16,7 @@ import stat
 from typing import NamedTuple
 
 from .protocol import ProtocolError
+from . import fsretry
 
 
 NOFOLLOW = os.name == 'posix' and hasattr(os, 'O_NOFOLLOW') and os.open in os.supports_dir_fd
@@ -259,9 +260,9 @@ def _remove_children(fd, depth):
                 _remove_children(child, depth + 1)
             finally:
                 os.close(child)
-            os.rmdir(name, dir_fd=fd)
+            fsretry.rmdir(name, dir_fd=fd)
         else:
-            os.unlink(name, dir_fd=fd)
+            fsretry.unlink(name, dir_fd=fd)
 
 
 def remove_at(fd, name):
@@ -270,14 +271,14 @@ def remove_at(fd, name):
     if info is None:
         return
     if not stat.S_ISDIR(info.st_mode):
-        os.unlink(name, dir_fd=fd)
+        fsretry.unlink(name, dir_fd=fd)
         return
     child = open_child(fd, name)
     try:
         _remove_children(child, 0)
     finally:
         os.close(child)
-    os.rmdir(name, dir_fd=fd)
+    fsretry.rmdir(name, dir_fd=fd)
 
 
 def unlink_leaf(path):
@@ -290,7 +291,7 @@ def unlink_leaf(path):
         target = Path(path)
         if target.is_dir() and not target.is_symlink():
             return False
-        target.unlink(missing_ok=True)
+        fsretry.unlink(target, missing_ok=True)
         return True
     try:
         with parent_fd(path) as (fd, name):
@@ -300,7 +301,7 @@ def unlink_leaf(path):
             if stat.S_ISDIR(info.st_mode):
                 return False
             try:
-                os.unlink(name, dir_fd=fd)
+                fsretry.unlink(name, dir_fd=fd)
             except (IsADirectoryError, PermissionError):
                 if stat.S_ISDIR(lstat_leaf(fd, name).st_mode):
                     return False
@@ -315,10 +316,10 @@ def remove_tree(path):
     if not NOFOLLOW:
         target = Path(path)
         if target.is_symlink() or not target.is_dir():
-            target.unlink(missing_ok=True)
+            fsretry.unlink(target, missing_ok=True)
         else:
             import shutil
-            shutil.rmtree(target)
+            fsretry.rmtree(target)
         return
     try:
         with parent_fd(path) as (fd, name):
@@ -330,13 +331,13 @@ def remove_tree(path):
 def rename_at(source, target):
     """Atomically rename source over target; both must live in the same directory (renameat on one descriptor)."""
     if not NOFOLLOW:
-        os.replace(source, target)
+        fsretry.replace(source, target)
         return
     with parent_fd(source) as (fd, name):
         with parent_fd(target) as (other, leaf):
             if os.fstat(fd).st_ino != os.fstat(other).st_ino or os.fstat(fd).st_dev != os.fstat(other).st_dev:
                 raise ProtocolError('rename across directories')
-        os.replace(name, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+        fsretry.replace(name, leaf, src_dir_fd=fd, dst_dir_fd=fd)
         os.fsync(fd)
 
 

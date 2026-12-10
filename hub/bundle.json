@@ -3,7 +3,7 @@
   "exclude": ["__pycache__", "*.pyc", ".*"],
   "files": [
     {"root": "pi/extensions", "pattern": "*.ts", "recursive": false, "target": ".pi/agent/extensions", "harness": "pi"},
-    {"root": "claude-home/hooks", "pattern": "*.sh", "recursive": false, "target": ".claude/hooks", "harness": "claude"},
+    {"root": "claude-home/hooks", "pattern": "*.sh", "recursive": false, "target": ".claude/hooks", "harness": "claude", "os": "posix"},
     {"root": "claude-home", "pattern": "RTK.md", "recursive": false, "target": ".claude", "harness": "claude"},
     {"root": "claude-home/rules", "pattern": "*.md", "recursive": true, "target": ".claude/rules", "harness": "claude", "mode": "exclusive"}
   ],

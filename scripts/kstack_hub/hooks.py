@@ -1,7 +1,9 @@
 """hooks/registry.json -> kstack-apply managed entries for one host profile."""
+import ntpath
 import shlex
 
 from . import HubError
+from .profile import check_os
 from kstack_apply.merge import EVENTS, SUPPORTED
 
 REQUIRED = {'id', 'event', 'harnesses', 'command', 'timeout_sec', 'fail_open'}
@@ -11,7 +13,7 @@ FORBIDDEN = set('$`;|&<>\n\r')
 CHECKOUT = '$HOME/Code/kstack'
 
 
-def _argv(command, harness, home, kstack_root=None):
+def _argv(command, harness, home, kstack_root=None, os_name='posix'):
     if not isinstance(command, str):
         raise HubError('hook command must be a string')
     text = command.replace('{harness}', harness)
@@ -24,7 +26,7 @@ def _argv(command, harness, home, kstack_root=None):
     if not tokens:
         raise HubError('hook command is empty')
     # Substitute after splitting, so a home with spaces or quotes stays one argument.
-    return [_expand_token(token, home, kstack_root) for token in tokens]
+    return [_expand_token(token, home, kstack_root, os_name) for token in tokens]
 
 
 def _in_checkout(token):
@@ -43,15 +45,22 @@ def needs_checkout(command):
     return any(_in_checkout(t) for t in tokens)
 
 
-def _expand_token(token, home, kstack_root):
+def _expand_token(token, home, kstack_root, os_name):
     if kstack_root is not None and _in_checkout(token):
-        return kstack_root + token[len(CHECKOUT):]
-    return _expand_home(token, home)
+        return _join(kstack_root, token[len(CHECKOUT):], os_name)
+    return _expand_home(token, home, os_name)
 
 
-def _expand_home(token, home):
+def _join(base, rest, os_name):
+    # A Windows base takes backslash separators; the registry spells paths with "/".
+    if os_name == 'windows' and rest:
+        return base + ntpath.normpath(rest.replace('/', '\\'))
+    return base + rest
+
+
+def _expand_home(token, home, os_name='posix'):
     if token == '$HOME' or token.startswith('$HOME/'):
-        token = home + token[len('$HOME'):]
+        token = _join(home, token[len('$HOME'):], os_name)
     elif '$' in token:
         raise HubError('hook command uses shell syntax beyond $HOME and {harness}')
     return token
@@ -69,13 +78,14 @@ def _check_hook(hook, seen):
     seen.add(hook['id'])
 
 
-def render_entries(registry, harnesses, home, kstack_root=None):
+def render_entries(registry, harnesses, home, kstack_root=None, os_name='posix'):
     """Return ({harness: [entry]}, notes) for the profile's harnesses.
 
     Hooks that run from the kstack checkout use `kstack_root`; without it they are left out.
     """
     if not isinstance(registry, dict) or registry.get('version') != 1 or not isinstance(registry.get('hooks'), list):
         raise HubError('registry must be {"version": 1, "hooks": [...]}')
+    check_os(os_name)
     seen = set()
     for hook in registry['hooks']:
         _check_hook(hook, seen)
@@ -93,7 +103,7 @@ def render_entries(registry, harnesses, home, kstack_root=None):
             if kstack_root is None and needs_checkout(hook['command']):
                 notes.append(f"{harness}: hook {hook['id']} not rendered; host has no kstack_root")
                 continue
-            argv = _argv(hook['command'], harness, home, kstack_root)
+            argv = _argv(hook['command'], harness, home, kstack_root, os_name)
             entry = {'id': hook['id'], 'event': hook['event'], 'program': argv[0], 'args': argv[1:],
                      'timeout_sec': hook['timeout_sec'], 'fail_open': hook['fail_open']}
             if 'matcher' in hook:

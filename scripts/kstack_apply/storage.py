@@ -17,17 +17,18 @@ from .protocol import ProtocolError
 # Directory-descriptor primitives live in safefs and are shared with core; re-exported here.
 from .safefs import (NOFOLLOW, _DIRECTORY, ancestor_error, lstat_leaf, open_child, parent_fd, read_leaf)  # noqa: E402,F401
 from . import safefs  # noqa: E402
+from . import fsretry  # noqa: E402
 
 
 def remove(path):
     """Unlink a leaf (no-follow); a missing leaf or missing ancestor is not an error."""
     if not NOFOLLOW:
-        Path(path).unlink(missing_ok=True)
+        fsretry.unlink(path, missing_ok=True)
         return
     try:
         with parent_fd(path) as (fd, name):
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(name, dir_fd=fd)
+                fsretry.unlink(name, dir_fd=fd)
     except FileNotFoundError:
         pass
 
@@ -44,10 +45,10 @@ def atomic_write(path, content, *, mode=0o600):
             output.flush()
             os.fsync(output.fileno())
         os.chmod(temporary, mode)
-        os.replace(temporary, path)
+        fsretry.replace(temporary, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary)
+            fsretry.unlink(temporary)
 
 
 def atomic_write_fd(path, content, mode):
@@ -61,11 +62,11 @@ def atomic_write_fd(path, content, mode):
                 output.flush()
                 os.fsync(output.fileno())
                 os.fchmod(output.fileno(), mode)
-            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            fsretry.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
         finally:
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(temporary, dir_fd=directory)
+                fsretry.unlink(temporary, dir_fd=directory)
 
 
 def write_json(path, value):
@@ -178,7 +179,7 @@ class ApplyLock:
                             raise Locked('another receiver holds the lock')
                         if attempt or self.path.stat() != old_stat:
                             raise Locked('lock changed during stale detection')
-                        self.path.unlink()
+                        fsretry.unlink(self.path)
                     except (ValueError, AttributeError, OSError):
                         raise Locked('cannot establish that lock is stale') from None
             raise Locked('another receiver holds the lock')
@@ -200,7 +201,7 @@ class ApplyLock:
         if self.windows:
             with contextlib.suppress(OSError, ValueError):
                 if read_json(self.path, {}).get('token') == self.token:
-                    self.path.unlink()
+                    fsretry.unlink(self.path)
 
 
 @contextlib.contextmanager
@@ -335,7 +336,7 @@ def remove_dir(path):
                     return
                 if not stat.S_ISDIR(info.st_mode):
                     raise ProtocolError('refusing to remove non-directory as directory')
-                os.rmdir(name, dir_fd=fd)
+                fsretry.rmdir(name, dir_fd=fd)
                 os.fsync(fd)
         except FileNotFoundError:
             pass
@@ -343,7 +344,7 @@ def remove_dir(path):
     if path.is_symlink() or (path.exists() and not path.is_dir()):
         raise ProtocolError('refusing to remove non-directory as directory')
     with contextlib.suppress(FileNotFoundError):
-        path.rmdir()
+        fsretry.rmdir(path)
 
 
 def restore(path, before, state, action=None):
@@ -368,19 +369,19 @@ def replace_symlink(path, target):
             temporary = '.' + name + '.tmp-' + uuid.uuid4().hex
             try:
                 os.symlink(target, temporary, dir_fd=fd)
-                os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+                fsretry.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
                 os.fsync(fd)
             finally:
                 with contextlib.suppress(FileNotFoundError):
-                    os.unlink(temporary, dir_fd=fd)
+                    fsretry.unlink(temporary, dir_fd=fd)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
     try:
         os.symlink(target, temporary)
-        os.replace(temporary, path)
+        fsretry.replace(temporary, path)
     finally:
-        temporary.unlink(missing_ok=True)
+        fsretry.unlink(temporary, missing_ok=True)
 
 
 def generation(state):

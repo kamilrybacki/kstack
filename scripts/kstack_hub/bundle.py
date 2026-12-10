@@ -35,6 +35,7 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
     if type(generation) is not int or generation < 0:
         raise HubError('generation must be a non-negative integer')
     repo = Path(repo)
+    os_name = profile.get('os', 'posix')
     notes = []
     if op == 'status':
         tar, managed = b'', {'entries': {}, 'files': [], 'symlinks': []}
@@ -43,17 +44,18 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
             registry = json.loads((repo / 'hooks/registry.json').read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
             raise HubError('cannot read hooks/registry.json') from exc
-        entries, notes = render_entries(registry, profile['harnesses'], profile['home'], profile.get('kstack_root'))
+        entries, notes = render_entries(registry, profile['harnesses'], profile['home'],
+                                        profile.get('kstack_root'), os_name)
         _check(validate_entries, entries)
         manifest = load_manifest(repo / 'hub/bundle.json')
-        files, symlinks = collect(repo, manifest, profile['harnesses'])
+        files, symlinks = collect(repo, manifest, profile['harnesses'], os_name)
         tar = build_tar(repo, [m.source for m in files + symlinks])
         _check(protocol.validate_tar, tar)
         managed = {'entries': entries,
                    'files': [{'source': m.source, 'target': m.target} for m in files],
                    'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks],
                    'harnesses': list(profile['harnesses'])}
-        exclusive = exclusive_dirs(manifest, profile['harnesses'])
+        exclusive = exclusive_dirs(manifest, profile['harnesses'], os_name)
         if exclusive:
             managed['exclusive'] = exclusive
     digest = 'sha256:' + hashlib.sha256(tar).hexdigest()

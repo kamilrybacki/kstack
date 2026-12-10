@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
+
 
 @pytest.mark.skipif(os.name != "posix", reason="the executable launcher is POSIX")
 def test_forced_command_ignores_argv(tmp_path):
