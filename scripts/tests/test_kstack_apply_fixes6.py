@@ -7,7 +7,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client  # noqa: F401  (client is a fixture)
-from test_kstack_apply_authoritative import managed
+from test_kstack_apply_authoritative import managed, status
+from test_kstack_apply_fixes3 import config
 
 
 def manifest_with(target, mode='file'):
@@ -196,3 +197,54 @@ def test_a_managed_symlink_under_a_symlinked_parent_on_disk_is_refused(client):
     proc, result = client(bundle=bundle, managed=desired, generation=1)
     assert proc.returncode != 0 and not result['ok'], result
     assert not (outside / 'link').exists() and not (client.home / 'plain').exists()
+
+
+# --- L4: drift stops reading at the byte budget -------------------------------------------------------------
+
+def test_drift_reads_no_bytes_after_the_budget_is_spent(client, monkeypatch):
+    from kstack_apply import core, safefs, storage
+    names = ['one', 'two', 'three', 'four']
+    bundle = archive([(name, 'file', name.encode() * 2000) for name in names])
+    cfg = config(client)
+    desired = managed(client, [(name, 'tool' + name) for name in names])
+    assert client(bundle=bundle, managed=desired)[0].returncode == 0
+    old, active = core.inventory(cfg), storage.read_pointer(cfg.state / 'current')
+    budget, counts = 12000, {'bytes': 0}
+    real = safefs.open_regular
+
+    class Counting:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def read(self, size=-1):
+            data = self.handle.read(size)
+            counts['bytes'] += len(data)
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+    monkeypatch.setattr(core, 'open_regular', lambda path: Counting(real(path)))
+    core.drift(cfg, old, active, byte_limit=budget)
+    assert counts['bytes'] <= 2 * budget
+    counts['bytes'] = 0
+    found, incomplete, unchecked = core.drift_scan(cfg, old, active, byte_limit=budget)
+    assert counts['bytes'] <= 2 * budget
+    assert incomplete is True and len(unchecked) >= 2
+    counts['bytes'] = 0
+    core.drift(cfg, old, active, byte_limit=0)
+    assert counts['bytes'] == 0
+
+
+def test_status_reports_drift_as_complete_when_nothing_was_left_unchecked(client):
+    bundle = archive([('payload', 'file', b'z' * 4096)])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=bundle, managed=desired)[0].returncode == 0
+    result = status(client)[1]
+    assert result['drift_complete'] is True and result['drift_unchecked'] == []

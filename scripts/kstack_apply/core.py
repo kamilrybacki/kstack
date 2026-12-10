@@ -518,25 +518,35 @@ def compare_files(owned, expected, remaining, chunk=CHUNK):
             return 'different', 0
         if (left.st_mode & 0o777) != (right.st_mode & 0o777):
             return 'different', 0
+        if left.st_size != right.st_size:
+            return 'different', 0
+        if left.st_size > remaining:
+            return 'over', 0
         used = 0
-        while True:
-            a, b = one.read(chunk), two.read(chunk)
-            used += max(len(a), len(b))
-            if used > remaining:
-                return 'over', used
+        while used < left.st_size:
+            a, b = one.read(min(chunk, left.st_size - used)), two.read(min(chunk, left.st_size - used))
             if a != b:
-                return 'different', used
+                return 'different', used + max(len(a), len(b))
             if not a:
-                return 'same', used
+                return 'different', used
+            used += len(a)
+        return 'same', used
 
 
 def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
-    """Return (paths, incomplete): owned paths that differ from the active manifest plus extras in exclusive dirs.
+    """Return (paths, incomplete); see drift_scan for the files left unchecked."""
+    found, incomplete, _ = drift_scan(cfg, old, active, limit, byte_limit)
+    return found, incomplete
 
-    Read-only. Entries and compared bytes draw on one shared budget; running out sets incomplete.
+
+def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
+    """Return (paths, incomplete, unchecked): owned paths that differ from the active manifest plus extras in exclusive dirs.
+
+    Read-only. Entries and compared bytes draw on one shared budget; running out sets incomplete, stops all
+    reading, and lists every path not examined in unchecked.
     """
     if not active:
-        return [], False
+        return [], False, []
     name = storage.release_name(active)
     committed = storage.last_record(cfg.state)
     identity = committed.get('identity') if committed and committed.get('digest') == active else None
@@ -544,16 +554,17 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
     manifest = storage.read_json(manifest_path)
     release = cfg.state / 'releases' / name
     if not isinstance(manifest, dict):
-        return [str(manifest_path)], False
+        return [str(manifest_path)], False, []
     if safefs.kind(release) != 'dir':
-        return [str(release)], False
-    found, incomplete = [], False
+        return [str(release)], False, []
+    found, incomplete, unchecked, exhausted = [], False, [], False
     entries, spent = [limit], 0
     for item in manifest.get('files', []):
         entries[0] -= 1
-        if entries[0] < 0:
+        if entries[0] < 0 or exhausted:
             incomplete = True
-            break
+            unchecked.append(item['target'])
+            continue
         path = Path(item['target'])
         try:
             source = release_referent(release, release / item['source'])
@@ -563,7 +574,8 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             verdict, used = compare_files(path, source, byte_limit - spent)
             spent += used
             if verdict == 'over':
-                incomplete = True
+                incomplete = exhausted = True
+                unchecked.append(str(path))
             elif verdict == 'different':
                 found.append(str(path))
         except (OSError, ProtocolError):
@@ -572,7 +584,8 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
         entries[0] -= 1
         if entries[0] < 0:
             incomplete = True
-            break
+            unchecked.append(item['target'])
+            continue
         path = Path(item['target'])
         try:
             if safefs.readlink(path) != str(release / item['source']):
@@ -581,14 +594,17 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             found.append(str(path))
     wanted = {item['target'] for kind in ('files', 'symlinks') for item in manifest.get(kind, [])}
     for root in old.get('exclusive', []):
+        if incomplete and entries[0] < 0:
+            unchecked.append(root)
+            continue
         try:
             found.extend(str(path) for path in exclusive_extras(Path(root), wanted, budget=entries))
         except BudgetExceeded:
             incomplete = True
-            break
+            unchecked.append(root)
         except ProtocolError:
             found.append(root)
-    return sorted(set(found)), incomplete
+    return sorted(set(found)), incomplete, sorted(set(unchecked))
 
 
 def candidates(cfg, owned):
@@ -802,7 +818,8 @@ def execute(header, bundle, cfg, result):
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
-        result['drift'], result['incomplete'] = drift(cfg, old, active)
+        result['drift'], result['incomplete'], unchecked = drift_scan(cfg, old, active)
+        result['drift_complete'], result['drift_unchecked'] = not result['incomplete'], unchecked
         return
     if op in ('apply', 'rollback') and header['generation'] <= current_generation:
         raise ProtocolError('generation must be strictly increasing')
