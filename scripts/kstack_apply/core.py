@@ -360,6 +360,20 @@ def exclusive_extras(root, keep, limit=10000, budget=None):
     return [path for path in extras if str(path) not in keep]
 
 
+def exclusive_membership(current):
+    """Files under each exclusive root before an apply, so a rollback removes only what appeared afterwards.
+
+    A root that cannot be listed within the limits maps to None, which makes a rollback leave that root alone.
+    """
+    membership = {}
+    for root in current.get('exclusive', []):
+        try:
+            membership[root] = [str(path) for path in exclusive_extras(Path(root), set())]
+        except (ProtocolError, BudgetExceeded, OSError):
+            membership[root] = None
+    return membership
+
+
 CHUNK = 1 << 20
 DRIFT_BYTE_LIMIT = 256 << 20
 
@@ -782,7 +796,9 @@ def execute(header, bundle, cfg, result):
         recovered = storage.read_json(cfg.state / 'recovered.json', {})
         if record:
             validate_record(cfg, record)
-        if record and record['before_current'] == digest and recovered.get('id') != record['id']:
+        # The digest alone is not enough: several retained policies can share one digest.
+        if (record and record['before_current'] == digest and record.get('before_identity') == identity
+                and recovered.get('id') != record['id']):
             # Restore the actual before-state, including user edits preceding that apply.
             fresh_merges = {str(item['path']): item for item in operations if item['action'] == 'merge'}
             operations, pruned = [], []
@@ -807,8 +823,16 @@ def execute(header, bundle, cfg, result):
             # Files added under a restored exclusive root since that apply are not in the before-state: remove them.
             restored = set(next_inventory.get('files', [])) | set(next_inventory.get('symlinks', []))
             scheduled = {str(item['path']) for item in operations}
+            existing = record.get('exclusive_before') or {}
             for root in next_inventory.get('exclusive', []):
-                for path in exclusive_extras(Path(root), restored | scheduled):
+                # The saved inventory is data on disk: revalidate the root and every generated delete before any mutation.
+                cfg.exclusive_root(root)
+                if not isinstance(existing.get(root), list):
+                    # Unknown before-membership: delete nothing rather than guess.
+                    continue
+                keep = restored | scheduled | set(existing[root])
+                for path in exclusive_extras(Path(root), keep):
+                    cfg.target(str(path))
                     operations.append({'action': 'delete', 'path': path})
                     pruned.append(str(path))
     # Acquiring creates only state/lock, after all request and plan validation above.
@@ -831,6 +855,7 @@ def execute(header, bundle, cfg, result):
         transaction = storage.Transaction(cfg.state, header,
             operations + metadata_operations(cfg, next_inventory, digest, last_good) + [manifest_op], windows=windows)
         previous = storage.last_record(cfg.state)
+        transaction.record['exclusive_before'] = exclusive_membership(inventory(cfg))
         transaction.record['identity'] = identity
         transaction.record['before_identity'] = previous.get('identity') if previous and previous.get('digest') == active else None
         transaction.prepare()

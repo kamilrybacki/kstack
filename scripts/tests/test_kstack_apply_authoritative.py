@@ -618,3 +618,61 @@ def test_legacy_digest_keyed_manifest_survives_gc_and_serves_rollback(client):
     proc, result = client('rollback', bundle=first, managed=desired, generation=4)
     assert proc.returncode == 0, result
     assert (client.home / 'tool').read_bytes() == b'version 1'
+
+
+def test_rollback_between_two_policies_of_one_digest_needs_the_exact_before_identity(client):
+    shared = archive([('payload', 'file', b'shared bytes')])
+    other = archive([('payload', 'file', b'other bytes')])
+    first = managed(client, [('payload', 'tool')])
+    second = managed(client, [('payload', 'tool2')])
+    assert client(bundle=shared, managed=first, generation=1)[0].returncode == 0
+    assert client(bundle=shared, managed=second, generation=2)[0].returncode == 0
+    assert client(bundle=other, managed=first, generation=3)[0].returncode == 0
+    proc, result = client('rollback', bundle=shared, managed=first, generation=4)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'shared bytes'
+    assert not (client.home / 'tool2').exists()
+
+
+def inventory_backup(client):
+    state = client.tmp / 'apply'
+    record = json.loads((state / 'journal.jsonl').read_text().splitlines()[-1])
+    operation = next(item for item in record['ops'] if item['path'] == str(state / 'inventory.json'))
+    return state / operation['before']['backup']
+
+
+def test_rollback_revalidates_restored_exclusive_roots_and_every_delete(client):
+    first = archive([('payload', 'file', b'version 1')])
+    root = client.home / '.local/share/kstack/alpha'
+    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
+    assert client(bundle=first, managed=desired, generation=1)[0].returncode == 0
+    second = archive([('payload', 'file', b'version 2')])
+    assert client(bundle=second, managed=desired, generation=2)[0].returncode == 0
+    victim = client.home / 'documents' / 'precious'
+    victim.parent.mkdir()
+    victim.write_bytes(b'precious')
+    saved = inventory_backup(client)
+    value = json.loads(saved.read_text())
+    value['exclusive'] = [str(client.home / 'documents')]
+    saved.write_text(json.dumps(value))
+    proc, result = client('rollback', bundle=first, managed=desired, generation=3)
+    assert proc.returncode != 0, result
+    assert victim.read_bytes() == b'precious'
+    assert (root / 'keep').read_bytes() == b'version 2'
+
+
+def test_rollback_keeps_untouched_files_that_existed_before_the_apply(client):
+    root = client.home / '.local/share/kstack/alpha'
+    first = archive([('payload', 'file', b'version 1')])
+    exclusive = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
+    assert client(bundle=first, managed=exclusive, generation=1)[0].returncode == 0
+    # The next policy stops owning the root, so a file placed there is never pruned by the apply.
+    plain = managed(client, [('payload', '.local/share/kstack/alpha/keep')])
+    (root / 'preexisting').write_bytes(b'mine')
+    second = archive([('payload', 'file', b'version 2')])
+    assert client(bundle=second, managed=plain, generation=2)[0].returncode == 0
+    (root / 'created-after').write_bytes(b'later')
+    proc, result = client('rollback', bundle=first, managed=exclusive, generation=3)
+    assert proc.returncode == 0, result
+    assert (root / 'preexisting').read_bytes() == b'mine'
+    assert not (root / 'created-after').exists()
