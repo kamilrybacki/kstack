@@ -317,20 +317,30 @@ def build_plan(managed, cfg, members, bundle, old):
     return desired, next_inventory, operations, merged, pruned
 
 
-def exclusive_extras(root, keep, limit=10000):
-    """Regular files and links under root that are not in keep. Never follows links."""
+class BudgetExceeded(ProtocolError):
+    """A bounded scan ran out of its shared entry or byte budget."""
+
+
+def exclusive_extras(root, keep, limit=10000, budget=None):
+    """Regular files and links under root that are not in keep. Never follows links.
+
+    `budget` is a shared one-element list holding the entries still allowed, so several roots draw on one limit.
+    """
     if root.is_symlink():
         raise ProtocolError('symlinked exclusive directory')
     if not root.exists():
         return []
     if not root.is_dir():
         raise ProtocolError('exclusive target is not a directory')
-    extras, stack, seen = [], [root], 0
+    remaining = budget if budget is not None else [limit]
+    extras, stack = [], [root]
     while stack:
         with os.scandir(stack.pop()) as entries:
             for entry in sorted(entries, key=lambda item: item.name):
-                seen += 1
-                if seen > limit:
+                remaining[0] -= 1
+                if remaining[0] < 0:
+                    if budget is not None:
+                        raise BudgetExceeded('exclusive directory scan budget exhausted')
                     raise ProtocolError('exclusive directory too large')
                 path, mode = Path(entry.path), os.lstat(entry.path).st_mode
                 if stat.S_ISDIR(mode):
@@ -346,40 +356,102 @@ def exclusive_extras(root, keep, limit=10000):
     return [path for path in extras if str(path) not in keep]
 
 
-def drift(cfg, old, active, limit=10000):
-    """Owned paths that differ from the active manifest, plus extras in exclusive dirs. Read-only, bounded."""
+CHUNK = 1 << 20
+DRIFT_BYTE_LIMIT = 256 << 20
+
+
+def same_content(left, right, chunk=CHUNK):
+    """Compare two regular files in chunks without loading either whole."""
+    with open(left, 'rb') as one, open(right, 'rb') as two:
+        while True:
+            a, b = one.read(chunk), two.read(chunk)
+            if a != b:
+                return False
+            if not a:
+                return True
+
+
+def tree_signature(root):
+    """Relative path -> (kind, mode, content digest or link target) for a release tree. Never follows links."""
+    result = {}
+    for directory, names, files in os.walk(root, followlinks=False):
+        for name in names + files:
+            path = Path(directory) / name
+            mode = os.lstat(path).st_mode
+            key = str(path.relative_to(root))
+            if stat.S_ISLNK(mode):
+                result[key] = ('link', 0, os.readlink(path))
+            elif stat.S_ISDIR(mode):
+                result[key] = ('dir', mode & 0o777, '')
+            else:
+                digest = hashlib.sha256()
+                with open(path, 'rb') as handle:
+                    for block in iter(lambda: handle.read(CHUNK), b''):
+                        digest.update(block)
+                result[key] = ('file', mode & 0o777, digest.hexdigest())
+    return result
+
+
+def trees_equal(left, right):
+    return tree_signature(left) == tree_signature(right)
+
+
+def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
+    """Return (paths, incomplete): owned paths that differ from the active manifest plus extras in exclusive dirs.
+
+    Read-only. Entries and compared bytes draw on one shared budget; running out sets incomplete.
+    """
     if not active:
-        return []
+        return [], False
     name = storage.release_name(active)
     committed = storage.last_record(cfg.state)
     identity = committed.get('identity') if committed and committed.get('digest') == active else None
-    manifest = storage.read_json(cfg.state / 'manifests' / ((identity or name) + '.json'))
+    manifest_path = cfg.state / 'manifests' / ((identity or name) + '.json')
+    manifest = storage.read_json(manifest_path)
     release = cfg.state / 'releases' / name
-    if not isinstance(manifest, dict) or not release.is_dir():
-        return []
-    found = []
-    for item in manifest.get('files', [])[:limit]:
+    if not isinstance(manifest, dict):
+        return [str(manifest_path)], False
+    if release.is_symlink() or not release.is_dir():
+        return [str(release)], False
+    found, incomplete = [], False
+    entries, spent = [limit], 0
+    for item in manifest.get('files', []):
+        entries[0] -= 1
+        if entries[0] < 0:
+            incomplete = True
+            break
         path, source = Path(item['target']), release / item['source']
         try:
             if path.is_symlink() or not path.is_file():
                 found.append(str(path))
                 continue
-            if path.read_bytes() != source.read_bytes() or (path.stat().st_mode & 0o777) != (source.stat().st_mode & 0o777):
+            size = max(path.stat().st_size, source.stat().st_size)
+            if spent + size > byte_limit:
+                incomplete = True
+                continue
+            spent += size
+            if (path.stat().st_mode & 0o777) != (source.stat().st_mode & 0o777) or not same_content(path, source):
                 found.append(str(path))
         except OSError:
             found.append(str(path))
-    for item in manifest.get('symlinks', [])[:limit]:
+    for item in manifest.get('symlinks', []):
+        entries[0] -= 1
+        if entries[0] < 0:
+            incomplete = True
+            break
         path = Path(item['target'])
-        expected = str(release / item['source'])
-        if not path.is_symlink() or os.readlink(path) != expected:
+        if not path.is_symlink() or os.readlink(path) != str(release / item['source']):
             found.append(str(path))
     wanted = {item['target'] for kind in ('files', 'symlinks') for item in manifest.get(kind, [])}
     for root in old.get('exclusive', []):
         try:
-            found.extend(str(path) for path in exclusive_extras(Path(root), wanted, limit))
+            found.extend(str(path) for path in exclusive_extras(Path(root), wanted, budget=entries))
+        except BudgetExceeded:
+            incomplete = True
+            break
         except ProtocolError:
             found.append(root)
-    return sorted(set(found))[:limit]
+    return sorted(set(found)), incomplete
 
 
 def candidates(cfg, owned):
@@ -559,7 +631,7 @@ def execute(header, bundle, cfg, result):
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
-        result['drift'] = drift(cfg, old, active)
+        result['drift'], result['incomplete'] = drift(cfg, old, active)
         return
     if op in ('apply', 'rollback') and header['generation'] <= current_generation:
         raise ProtocolError('generation must be strictly increasing')
@@ -634,6 +706,13 @@ def execute(header, bundle, cfg, result):
             inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)
             if inv_op and inv_op['before']['kind'] == 'file':
                 next_inventory = json.loads((cfg.state / inv_op['before']['backup']).read_text())
+            # Files added under a restored exclusive root since that apply are not in the before-state: remove them.
+            restored = set(next_inventory.get('files', [])) | set(next_inventory.get('symlinks', []))
+            scheduled = {str(item['path']) for item in operations}
+            for root in next_inventory.get('exclusive', []):
+                for path in exclusive_extras(Path(root), restored | scheduled):
+                    operations.append({'action': 'delete', 'path': path})
+                    pruned.append(str(path))
     # Acquiring creates only state/lock, after all request and plan validation above.
     with storage.ApplyLock(cfg.state):
         if storage.generation(cfg.state) != current_generation or storage.read_pointer(cfg.state / 'current', windows=windows) != active:
@@ -658,14 +737,20 @@ def execute(header, bundle, cfg, result):
         transaction.prepare()
         try:
             storage.atomic_write(cfg.state / 'staged', (digest + '\n').encode())
-            if not release.exists():
-                temporary = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(cfg.state / 'releases')))
-                try:
-                    extract_tar(bundle, temporary, members)
+            # Always extract the signed bundle; a cached release that differs from it is replaced.
+            temporary = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(cfg.state / 'releases')))
+            try:
+                extract_tar(bundle, temporary, members)
+                if not release.exists():
                     os.replace(temporary, release)
-                finally:
-                    if temporary.exists():
-                        shutil.rmtree(temporary)
+                elif not trees_equal(release, temporary):
+                    stale = Path(tempfile.mkdtemp(prefix='.stale-', dir=str(cfg.state / 'releases')))
+                    os.replace(release, stale / 'old')
+                    os.replace(temporary, release)
+                    shutil.rmtree(stale)
+            finally:
+                if temporary.exists():
+                    shutil.rmtree(temporary)
             transaction.apply()
         except Exception:
             if not storage.settle(cfg.state) and (cfg.state / 'pending.json').exists():

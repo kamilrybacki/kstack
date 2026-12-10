@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client, entry  # noqa: F401  (client is a fixture)
 
 
@@ -391,3 +392,85 @@ def test_a_directory_symlink_cannot_be_installed_under_an_exclusive_root(client)
     proc, result = client(bundle=bundle, managed=desired)
     assert proc.returncode != 0 and result['error']['code'] == 'invalid_request'
     assert not (root / 'link').exists() and not (root / 'link').is_symlink()
+
+
+def status(client):
+    return client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []})
+
+
+def test_status_reports_a_missing_active_release_or_manifest_as_unhealthy(client):
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    assert client(bundle=bundle, managed=managed(client, [('payload', 'tool')]))[0].returncode == 0
+    assert status(client)[1]['drift'] == []
+    release = next((client.tmp / 'apply' / 'releases').iterdir())
+    manifest = next((client.tmp / 'apply' / 'manifests').iterdir())
+    saved = manifest.read_bytes()
+    manifest.unlink()
+    assert status(client)[1]['drift'] != []
+    manifest.write_bytes(saved)
+    assert status(client)[1]['drift'] == []
+    import shutil
+    shutil.rmtree(release)
+    assert status(client)[1]['drift'] != []
+
+
+def test_a_same_digest_apply_repairs_a_modified_cached_release(client):
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=bundle, managed=desired, generation=1)[0].returncode == 0
+    release = next((client.tmp / 'apply' / 'releases').iterdir())
+    (release / 'payload').write_bytes(b'tampered')
+    (release / 'extra').write_bytes(b'planted')
+    proc, result = client(bundle=bundle, managed=desired, generation=2)
+    assert proc.returncode == 0, result
+    assert (release / 'payload').read_bytes() == b'hub bytes' and not (release / 'extra').exists()
+    assert (client.home / 'tool').read_bytes() == b'hub bytes'
+
+
+def test_drift_scan_is_bounded_by_one_shared_budget_and_reports_incomplete(client):
+    from kstack_apply import core, storage
+    roots = ['.local/share/kstack/a', '.local/share/kstack/b']
+    for name in roots:
+        (client.home / name).mkdir(parents=True)
+        for index in range(4):
+            (client.home / name / f'f{index}').write_bytes(b'x')
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    desired = managed(client, [('payload', '.local/share/kstack/a/keep')], exclusive=roots)
+    assert client(bundle=bundle, managed=desired)[0].returncode == 0
+    (client.home / roots[0] / 'f9').write_bytes(b'x')
+    (client.home / roots[1] / 'f9').write_bytes(b'x')
+    cfg = core.Config(dict(client.env))
+    old, active = core.inventory(cfg), storage.read_pointer(cfg.state / 'current')
+    found, incomplete = core.drift(cfg, old, active, limit=100)
+    assert incomplete is False and len(found) == 2
+    found, incomplete = core.drift(cfg, old, active, limit=1)
+    assert incomplete is True
+
+
+def test_drift_compares_large_files_in_chunks(client):
+    from kstack_apply import core, storage
+    data = b'a' * (3 * 1024 * 1024)
+    bundle = archive([('payload', 'file', data)])
+    assert client(bundle=bundle, managed=managed(client, [('payload', 'tool')]))[0].returncode == 0
+    assert status(client)[1]['drift'] == []
+    (client.home / 'tool').write_bytes(data[:-1] + b'b')
+    assert status(client)[1]['drift'] == [str(client.home / 'tool')]
+    cfg = core.Config(dict(client.env))
+    old, active = core.inventory(cfg), storage.read_pointer(cfg.state / 'current')
+    _, incomplete = core.drift(cfg, old, active, byte_limit=1024)
+    assert incomplete is True
+
+
+def test_rollback_into_an_exclusive_root_deletes_current_extras(client):
+    root = '.local/share/kstack/alpha'
+    first = archive([('payload', 'file', b'one')])
+    second = archive([('payload', 'file', b'two')])
+    one = managed(client, [('payload', root + '/a')], exclusive=[root])
+    two = managed(client, [('payload', root + '/b')], exclusive=[root])
+    assert client(bundle=first, managed=one, generation=1)[0].returncode == 0
+    assert client(bundle=second, managed=two, generation=2)[0].returncode == 0
+    (client.home / root / 'stray').write_bytes(b'stray bytes')
+    proc, result = client('rollback', bundle=first, managed=one, generation=3)
+    assert proc.returncode == 0, result
+    assert sorted(path.name for path in (client.home / root).iterdir()) == ['a']
+    assert b'stray bytes' in backups(client)

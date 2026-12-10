@@ -85,7 +85,7 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
     drift = _drift(pre)
     if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
             and pre.get('digest') == digest and pre.get('committed_generation') == applied['generation']
-            and not drift):
+            and not drift and not pre.get('incomplete')):
         return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
     override = state['subscription'].get('override_digest')
     if override and override != digest:
