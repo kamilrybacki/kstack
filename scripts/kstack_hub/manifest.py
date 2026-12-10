@@ -30,6 +30,14 @@ def _relative(value, what):
     return str(path)
 
 
+def _guard_skills(target, mode):
+    parts = PurePosixPath(target).parts
+    if parts[:2] == ('.claude', 'skills'):
+        raise HubError('manifest target is inside .claude/skills, which splicedock owns')
+    if mode == 'exclusive' and parts == ('.claude',):
+        raise HubError('manifest exclusive target contains .claude/skills, which splicedock owns')
+
+
 def _mapping(item):
     if not isinstance(item, dict) or not MAPPING <= set(item) or set(item) - MAPPING - MAPPING_OPTIONAL:
         raise HubError('manifest mapping has missing or unknown keys')
@@ -44,8 +52,10 @@ def _mapping(item):
     mode = item.get('mode', 'file')
     if mode not in MODES:
         raise HubError('manifest mode must be one of ' + ', '.join(MODES))
+    target = _relative(item['target'], 'target')
+    _guard_skills(target, mode)
     return {'root': _relative(item['root'], 'root'), 'pattern': item['pattern'],
-            'target': _relative(item['target'], 'target'), 'recursive': recursive,
+            'target': target, 'recursive': recursive,
             'harness': harness, 'mode': mode}
 
 

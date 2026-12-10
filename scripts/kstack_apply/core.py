@@ -32,6 +32,7 @@ def no_symlink_ancestors(path, *, include_leaf=False):
 DEFAULT_BACKUP_KEEP = 5
 
 # Credentials, trust stores, sessions and history. No mapping may write, delete or own these.
+SKILLS_DIR = '.claude/skills'
 PROTECTED_HOME_PATHS = (
     '.ssh', '.gnupg', '.aws', '.kube', '.netrc', '.claude.json',
     '.claude/.credentials.json', '.claude/projects', '.claude/history.jsonl', '.claude/sessions',
@@ -44,7 +45,7 @@ PROTECTED_HOME_PATHS = (
 
 # Exclusive roots are fully owned and pruned, so they must sit at or below one of these install roots.
 EXCLUSIVE_ALLOWED_HOME_ROOTS = (
-    '.claude/skills', '.claude/agents', '.claude/commands', '.claude/rules', '.claude/hooks',
+    '.claude/agents', '.claude/commands', '.claude/rules', '.claude/hooks',
     '.codex/skills', '.codex/prompts', '.codex/rules', '.codex/agents',
     '.gemini/skills', '.gemini/commands', '.gemini/agents',
     '.pi/agent/skills', '.pi/agent/prompts', '.pi/agent/extensions',
@@ -108,17 +109,29 @@ class Config:
         for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
             if path == protected or protected in path.parents:
                 raise ProtocolError('target is a protected credential, session or trust path')
+        if self.in_skills(path):
+            raise ProtocolError('target is inside .claude/skills, which splicedock owns')
         no_symlink_ancestors(path)
         return path
 
+    def in_skills(self, path):
+        skills = self.home / SKILLS_DIR
+        return path == skills or skills in path.parents
+
     def exclusive_root(self, raw):
         path = self.target(raw)
+        if path in (self.home / SKILLS_DIR).parents:
+            raise ProtocolError('exclusive directory contains .claude/skills, which splicedock owns')
         for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
             if path in protected.parents:
                 raise ProtocolError('exclusive directory contains a protected path')
         if not any(path == allowed or allowed in path.parents for allowed in map(self.home.joinpath, EXCLUSIVE_ALLOWED_HOME_ROOTS)):
             raise ProtocolError('exclusive directory is not an approved install root')
         return path
+
+
+def legacy_skills_entry(cfg, raw):
+    return isinstance(raw, str) and cfg.in_skills(Path(os.path.abspath(raw)))
 
 
 def inventory(cfg):
@@ -128,11 +141,14 @@ def inventory(cfg):
     for key in ('files', 'symlinks'):
         if not isinstance(value.get(key), list):
             raise ProtocolError('invalid managed inventory')
+        # Entries a legacy hub recorded under .claude/skills are dropped, never pruned.
+        value[key] = [raw for raw in value[key] if not legacy_skills_entry(cfg, raw)]
         for raw in value[key]:
             cfg.target(raw)
     if not isinstance(value.get('exclusive', []), list):
         raise ProtocolError('invalid managed inventory')
-    for raw in value.get('exclusive', []):
+    value['exclusive'] = [raw for raw in value.get('exclusive', []) if not legacy_skills_entry(cfg, raw)]
+    for raw in value['exclusive']:
         cfg.target(raw)
     if not isinstance(value.get('entries'), dict) or any(
             key not in SUPPORTED or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)

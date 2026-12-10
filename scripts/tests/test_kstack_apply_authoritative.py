@@ -395,10 +395,10 @@ def test_exclusive_roots_must_be_approved_and_unprotected(client, root):
 
 
 def test_exclusive_root_under_an_approved_install_root_is_accepted(client):
-    root = client.home / '.claude/skills'
+    root = client.home / '.claude/agents'
     root.mkdir(parents=True)
     (root / 'stale').write_bytes(b'stale')
-    desired = managed(client, [('payload', '.claude/skills/new')], exclusive=['.claude/skills'])
+    desired = managed(client, [('payload', '.claude/agents/new')], exclusive=['.claude/agents'])
     proc, result = client(bundle=archive([('payload', 'file', b'hub')]), managed=desired)
     assert proc.returncode == 0, result
     assert not (root / 'stale').exists() and (root / 'new').read_bytes() == b'hub'
