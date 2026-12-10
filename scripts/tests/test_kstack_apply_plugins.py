@@ -1,0 +1,464 @@
+"""Unit tests for the receiver's plugin validators, plan diff, runner and state."""
+import copy
+import os
+import stat
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from kstack_apply import plugins  # noqa: E402
+from kstack_apply.protocol import ProtocolError  # noqa: E402
+
+SHA = 'a' * 40
+SHA2 = 'b' * 40
+
+MANIFEST = {
+    'version': 1,
+    'claude': {
+        'marketplaces': {'example-market': {'repo': 'example/market'}},
+        'plugins': {
+            'alpha@example-market': {'enabled': True, 'version': '1.2.3', 'sha': SHA},
+            'beta@example-market': {'enabled': False, 'version': '0.1.0', 'sha': ''},
+        },
+    },
+    'codex': {
+        'marketplaces': {'openai-curated': {'implicit': True}},
+        'plugins': {'gamma@openai-curated': {'enabled': True}},
+    },
+    'npm': {'optimaizr': {'version': '0.10.1', 'bin': ['optimaizr']}},
+}
+
+
+def desired(manifest=None, execute=True):
+    return plugins.check_plugins({'manifest': copy.deepcopy(manifest or MANIFEST), 'execute': execute})
+
+
+def empty_live(cli=True):
+    return {
+        'claude': {'cli': cli, 'marketplaces': {}, 'plugins': {}},
+        'codex': {'cli': cli, 'marketplaces': {}, 'plugins': {}},
+        'npm': {'available': cli, 'installed': {}},
+    }
+
+
+def matching_live():
+    return {
+        'claude': {
+            'cli': True,
+            'marketplaces': {'example-market': {'repo': 'example/market'}},
+            'plugins': {
+                'alpha@example-market': {'enabled': True, 'version': '1.2.3', 'sha': SHA},
+                'beta@example-market': {'enabled': False, 'version': '0.1.0', 'sha': ''},
+            },
+        },
+        'codex': {'cli': True, 'marketplaces': {}, 'plugins': {'gamma@openai-curated': {'enabled': True}}},
+        'npm': {'available': True, 'installed': {'optimaizr': '0.10.1'}},
+    }
+
+
+def argvs(plan):
+    return [step['argv'] for step in plan['steps']]
+
+
+# --- validators -----------------------------------------------------------------------------
+
+BAD = ['a%b', 'a^b', 'a&b', 'a|b', 'a<b', 'a>b', 'a"b', "a'b", 'a b', 'a\tb', 'a\nb', '', '-x', '../x', 'a;b', 'a$b', 'a`b']
+
+
+@pytest.mark.parametrize('bad', BAD)
+def test_validators_reject_shell_metacharacters_and_whitespace(bad):
+    for check in (plugins.valid_plugin_id, plugins.valid_repo, plugins.valid_name):
+        assert not check(bad)
+    assert not plugins.valid_plugin_id(bad + '@market')
+    assert not plugins.valid_plugin_id('plugin@' + bad)
+    assert not plugins.valid_repo('owner/' + bad)
+    assert not plugins.valid_semver(bad)
+    assert not plugins.valid_sha(bad)
+
+
+def test_validators_accept_expected_shapes():
+    assert plugins.valid_plugin_id('rust-analyzer-lsp@claude-plugins-official')
+    assert plugins.valid_plugin_id('a.b_c@m-1')
+    assert plugins.valid_repo('example/market.git-x')
+    assert plugins.valid_semver('0.10.1')
+    assert plugins.valid_semver('1.0.0-rc.1')
+    assert not plugins.valid_semver('1.0')
+    assert not plugins.valid_semver('^1.0.0')
+    assert not plugins.valid_semver('latest')
+    assert plugins.valid_sha(SHA)
+    assert not plugins.valid_sha('xyz')
+    assert plugins.valid_name('optimaizr')
+    assert not plugins.valid_name('@scope/pkg')
+
+
+def test_check_plugins_accepts_manifest_and_defaults():
+    value = desired()
+    assert value['execute'] is True
+    assert value['manifest']['claude']['plugins']['alpha@example-market']['version'] == '1.2.3'
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda m: m['claude']['plugins'].update({'bad id@example-market': {'enabled': True, 'version': '1.0.0', 'sha': ''}}),
+    lambda m: m['claude']['plugins'].update({'x@unknown-market': {'enabled': True, 'version': '1.0.0', 'sha': ''}}),
+    lambda m: m['claude']['marketplaces'].update({'m': {'repo': 'no spaces/allowed here'}}),
+    lambda m: m['claude']['plugins']['alpha@example-market'].update({'version': '^1.2.3'}),
+    lambda m: m['claude']['plugins']['alpha@example-market'].update({'sha': 'nothex'}),
+    lambda m: m['claude']['plugins']['alpha@example-market'].update({'enabled': 'yes'}),
+    lambda m: m['npm']['optimaizr'].update({'version': 'latest'}),
+    lambda m: m['npm'].update({'bad&name': {'version': '1.0.0', 'bin': []}}),
+    lambda m: m['npm']['optimaizr'].update({'bin': ['a|b']}),
+    lambda m: m['codex']['plugins'].update({'x@unknown-market': {'enabled': True}}),
+    lambda m: m.update({'version': 2}),
+    lambda m: m.update({'extra': {}}),
+    lambda m: m['claude']['plugins']['alpha@example-market'].update({'installPath': '/home/example/x'}),
+])
+def test_check_plugins_rejects_invalid_manifests(mutate):
+    manifest = copy.deepcopy(MANIFEST)
+    mutate(manifest)
+    with pytest.raises(ProtocolError):
+        plugins.check_plugins({'manifest': manifest, 'execute': True})
+
+
+def test_check_plugins_rejects_bad_envelope():
+    for value in (None, [], {'manifest': MANIFEST}, {'manifest': MANIFEST, 'execute': 1},
+                  {'manifest': MANIFEST, 'execute': True, 'x': 1}, {'manifest': [], 'execute': True}):
+        with pytest.raises(ProtocolError):
+            plugins.check_plugins(value)
+
+
+def test_npm_prefix_per_platform():
+    assert plugins.npm_prefix('/home/example', windows=False, environ={}) == '/home/example/.local'
+    assert plugins.npm_prefix('C:\\Users\\example', windows=True,
+                              environ={'APPDATA': 'C:\\Users\\example\\AppData\\Roaming'}) \
+        == 'C:\\Users\\example\\AppData\\Roaming\\npm'
+
+
+@pytest.mark.parametrize('appdata', ['C:\\a%b', 'C:\\a^b', 'C:\\a&b', 'C:\\a|b', 'C:\\a<b', 'C:\\a>b', 'C:\\a"b', 'rel\\x', ''])
+def test_npm_prefix_windows_rejects_unsafe_appdata(appdata):
+    with pytest.raises(ProtocolError):
+        plugins.npm_prefix('C:\\Users\\example', windows=True, environ={'APPDATA': appdata})
+
+
+# --- plan diff ------------------------------------------------------------------------------
+
+def test_plan_against_empty_home_is_ordered():
+    plan = plugins.build_plan(desired(), empty_live(), {}, prefix='/home/example/.local')
+    assert argvs(plan) == [
+        ['claude', 'plugin', 'marketplace', 'add', 'example/market'],
+        ['claude', 'plugin', 'install', 'alpha@example-market', '--scope', 'user'],
+        ['claude', 'plugin', 'install', 'beta@example-market', '--scope', 'user'],
+        ['claude', 'plugin', 'disable', 'beta@example-market', '--scope', 'user'],
+        ['codex', 'plugin', 'add', 'gamma@openai-curated'],
+        ['npm', 'install', '-g', '--prefix', '/home/example/.local', 'optimaizr@0.10.1'],
+    ]
+    assert plan['drift'] == []
+
+
+def test_plan_in_sync_has_no_steps():
+    plan = plugins.build_plan(desired(), matching_live(), {}, prefix='/p')
+    assert plan['steps'] == [] and plan['drift'] == [] and plan['version_ahead'] == []
+
+
+def test_plan_enable_disable_flip():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['enabled'] = False
+    live['claude']['plugins']['beta@example-market']['enabled'] = True
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert argvs(plan) == [
+        ['claude', 'plugin', 'enable', 'alpha@example-market', '--scope', 'user'],
+        ['claude', 'plugin', 'disable', 'beta@example-market', '--scope', 'user'],
+    ]
+
+
+def test_plan_updates_old_version_and_sha_mismatch():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['version'] = '1.0.0'
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['sha'] = SHA2
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+
+
+def test_plan_empty_expected_sha_compares_by_version_only():
+    live = matching_live()
+    live['claude']['plugins']['beta@example-market']['sha'] = SHA2
+    assert plugins.build_plan(desired(), live, {}, prefix='/p')['steps'] == []
+
+
+def test_plan_version_ahead_is_informational_not_drift():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['version'] = '1.3.0'
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert plan['steps'] == [] and plan['drift'] == []
+    assert plan['version_ahead'] == ['alpha@example-market']
+
+
+def test_plan_converged_update_does_not_loop():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['sha'] = SHA2
+    state = {'converged': {'alpha@example-market': {
+        'expected': {'version': '1.2.3', 'sha': SHA}, 'live': {'version': '1.2.3', 'sha': SHA2}}}}
+    assert plugins.build_plan(desired(), live, state, prefix='/p')['steps'] == []
+    # a different live sha than the converged one updates again
+    live['claude']['plugins']['alpha@example-market']['sha'] = 'c' * 40
+    assert len(plugins.build_plan(desired(), live, state, prefix='/p')['steps']) == 1
+    # a changed expectation invalidates the converged record
+    live['claude']['plugins']['alpha@example-market']['sha'] = SHA2
+    changed = copy.deepcopy(MANIFEST)
+    changed['claude']['plugins']['alpha@example-market']['sha'] = 'd' * 40
+    assert len(plugins.build_plan(desired(changed), live, state, prefix='/p')['steps']) == 1
+
+
+def test_plan_removes_unmanaged_plugins_with_keep_data_and_marketplaces_last():
+    live = matching_live()
+    live['claude']['plugins']['old@example-market'] = {'enabled': True, 'version': '1.0.0', 'sha': ''}
+    live['claude']['marketplaces']['stale-market'] = {'repo': 'example/stale'}
+    live['codex']['plugins']['stale@openai-curated'] = {'enabled': True}
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert argvs(plan) == [
+        ['claude', 'plugin', 'uninstall', 'old@example-market', '--scope', 'user', '--keep-data'],
+        ['codex', 'plugin', 'remove', 'stale@openai-curated'],
+        ['claude', 'plugin', 'marketplace', 'remove', 'stale-market'],
+    ]
+    assert [step['data'] for step in plan['steps']] == [True, True, False]
+
+
+def test_plan_never_removes_implicit_codex_marketplace():
+    live = matching_live()
+    live['codex']['marketplaces'] = {'openai-curated': {'repo': ''}}
+    assert plugins.build_plan(desired(), live, {}, prefix='/p')['steps'] == []
+
+
+def test_plan_codex_marketplace_add_for_explicit_repo():
+    manifest = copy.deepcopy(MANIFEST)
+    manifest['codex']['marketplaces']['extra-market'] = {'repo': 'example/codex-market'}
+    manifest['codex']['plugins']['delta@extra-market'] = {'enabled': True}
+    live = matching_live()
+    plan = plugins.build_plan(desired(manifest), live, {}, prefix='/p')
+    assert argvs(plan) == [
+        ['codex', 'plugin', 'marketplace', 'add', 'example/codex-market'],
+        ['codex', 'plugin', 'add', 'delta@extra-market'],
+    ]
+
+
+def test_plan_npm_removes_only_receiver_installed_packages():
+    live = matching_live()
+    live['npm']['installed'] = {'optimaizr': '0.9.0', 'foreign': '1.0.0', 'mine': '2.0.0'}
+    state = {'npm': {'optimaizr': '0.9.0', 'mine': '2.0.0'}}
+    plan = plugins.build_plan(desired(), live, state, prefix='/p')
+    assert argvs(plan) == [
+        ['npm', 'install', '-g', '--prefix', '/p', 'optimaizr@0.10.1'],
+        ['npm', 'uninstall', '-g', '--prefix', '/p', 'mine'],
+    ]
+    assert all('foreign' not in ' '.join(argv) for argv in argvs(plan))
+
+
+def test_plan_missing_cli_is_drift_without_steps():
+    plan = plugins.build_plan(desired(), empty_live(cli=False), {}, prefix='/p')
+    assert plan['steps'] == []
+    kinds = {(item['harness'], item['kind']) for item in plan['drift']}
+    assert kinds == {('claude', 'cli_missing'), ('codex', 'cli_missing'), ('npm', 'node_missing')}
+
+
+def test_plan_ignores_sections_absent_from_manifest():
+    manifest = {'version': 1, 'claude': MANIFEST['claude']}
+    live = matching_live()
+    live['codex']['plugins']['whatever@openai-curated'] = {'enabled': True}
+    live['npm']['installed'] = {}
+    plan = plugins.build_plan(desired(manifest), live, {'npm': {'x': '1.0.0'}}, prefix='/p')
+    assert plan['steps'] == []
+
+
+def test_plan_flags_steps_that_touch_data():
+    plan = plugins.build_plan(desired(), empty_live(), {}, prefix='/p')
+    assert not any(step['data'] for step in plan['steps'])
+
+
+# --- runner ---------------------------------------------------------------------------------
+
+def test_resolve_executable_uses_which_and_cmd_shims_on_windows():
+    seen = []
+
+    def which(name, path=None):
+        seen.append(name)
+        return {'claude': 'C:\\Users\\example\\AppData\\Roaming\\npm\\claude.cmd'}.get(name)
+
+    assert plugins.resolve_executable('claude', which=which) == 'C:\\Users\\example\\AppData\\Roaming\\npm\\claude.cmd'
+    assert plugins.resolve_executable('codex', which=which) is None
+    assert seen == ['claude', 'codex']
+
+
+@pytest.mark.parametrize('bad', ['a%b', 'a^b', 'a&b', 'a|b', 'a<b', 'a>b', 'a"b'])
+def test_windows_argv_rejects_cmd_metacharacters(bad):
+    with pytest.raises(ProtocolError):
+        plugins.check_argv(['npm', 'install', '-g', '--prefix', 'C:\\x' + bad, 'p@1.0.0'], windows=True)
+    plugins.check_argv(['npm', 'install', '-g', '--prefix', '/p', 'p@1.0.0'], windows=False)
+
+
+def stub(dirpath, name, body='', exit_code=0):
+    path = dirpath / name
+    log = dirpath / 'argv.log'
+    path.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import sys
+        with open({str(log)!r}, 'a') as handle:
+            handle.write(' '.join(sys.argv[1:]) + '\\n')
+        {body}
+        sys.exit({exit_code})
+        """))
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return log
+
+
+def test_execute_runs_argv_without_a_shell_and_records_failures(tmp_path):
+    log = stub(tmp_path, 'claude')
+    stub(tmp_path, 'codex', exit_code=3)
+    plan = {'steps': [
+        {'harness': 'claude', 'action': 'install', 'target': 'a@m', 'argv': ['claude', 'plugin', 'install', 'a@m'], 'data': False},
+        {'harness': 'codex', 'action': 'add', 'target': 'g@m', 'argv': ['codex', 'plugin', 'add', 'g@m'], 'data': False},
+    ], 'drift': [], 'version_ahead': []}
+    env = {'PATH': f'{tmp_path}{os.pathsep}{os.path.dirname(sys.executable)}', 'HOME': str(tmp_path)}
+    results = plugins.execute_plan(plan, env=env, timeout=30)
+    assert [r['ok'] for r in results] == [True, False]
+    assert results[1]['target'] == 'g@m' and results[1]['kind'] == 'step_failed'
+    # both stubs share one log: a failing step never aborts the ones after it
+    assert log.read_text() == 'plugin install a@m\nplugin add g@m\n'
+
+
+def test_execute_missing_executable_is_a_failed_step(tmp_path):
+    plan = {'steps': [{'harness': 'claude', 'action': 'install', 'target': 'a@m',
+                       'argv': ['claude', 'plugin', 'install', 'a@m'], 'data': False}], 'drift': [], 'version_ahead': []}
+    results = plugins.execute_plan(plan, env={'PATH': str(tmp_path)}, timeout=5)
+    assert results[0]['ok'] is False and results[0]['kind'] == 'cli_missing'
+
+
+def test_execute_times_out(tmp_path):
+    stub(tmp_path, 'claude', body='import time; time.sleep(30)')
+    plan = {'steps': [{'harness': 'claude', 'action': 'install', 'target': 'a@m',
+                       'argv': ['claude', 'plugin', 'install', 'a@m'], 'data': False}], 'drift': [], 'version_ahead': []}
+    env = {'PATH': f'{tmp_path}{os.pathsep}{os.path.dirname(sys.executable)}'}
+    results = plugins.execute_plan(plan, env=env, timeout=1)
+    assert results[0]['ok'] is False and results[0]['kind'] == 'step_failed'
+
+
+def test_execute_drops_posix_fd_state_from_environment(tmp_path):
+    out = tmp_path / 'env.out'
+    stub(tmp_path, 'claude', body=f"open({str(out)!r}, 'w').write(','.join(sorted(__import__('os').environ)))")
+    plan = {'steps': [{'harness': 'claude', 'action': 'install', 'target': 'a@m',
+                       'argv': ['claude', 'plugin', 'install', 'a@m'], 'data': False}], 'drift': [], 'version_ahead': []}
+    env = {'PATH': f'{tmp_path}{os.pathsep}{os.path.dirname(sys.executable)}', 'X_POSIX_FD_STATE': '1'}
+    plugins.execute_plan(plan, env=env, timeout=30)
+    assert 'X_POSIX_FD_STATE' not in out.read_text()
+
+
+# --- live state -----------------------------------------------------------------------------
+
+def test_live_state_reads_user_scope_only_and_never_installpath(tmp_path):
+    home = tmp_path
+    (home / '.claude/plugins').mkdir(parents=True)
+    (home / '.claude/plugins/installed_plugins.json').write_text(
+        '{"version":2,"plugins":{"alpha@example-market":['
+        '{"scope":"user","installPath":"/home/example/x","version":"1.2.3","gitCommitSha":"' + SHA + '"},'
+        '{"scope":"project","installPath":"/p","version":"9.9.9"}]}}')
+    (home / '.claude/plugins/known_marketplaces.json').write_text(
+        '{"example-market":{"source":{"source":"github","repo":"example/market"},"installLocation":"/home/example/m"}}')
+    (home / '.claude/settings.json').write_text('{"enabledPlugins":{"alpha@example-market":true}}')
+    live = plugins.read_live(home, windows=False, which=lambda name, path=None: None, prefix=str(home / '.local'))
+    assert live['claude']['plugins'] == {'alpha@example-market': {'enabled': True, 'version': '1.2.3', 'sha': SHA}}
+    assert live['claude']['marketplaces'] == {'example-market': {'repo': 'example/market'}}
+    assert 'installPath' not in repr(live)
+    assert live['claude']['cli'] is False and live['npm']['available'] is False
+
+
+def test_live_state_codex_toml_and_npm(tmp_path):
+    (tmp_path / '.codex').mkdir()
+    (tmp_path / '.codex/config.toml').write_text(
+        'model = "x"\n[plugins."gamma@openai-curated"]\nenabled = true\n'
+        '[plugins."off@openai-curated"]\nenabled = false\n')
+    pkg = tmp_path / '.local/lib/node_modules/optimaizr'
+    pkg.mkdir(parents=True)
+    (pkg / 'package.json').write_text('{"name":"optimaizr","version":"0.10.1"}')
+    live = plugins.read_live(tmp_path, windows=False, which=lambda name, path=None: '/bin/' + name,
+                             prefix=str(tmp_path / '.local'))
+    assert live['codex']['plugins'] == {'gamma@openai-curated': {'enabled': True}}
+    assert live['npm']['installed'] == {'optimaizr': '0.10.1'}
+    assert live['codex']['cli'] is True and live['npm']['available'] is True
+
+
+def test_toml_fallback_parser_matches_tomllib(tmp_path):
+    text = '[plugins."a@m"]\nenabled = true\n[other]\nenabled = true\n[plugins."b@m"]\nenabled = false # c\n'
+    assert plugins.parse_codex_plugins_fallback(text) == {'a@m': True, 'b@m': False}
+
+
+def test_live_state_tolerates_missing_and_corrupt_files(tmp_path):
+    (tmp_path / '.claude/plugins').mkdir(parents=True)
+    (tmp_path / '.claude/plugins/installed_plugins.json').write_text('{not json')
+    live = plugins.read_live(tmp_path, windows=False, which=lambda name, path=None: None, prefix=str(tmp_path))
+    assert live['claude']['plugins'] == {} and live['codex']['plugins'] == {}
+
+
+# --- state ----------------------------------------------------------------------------------
+
+def test_update_state_tracks_npm_and_converged(tmp_path):
+    want = desired()
+    plan = plugins.build_plan(want, empty_live(), {}, prefix='/p')
+    results = [{'target': step['target'], 'harness': step['harness'], 'action': step['action'], 'ok': True}
+               for step in plan['steps']]
+    live_after = matching_live()
+    live_after['claude']['plugins']['alpha@example-market']['sha'] = SHA2
+    state = plugins.update_state({}, want, plan, results, live_after)
+    assert state['npm'] == {'optimaizr': '0.10.1'}
+    # version equal, sha differs: only recorded when the step was an update
+    assert 'alpha@example-market' not in state.get('converged', {})
+    plan = {'steps': [{'harness': 'claude', 'action': 'update', 'target': 'alpha@example-market',
+                       'argv': ['claude', 'plugin', 'update', 'alpha@example-market', '-y'], 'data': False}],
+            'drift': [], 'version_ahead': []}
+    results = [{'target': 'alpha@example-market', 'harness': 'claude', 'action': 'update', 'ok': True}]
+    state = plugins.update_state(state, want, plan, results, live_after)
+    assert state['converged']['alpha@example-market'] == {
+        'expected': {'version': '1.2.3', 'sha': SHA}, 'live': {'version': '1.2.3', 'sha': SHA2}}
+
+
+def test_update_state_forgets_failed_and_removed_npm(tmp_path):
+    want = desired()
+    state = {'npm': {'mine': '2.0.0', 'optimaizr': '0.9.0'}}
+    plan = {'steps': [
+        {'harness': 'npm', 'action': 'uninstall', 'target': 'mine', 'argv': [], 'data': False},
+        {'harness': 'npm', 'action': 'install', 'target': 'optimaizr', 'argv': [], 'data': False}],
+        'drift': [], 'version_ahead': []}
+    results = [{'target': 'mine', 'harness': 'npm', 'action': 'uninstall', 'ok': True},
+               {'target': 'optimaizr', 'harness': 'npm', 'action': 'install', 'ok': False}]
+    new = plugins.update_state(state, want, plan, results, matching_live())
+    assert new['npm'] == {'optimaizr': '0.9.0'}
+    assert state['npm'] == {'mine': '2.0.0', 'optimaizr': '0.9.0'}  # input is not mutated
+
+
+def test_state_roundtrip_and_corruption(tmp_path):
+    assert plugins.load_state(tmp_path) == {}
+    plugins.save_state(tmp_path, {'npm': {'optimaizr': '0.10.1'}})
+    assert plugins.load_state(tmp_path) == {'npm': {'optimaizr': '0.10.1'}}
+    (tmp_path / 'plugins.json').write_text('{broken')
+    assert plugins.load_state(tmp_path) == {}
+
+
+def test_final_drift_combines_plan_drift_and_failures():
+    plan = {'steps': [], 'drift': [{'harness': 'claude', 'kind': 'cli_missing', 'target': ''}], 'version_ahead': []}
+    results = [{'target': 'a@m', 'harness': 'claude', 'action': 'install', 'ok': False, 'kind': 'step_failed'}]
+    drift = plugins.final_drift(plan, results)
+    assert {(item['kind'], item['target']) for item in drift} == {('cli_missing', ''), ('step_failed', 'a@m')}
+    assert plugins.final_drift({'steps': [], 'drift': [], 'version_ahead': []}, []) == []
+
+
+def test_pending_drift_lists_unexecuted_steps_and_plan_drift():
+    plan = plugins.build_plan(desired(), empty_live(cli=False), {}, prefix='/p')
+    assert {item['kind'] for item in plugins.pending_drift(plan)} == {'cli_missing', 'node_missing'}
+    plan = plugins.build_plan(desired(), empty_live(), {}, prefix='/p')
+    pending = plugins.pending_drift(plan)
+    assert len(pending) == len(plan['steps']) and {item['kind'] for item in pending} == {'pending_step'}
+    assert plugins.pending_drift(plugins.build_plan(desired(), matching_live(), {}, prefix='/p')) == []
