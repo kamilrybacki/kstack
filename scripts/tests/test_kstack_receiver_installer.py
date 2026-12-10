@@ -91,6 +91,23 @@ def test_windowsapps_stub_rejected_case_insensitively(text):
     assert not pattern.search('C:\\Tools\\MyWindowsAppsKit\\python.exe')
 
 
+def test_inline_python_has_no_double_quotes(text):
+    # Windows PowerShell 5.1 drops embedded " when it starts a native program,
+    # so a python -c snippet containing " arrives broken and Python rejects it.
+    snippets = re.findall(r"-c '([^']*)'", text)
+    assert snippets
+    for snippet in snippets:
+        assert '"' not in snippet, snippet
+
+
+def test_python_probe_tolerates_a_failing_candidate(text):
+    # With $ErrorActionPreference = 'Stop', stderr from a native call can throw
+    # in PS 5.1; a broken candidate must be skipped, not end the install.
+    body = text.split('function Find-Python', 1)[1].split('\n}\n', 1)[0]
+    assert body.count('try {') >= 2
+    assert 'catch' in body
+
+
 def test_workflow_installer_steps_pass_push_key_for_both_shells():
     text = WORKFLOW.read_text(encoding='utf-8')
     assert text.count('-PushPublicKey') >= 2
