@@ -450,6 +450,39 @@ def test_drift_scan_is_bounded_by_one_shared_budget_and_reports_incomplete(clien
     assert incomplete is False and len(found) == 2
     found, incomplete = core.drift(cfg, old, active, limit=1)
     assert incomplete is True
+    # One manifest entry plus two scanned entries: the budget trips inside the first root.
+    found, incomplete = core.drift(cfg, old, active, limit=3)
+    assert incomplete is True and len(found) < 2
+
+
+def test_exclusive_scan_streams_entries_and_stops_at_the_budget(tmp_path, monkeypatch):
+    from kstack_apply import core
+    root = tmp_path / 'root'
+    root.mkdir()
+    for index in range(50):
+        (root / f'f{index}').write_bytes(b'x')
+    consumed = []
+    real = core.os.scandir
+
+    class Counting:
+        def __init__(self, path):
+            self.inner = real(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.inner.close()
+
+        def __iter__(self):
+            for entry in self.inner:
+                consumed.append(entry.name)
+                yield entry
+    monkeypatch.setattr(core.os, 'scandir', Counting)
+    with pytest.raises(core.BudgetExceeded):
+        core.exclusive_extras(root, set(), budget=[3])
+    assert len(consumed) == 4
+    assert core.exclusive_extras(root, set(), limit=100) == sorted(root / f'f{i}' for i in range(50))
 
 
 def test_drift_compares_large_files_in_chunks(client):

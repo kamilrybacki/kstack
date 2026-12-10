@@ -340,7 +340,7 @@ def exclusive_extras(root, keep, limit=10000, budget=None):
     extras, stack = [], [root]
     while stack:
         with os.scandir(stack.pop()) as entries:
-            for entry in sorted(entries, key=lambda item: item.name):
+            for entry in entries:
                 remaining[0] -= 1
                 if remaining[0] < 0:
                     if budget is not None:
@@ -357,7 +357,7 @@ def exclusive_extras(root, keep, limit=10000, budget=None):
                     extras.append(path)
                 else:
                     raise ProtocolError('refusing special file inside exclusive directory')
-    return [path for path in extras if str(path) not in keep]
+    return sorted(path for path in extras if str(path) not in keep)
 
 
 def exclusive_membership(current):
