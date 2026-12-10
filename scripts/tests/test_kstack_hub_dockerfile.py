@@ -75,6 +75,13 @@ def test_image_does_not_carry_skills():
     assert not any(line.startswith('!skills') for line in ignore)
 
 
+def test_dockerignore_reincludes_only_the_hook_digest_dotfile():
+    lines = (ROOT / 'hub/Dockerfile.dockerignore').read_text(encoding='utf-8').split('\n')
+    rules = [line for line in lines if line and not line.startswith('#')]
+    assert rules.index('!claude-home/hooks/.rtk-hook.sha256') > rules.index('**/.*')
+    assert [r for r in rules if r.startswith('!') and '/.' in r] == ['!claude-home/hooks/.rtk-hook.sha256']
+
+
 def test_dockerignore_keeps_secrets_and_state_out():
     ignore = (ROOT / 'hub/Dockerfile.dockerignore').read_text(encoding='utf-8').split()
     assert '**' in ignore or '*' in ignore, 'dockerignore must default-deny'
@@ -86,7 +93,11 @@ def test_image_tree_renders_the_same_bundle_as_the_repo(tmp_path):
     if not shutil.which('ssh-keygen'):
         pytest.skip('ssh-keygen is required to sign the bundle')
     image = tmp_path / 'image'
-    skip = shutil.ignore_patterns('__pycache__', '*.pyc', '.*', 'tests')
+    dots = shutil.ignore_patterns('__pycache__', '*.pyc', '.*', 'tests')
+
+    def skip(directory, names):  # mirrors **/.* plus the re-include for the shipped digest
+        keep = {'.rtk-hook.sha256'} if directory.endswith('claude-home/hooks') else set()
+        return set(dots(directory, names)) - keep
     for path in _copied():
         src, dst = ROOT / path, image / path
         if src.is_dir():

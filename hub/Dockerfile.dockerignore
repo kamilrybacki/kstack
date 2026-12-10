@@ -9,3 +9,5 @@ scripts/tests/
 **/__pycache__/
 **/*.pyc
 **/.*
+# The one dotfile the bundle ships (the rtk hook digest); later rules win.
+!claude-home/hooks/.rtk-hook.sha256
