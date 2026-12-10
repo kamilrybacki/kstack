@@ -54,8 +54,10 @@ function Find-Python {
     $py = Get-Command py -CommandType Application -ErrorAction SilentlyContinue
     if ($py) {
         # py -3 : the launcher picks a real interpreter and reports its path.
-        $out = & $py.Source -3 -c 'import sys; print(sys.executable)' 2>$null
-        if ($LASTEXITCODE -eq 0 -and $out) { $candidates += [string]$out }
+        try {
+            $out = & $py.Source -3 -c 'import sys; print(sys.executable)' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out) { $candidates += [string]$out }
+        } catch { }
     }
     $pyCmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
     if ($pyCmd) { $candidates += $pyCmd.Source }
@@ -64,7 +66,11 @@ function Find-Python {
         # The Store stub under WindowsApps only opens the Store; never use it.
         if ($c -match '(?i)\\WindowsApps\\') { continue }
         if (-not (Test-Path -LiteralPath $c)) { continue }
-        $ver = & $c -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>$null
+        # No double quotes here: Windows PowerShell 5.1 drops them on the way
+        # to a native program.
+        try {
+            $ver = & $c -c 'import sys; print(*sys.version_info[:2], sep=chr(46))' 2>$null
+        } catch { continue }
         if ($LASTEXITCODE -ne 0 -or -not $ver) { continue }
         $parts = ([string]$ver).Trim().Split('.')
         if ([int]$parts[0] -gt 3 -or ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 10)) { return $c }
