@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 
-from . import storage
+from . import safefs, storage
 from .merge import SUPPORTED, MARKER, merge_settings, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
@@ -266,17 +266,18 @@ def build_plan(managed, cfg, members, bundle, old):
                 resolved = members.targets.get(item['source'], item['source'])
                 if members[resolved].isdir():
                     raise ProtocolError('a directory symlink cannot be installed inside an exclusive directory')
-            if (target.exists() or target.is_symlink()) and str(target) not in owned:
+            present = safefs.kind(target)
+            if present != 'missing' and str(target) not in owned:
                 # Adopt an unowned regular file whose bytes already match: no write.
-                if kind == 'files' and not target.is_symlink() and target.is_file() and target.read_bytes() == data:
+                if kind == 'files' and present == 'file' and safefs.read_bytes(target) == data:
                     next_inventory[kind].append(str(target))
                     continue
                 # Any other unowned file is overwritten; the journal snapshots it first.
-                if target.is_dir() and not target.is_symlink():
+                if present == 'dir':
                     raise ProtocolError('refusing to overwrite directory')
-                if target.is_symlink():
+                if present == 'link':
                     raise ProtocolError('refusing to overwrite unmanaged target')
-            if target.exists() and not target.is_file() and not target.is_symlink():
+            if present in ('dir', 'special'):
                 raise ProtocolError('refusing to overwrite directory')
             next_inventory[kind].append(str(target))
             if kind == 'files':
@@ -288,8 +289,9 @@ def build_plan(managed, cfg, members, bundle, old):
     wanted = set(next_inventory['files']) | set(next_inventory['symlinks'])
     for target in sorted(owned - wanted):
         path = cfg.target(target)
-        if path.exists() or path.is_symlink():
-            if path.exists() and not path.is_file() and not path.is_symlink():
+        present = safefs.kind(path)
+        if present != 'missing':
+            if present in ('dir', 'special'):
                 raise ProtocolError('refusing to prune directory')
             operations.append({'action': 'delete', 'path': path})
             pruned.append(str(path))
@@ -302,9 +304,13 @@ def build_plan(managed, cfg, members, bundle, old):
     for harness in SUPPORTED:
         path = cfg.paths[harness]
         no_symlink_ancestors(path)
-        if path.is_symlink():
+        if safefs.kind(path) == 'link':
             raise ProtocolError('symlinked harness settings')
-        source = path.read_bytes().decode('utf-8') if path.exists() else '{}'
+        try:
+            raw, current_mode = safefs.read_file(path)
+            source = raw.decode('utf-8')
+        except FileNotFoundError:
+            source, current_mode = '{}', 0o600
         if len(source.encode()) > 8 * 1024 * 1024:
             raise ProtocolError('harness settings too large')
         base, commands = source, previous[harness] | set(old['entries'].get(harness, []))
@@ -314,7 +320,7 @@ def build_plan(managed, cfg, members, bundle, old):
         after, next_commands, removed = merge_settings(base, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
         next_inventory['entries'][harness] = next_commands
         if after != source:
-            operations.append({'action': 'merge', 'path': path, 'content': after.encode(), 'mode': (path.stat().st_mode & 0o777) if path.exists() else 0o600})
+            operations.append({'action': 'merge', 'path': path, 'content': after.encode(), 'mode': current_mode})
             merged.append(harness)
         # Report stale commands; replacements remain merges rather than prunes.
         pruned.extend(harness + ':' + item['event'] for item in removed if item['command'] not in next_commands)
@@ -330,33 +336,31 @@ def exclusive_extras(root, keep, limit=10000, budget=None):
 
     `budget` is a shared one-element list holding the entries still allowed, so several roots draw on one limit.
     """
-    if root.is_symlink():
-        raise ProtocolError('symlinked exclusive directory')
-    if not root.exists():
+    info = safefs.lstat(root)
+    if info is None:
         return []
-    if not root.is_dir():
+    if stat.S_ISLNK(info.st_mode):
+        raise ProtocolError('symlinked exclusive directory')
+    if not stat.S_ISDIR(info.st_mode):
         raise ProtocolError('exclusive target is not a directory')
     remaining = budget if budget is not None else [limit]
-    extras, stack = [], [root]
-    while stack:
-        with os.scandir(stack.pop()) as entries:
-            for entry in entries:
-                remaining[0] -= 1
-                if remaining[0] < 0:
-                    if budget is not None:
-                        raise BudgetExceeded('exclusive directory scan budget exhausted')
-                    raise ProtocolError('exclusive directory too large')
-                path, mode = Path(entry.path), os.lstat(entry.path).st_mode
-                if stat.S_ISDIR(mode):
-                    stack.append(path)
-                elif stat.S_ISLNK(mode):
-                    if path.is_dir():
-                        raise ProtocolError('refusing symlinked directory inside exclusive directory')
-                    extras.append(path)
-                elif stat.S_ISREG(mode):
-                    extras.append(path)
-                else:
-                    raise ProtocolError('refusing special file inside exclusive directory')
+    extras = []
+    for entry in safefs.walk(root):
+        remaining[0] -= 1
+        if remaining[0] < 0:
+            if budget is not None:
+                raise BudgetExceeded('exclusive directory scan budget exhausted')
+            raise ProtocolError('exclusive directory too large')
+        if entry.is_dir():
+            continue
+        if entry.is_link():
+            if entry.link_is_dir():
+                raise ProtocolError('refusing symlinked directory inside exclusive directory')
+            extras.append(entry.path)
+        elif entry.is_file():
+            extras.append(entry.path)
+        else:
+            raise ProtocolError('refusing special file inside exclusive directory')
     return sorted(path for path in extras if str(path) not in keep)
 
 
@@ -380,15 +384,7 @@ DRIFT_BYTE_LIMIT = 256 << 20
 
 def open_regular(path):
     """Open a regular file without following links or blocking on a FIFO; anything else is an OSError."""
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0)
-    descriptor = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(errno.EINVAL, 'not a regular file', str(path))
-        return os.fdopen(descriptor, 'rb')
-    except BaseException:
-        os.close(descriptor)
-        raise
+    return safefs.open_regular(path)
 
 
 def same_content(left, right, chunk=CHUNK):
@@ -405,24 +401,21 @@ def same_content(left, right, chunk=CHUNK):
 def tree_signature(root):
     """Relative path -> (kind, mode, content digest or link target) for a release tree. Never follows links."""
     result = {}
-    for directory, names, files in os.walk(root, followlinks=False):
-        for name in names + files:
-            path = Path(directory) / name
-            mode = os.lstat(path).st_mode
-            key = str(path.relative_to(root))
-            if stat.S_ISLNK(mode):
-                result[key] = ('link', 0, os.readlink(path))
-            elif stat.S_ISDIR(mode):
-                result[key] = ('dir', mode & 0o777, '')
-            elif not stat.S_ISREG(mode):
-                # A FIFO, socket or device is cache damage; never open it.
-                result[key] = ('special', mode & 0o777, '')
-            else:
-                digest = hashlib.sha256()
-                with open_regular(path) as handle:
-                    for block in iter(lambda: handle.read(CHUNK), b''):
-                        digest.update(block)
-                result[key] = ('file', mode & 0o777, digest.hexdigest())
+    for entry in safefs.walk(root):
+        key, mode = entry.relative, entry.mode
+        if entry.is_link():
+            result[key] = ('link', 0, entry.readlink())
+        elif entry.is_dir():
+            result[key] = ('dir', mode & 0o777, '')
+        elif not entry.is_file():
+            # A FIFO, socket or device is cache damage; never open it.
+            result[key] = ('special', mode & 0o777, '')
+        else:
+            digest = hashlib.sha256()
+            with entry.open() as handle:
+                for block in iter(lambda: handle.read(CHUNK), b''):
+                    digest.update(block)
+            result[key] = ('file', mode & 0o777, digest.hexdigest())
     return result
 
 
@@ -497,7 +490,7 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
     release = cfg.state / 'releases' / name
     if not isinstance(manifest, dict):
         return [str(manifest_path)], False
-    if release.is_symlink() or not release.is_dir():
+    if safefs.kind(release) != 'dir':
         return [str(release)], False
     found, incomplete = [], False
     entries, spent = [limit], 0
@@ -508,17 +501,18 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             break
         path, source = Path(item['target']), release / item['source']
         try:
-            if path.is_symlink() or not path.is_file():
+            info, expected = safefs.lstat(path), safefs.lstat(source)
+            if info is None or not stat.S_ISREG(info.st_mode) or expected is None:
                 found.append(str(path))
                 continue
-            size = max(path.stat().st_size, source.stat().st_size)
+            size = max(info.st_size, expected.st_size)
             if spent + size > byte_limit:
                 incomplete = True
                 continue
             spent += size
-            if (path.stat().st_mode & 0o777) != (source.stat().st_mode & 0o777) or not same_content(path, source):
+            if (info.st_mode & 0o777) != (expected.st_mode & 0o777) or not same_content(path, source):
                 found.append(str(path))
-        except OSError:
+        except (OSError, ProtocolError):
             found.append(str(path))
     for item in manifest.get('symlinks', []):
         entries[0] -= 1
@@ -526,7 +520,10 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             incomplete = True
             break
         path = Path(item['target'])
-        if not path.is_symlink() or os.readlink(path) != str(release / item['source']):
+        try:
+            if safefs.readlink(path) != str(release / item['source']):
+                found.append(str(path))
+        except (OSError, ProtocolError):
             found.append(str(path))
     wanted = {item['target'] for kind in ('files', 'symlinks') for item in manifest.get(kind, [])}
     for root in old.get('exclusive', []):
@@ -583,7 +580,7 @@ def managed_identity(digest, managed):
 
 def read_digest(path):
     try:
-        value = path.read_text(encoding='utf-8').strip()
+        value = safefs.read_text(path).strip()
     except FileNotFoundError:
         return None
     return value or None
@@ -618,8 +615,8 @@ def restorable_pointer_releases(cfg, record):
             backup = Path(saved['backup'])
             if backup.is_absolute() or '..' in backup.parts or backup.parts[:1] != ('backups',):
                 continue
-            digest = (cfg.state / backup).read_text(encoding='utf-8').strip()
-        except (KeyError, TypeError, OSError, ValueError):
+            digest = safefs.read_text(cfg.state / backup).strip()
+        except (KeyError, TypeError, OSError, ValueError, ProtocolError):
             continue
         if re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
             names.add(storage.release_name(digest))
@@ -630,7 +627,7 @@ def gc_releases(cfg):
     kept = set()
     for name in ('active', 'last-good', 'staged'):
         try:
-            digest = (cfg.state / name).read_text(encoding='utf-8').strip()
+            digest = safefs.read_text(cfg.state / name).strip()
             if digest:
                 if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
                     raise ProtocolError('invalid local release digest')
@@ -693,7 +690,7 @@ def validate_record(cfg, record):
                 raise ProtocolError('invalid recovery backup path')
             backup = cfg.state / backup
             no_symlink_ancestors(backup)
-            if backup.is_symlink() or not backup.is_file():
+            if safefs.kind(backup) != 'file':
                 raise ProtocolError('missing or unsafe recovery backup')
 
 
@@ -702,7 +699,7 @@ def restore_operation(cfg, path, before):
         return {'action': 'delete', 'path': path}
     if before['kind'] == 'symlink':
         return {'action': 'symlink', 'path': path, 'target': before['target']}
-    return {'action': 'write', 'path': path, 'content': (cfg.state / before['backup']).read_bytes(), 'mode': before['mode']}
+    return {'action': 'write', 'path': path, 'content': safefs.read_bytes(cfg.state / before['backup']), 'mode': before['mode']}
 
 
 def journaled_restore(cfg, record, windows):
@@ -824,7 +821,7 @@ def execute(header, bundle, cfg, result):
             # Inventory must describe restored ownership, including adopted legacy hooks.
             inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)
             if inv_op and inv_op['before']['kind'] == 'file':
-                next_inventory = json.loads((cfg.state / inv_op['before']['backup']).read_text())
+                next_inventory = json.loads(safefs.read_text(cfg.state / inv_op['before']['backup']))
             # Files added under a restored exclusive root since that apply are not in the before-state: remove them.
             restored = set(next_inventory.get('files', [])) | set(next_inventory.get('symlinks', []))
             scheduled = {str(item['path']) for item in operations}

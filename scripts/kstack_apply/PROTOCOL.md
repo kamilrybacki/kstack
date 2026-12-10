@@ -246,7 +246,12 @@ creation and restore walks the path one component at a time from the filesystem
 root with `O_NOFOLLOW` directory descriptors and then acts relative to the final
 parent descriptor. The separate ancestor check is therefore not the only guard: a
 directory that is swapped for a symlink after validation fails closed with a
-protocol error and nothing is read or written outside the tree. Windows keeps
+protocol error and nothing is read or written outside the tree. The same holds
+for the read-only paths: exclusive directory scans, plan and status reads,
+drift and release tree signatures, state reads (journal, pointers, generation,
+JSON files) and recovery backup reads all go through one shared descriptor
+walker (`safefs`). Directory scans descend through no-follow descriptors, so a
+swapped ancestor is reported as drift or refused, never followed. Windows keeps
 path-based operations.
 
 ## Operations
