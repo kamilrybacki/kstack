@@ -10,7 +10,10 @@ It never edits any authorized_keys file and never changes ACLs. Re-running with
 the same sources is a no-op. Use -WhatIf to preview.
 
 .PARAMETER HubPublicKey
-Hub signing public key, "ssh-ed25519 AAAA..." (optional trailing comment).
+Hub signing public key, "ssh-ed25519 AAAA..." (optional trailing comment). Goes only to allowed_signers.
+
+.PARAMETER PushPublicKey
+Hub push public key, "ssh-ed25519 AAAA..." (optional trailing comment). Used for the authorized_keys line.
 
 .PARAMETER HostId
 Host ID the receiver enforces. Must equal the hub inventory entry.
@@ -26,6 +29,8 @@ directory (the repo scripts\ folder).
 param(
     [Parameter(Mandatory = $true)]
     [string]$HubPublicKey,
+    [Parameter(Mandatory = $true)]
+    [string]$PushPublicKey,
     [string]$HostId = 'main-host',
     [string]$InstallRoot = '',
     [string]$SourceRoot = ''
@@ -41,23 +46,23 @@ if (-not $InstallRoot) {
 }
 
 function Assert-PlainPath([string]$Path, [string]$What) {
-    if ($Path -match '[%"^&|<>]') { throw "$What contains a character unsafe for cmd.exe: $Path" }
+    if ($Path -match '[%"^&|<>!();,=`\r\n]') { throw "$What contains a character unsafe for cmd.exe: $Path" }
 }
 
 function Find-Python {
     $candidates = @()
-    $py = Get-Command py -ErrorAction SilentlyContinue
+    $py = Get-Command py -CommandType Application -ErrorAction SilentlyContinue
     if ($py) {
         # py -3 : the launcher picks a real interpreter and reports its path.
         $out = & $py.Source -3 -c 'import sys; print(sys.executable)' 2>$null
         if ($LASTEXITCODE -eq 0 -and $out) { $candidates += [string]$out }
     }
-    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    $pyCmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
     if ($pyCmd) { $candidates += $pyCmd.Source }
     foreach ($c in $candidates) {
         $c = $c.Trim()
         # The Store stub under WindowsApps only opens the Store; never use it.
-        if ($c -match 'WindowsApps') { continue }
+        if ($c -match '(?i)\\WindowsApps\\') { continue }
         if (-not (Test-Path -LiteralPath $c)) { continue }
         $ver = & $c -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $ver) { continue }
@@ -74,6 +79,13 @@ if ($keyText -notmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-s
 }
 $keyParts = $keyText.Split(' ')
 $keyOnly = $keyParts[0] + ' ' + $keyParts[1]
+
+$pushText = ($PushPublicKey -replace '[\r\n]+', ' ').Trim()
+if ($pushText -notmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( [^\r\n]*)?$') {
+    throw 'PushPublicKey is not a single OpenSSH public key line.'
+}
+$pushParts = $pushText.Split(' ')
+$pushOnly = $pushParts[0] + ' ' + $pushParts[1]
 if ($HostId -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "Invalid HostId: $HostId" }
 
 $srcApply = Join-Path $SourceRoot 'kstack_apply'
@@ -157,7 +169,7 @@ $cmdLines = @(
     'if not defined HOME set "HOME=%USERPROFILE%"',
     'if not defined KSTACK_APPLY_ALLOWED_SIGNERS set "KSTACK_APPLY_ALLOWED_SIGNERS=%~dp0allowed_signers"',
     ('if not defined KSTACK_HOST_ID set "KSTACK_HOST_ID=' + $HostId + '"'),
-    ('"' + $python + '" "%~dp0' + $version + '\kstack-apply.py" %*'),
+    ('"' + $python + '" "%~dp0' + $version + '\kstack-apply.py"'),
     'exit /b %ERRORLEVEL%'
 )
 $oem = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
@@ -172,7 +184,8 @@ if ($PSCmdlet.ShouldProcess($launcher, 'write launcher')) {
 }
 
 # --- authorized_keys guidance (printed, never applied) -----------------------
-$akLine = 'command="' + $launcher + '",restrict ' + $keyOnly + ' kstack-hub'
+$launcherEscaped = $launcher.Replace('"', '\"')
+$akLine = 'command="\"' + $launcherEscaped + '\"",restrict ' + $pushOnly + ' kstack-hub-push'
 Write-Host ''
 Write-Host 'Add this single line to the authorized_keys file for the account the hub logs in as:'
 Write-Host ''
