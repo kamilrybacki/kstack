@@ -675,13 +675,17 @@ def gc_releases(cfg):
         for name in safefs.listdir(root):
             if name not in kept:
                 safefs.remove_tree(root / name)
+    skipped = []
     manifests = cfg.state / 'manifests'
     if safefs.kind(manifests) == 'dir':
         for name in safefs.listdir(manifests):
             # A legacy manifest is keyed by release name and lives as long as its release.
             if Path(name).stem not in pinned_identities and Path(name).stem not in kept:
-                safefs.remove_tree(manifests / name)
+                # Manifests are plain files: a directory here is foreign, so it is reported and kept.
+                if not safefs.unlink_leaf(manifests / name):
+                    skipped.append(str(manifests / name))
     prune_backups(cfg)
+    return skipped
 
 
 def prune_backups(cfg):
@@ -790,17 +794,19 @@ def execute(header, bundle, cfg, result):
             raise ProtocolError('no local state to recover')
         with storage.ApplyLock(cfg.state):
             leftover = storage.read_json(cfg.state / 'pending.json', None)
-            if (leftover is not None and leftover.get('id') in storage.journal_ids(cfg.state)
-                    and not storage.settle(cfg.state)):
+            settled = False
+            if leftover is not None and leftover.get('id') in storage.journal_ids(cfg.state):
                 # A journaled record is committed. Recovery never undoes it; the next run retries the settle.
-                raise ProtocolError('journaled transaction could not be settled; pending kept')
+                if not storage.settle(cfg.state):
+                    raise ProtocolError('journaled transaction could not be settled; pending kept')
+                settled = True
             recover_releases(cfg.state / 'releases')
             pending_path = cfg.state / 'pending.json'
             pending = storage.read_json(pending_path)
             recovered = storage.read_json(cfg.state / 'recovered.json', {})
             last = storage.last_record(cfg.state)
             # A journaled recover transaction is its own durable marker: nothing left to do.
-            done = pending is None and last is not None and last['op'] == 'recover'
+            done = settled or (pending is None and last is not None and last['op'] == 'recover')
             if not done and (pending is not None or recovered.get('generation') != storage.generation(cfg.state)):
                 record = pending if pending is not None else last
                 if not record:
@@ -813,7 +819,9 @@ def execute(header, bundle, cfg, result):
                         storage.undo_record(cfg.state, record, windows=windows)
                     else:
                         journaled_restore(cfg, record, windows)
-            gc_releases(cfg)
+            skipped = gc_releases(cfg)
+            if skipped:
+                result['unexpected_manifest_dirs'] = skipped
             live = storage.committed_record(cfg.state)
             pointer = storage.read_pointer(cfg.state / 'current', windows=windows)
             result.update(generation=storage.generation(cfg.state), digest=pointer,

@@ -277,6 +277,15 @@ walker (`safefs`). Directory scans descend through no-follow descriptors, so a
 swapped ancestor is reported as drift or refused, never followed. Windows keeps
 path-based operations.
 
+Once a journaled pending record has been settled successfully, recovery ends
+there: the transaction is committed, so a retry after an earlier failed settle
+never reverses it and the installed files and the active pointer stay as the
+committed apply left them. Garbage collection of the manifests directory removes
+plain files only, one unlink through the parent descriptor. A directory found at
+a manifest path is foreign: it is left alone and its path is reported as
+`unexpected_manifest_dirs` in the recover result. Recursive deletion applies
+only to the release and backup trees.
+
 ## Operations
 
 - **apply**: authenticated install; generation must exceed the local high-water
@@ -351,3 +360,11 @@ python3 -m pytest -q jev/tests scripts/tests
 Integration fixtures generate disposable ed25519 keys and skip with a reason if
 `ssh-keygen` is unavailable. Never run this receiver against a live home to test
 it, and never run any npm sync script as part of receiver validation.
+
+## Known limitations
+
+- Settle reopens the state path at each step, and the swap tests exercise it directly rather than through the receiver.
+- After recover, the committed fields come from the earlier live record, not literally from the journal tail.
+- The lexical containment walker does not resolve symlinks in path components through the archive resolver.
+- Drift reads one chunk per file after the aggregate read budget is exhausted.
+- The interrupt test injects its fault after the journal fsync and does not go through the receiver.

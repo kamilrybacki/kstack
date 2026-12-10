@@ -566,8 +566,12 @@ def test_a_restarted_hub_catches_up_only_with_a_matching_identity(lab):
 
 def test_a_restarted_hub_with_a_mismatched_identity_does_not_record_applied(lab):
     _restart_with_target(lab, identity='f' * 64)
+    recorded = []
+    real = lab.store.record_result
+    lab.store.record_result = lambda host, generation, result, *a, **k: (recorded.append(generation), real(host, generation, result, *a, **k))[1]
     outcome = lab.reconcile()[1]['main-host']
     assert outcome['status'] == 'applied' and outcome['generation'] == 2
+    assert 1 not in recorded, recorded
 
 
 def test_a_restarted_hub_with_the_matching_identity_catches_up(lab):

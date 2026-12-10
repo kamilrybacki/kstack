@@ -286,9 +286,9 @@ def test_a_journaled_commit_with_a_surviving_pending_file_is_recovered_as_commit
     proc, result = client('recover', unsigned=True)
     assert proc.returncode == 0, result
     newest = json.loads((state / 'journal.jsonl').read_text().splitlines()[-1])
-    # Settled as committed, then restored by a journaled recover: not undone as an aborted tx.
-    assert newest['op'] == 'recover' and newest['recovers'] == last['id']
-    assert (client.home / 'tool').read_bytes() == b'version 1'
+    # Settled as committed and recovery ends there: the apply is neither undone nor reversed.
+    assert newest['id'] == last['id'] and newest['op'] == 'apply'
+    assert (client.home / 'tool').read_bytes() == b'version 2'
     assert not (state / 'pending.json').exists()
     assert last['id'] in tx_dirs(client)
 

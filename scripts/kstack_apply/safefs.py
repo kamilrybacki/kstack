@@ -280,6 +280,36 @@ def remove_at(fd, name):
     os.rmdir(name, dir_fd=fd)
 
 
+def unlink_leaf(path):
+    """Unlink one non-directory leaf through its parent descriptor, never recursing.
+
+    Returns True when the leaf is gone (or was already missing) and False when it is a directory,
+    which is left untouched for the caller to report.
+    """
+    if not NOFOLLOW:
+        target = Path(path)
+        if target.is_dir() and not target.is_symlink():
+            return False
+        target.unlink(missing_ok=True)
+        return True
+    try:
+        with parent_fd(path) as (fd, name):
+            info = lstat_leaf(fd, name)
+            if info is None:
+                return True
+            if stat.S_ISDIR(info.st_mode):
+                return False
+            try:
+                os.unlink(name, dir_fd=fd)
+            except (IsADirectoryError, PermissionError):
+                if stat.S_ISDIR(lstat_leaf(fd, name).st_mode):
+                    return False
+                raise
+    except FileNotFoundError:
+        pass
+    return True
+
+
 def remove_tree(path):
     """Delete a leaf (recursively for a directory) reached without following links. A missing leaf is fine."""
     if not NOFOLLOW:
