@@ -48,10 +48,8 @@ Edit a shared block once in `.rulesync/rules/*.md`, run `agents:sync`.
 
 ## Skills & plugins (not rulesync)
 
-- **Our hand-authored skills** live in `../skills/` (plain files, byte-faithful) and are
-  cp'd to `~/.claude/skills/` by `agents:sync`. They are NOT routed through rulesync —
-  its skill generator strips Claude-specific SKILL.md frontmatter (`args:`) and reformats
-  `description`. `agents:check` diffs them for drift.
+- **Skills are not managed by kstack.** Every skill is served by Splicedock (skills over
+  MCP); `agents:sync` and `agents:check` neither copy nor diff `~/.claude/skills/`.
 - **Third-party plugins** (design set, tdd, review, deep-research, grill-me, caveman, …)
   come from marketplaces and are declared in `../plugins/` (`marketplaces.txt` +
   `plugins.txt` + `restore.sh`). That is why `~/.claude/skills/` is mostly symlinks into

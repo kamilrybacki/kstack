@@ -52,22 +52,7 @@ fi
 # rules/ tree. Additive; never touches permissions or secrets.
 python3 scripts/claude-home.py sync
 
-# Our hand-authored skills: copied byte-faithfully. rulesync's skill generator
-# strips Claude-specific SKILL.md frontmatter (`args:`, folds `description`), so
-# skills are versioned as plain files and cp'd, NOT routed through rulesync.
-# Additive only — never touches the plugin-symlinked skills alongside them.
-SKILLS_DST="$HOME/.claude/skills"
-mkdir -p "$SKILLS_DST"
-for d in skills/*/; do
-  [ -d "$d" ] || continue
-  dest="$SKILLS_DST/$(basename "$d")"
-  rm -rf "$dest"          # replace, don't nest (cp into an existing dir creates dest/src)
-  cp -a "${d%/}" "$dest"
-  find "$dest" -name __pycache__ -type d -prune -exec rm -rf {} +
-done
-echo "skills: synced $(find skills -maxdepth 1 -mindepth 1 -type d | wc -l) to $SKILLS_DST"
-
-# OpenCode agents (cross-review Reviewer B; gen-validate roles). One markdown file per
+# OpenCode agents. One markdown file per
 # agent, copied byte-faithfully. Additive: only same-named files are overwritten; the
 # user's other agents and opencode.json are never touched.
 OC_AGENT_DST="${OPENCODE_AGENT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode/agent}"

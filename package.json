@@ -1,7 +1,7 @@
 {
   "name": "kstack",
   "private": true,
-  "description": "kstack: agent harness (rules, skills, hooks, jev, splicedock clients) plus herdr/use-jev packages",
+  "description": "kstack: agent harness (rules, hooks, jev, splicedock clients) plus herdr/use-jev packages",
   "scripts": {
     "agents:bootstrap": "bash scripts/bootstrap-agent-host.sh",
     "agents:sync": "bash scripts/agents-sync.sh",
