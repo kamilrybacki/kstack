@@ -765,6 +765,9 @@ def journaled_restore(cfg, record, windows):
     # The journal record of this transaction is the recovery marker: it commits atomically with it.
     transaction.record['recovers'] = record['id']
     transaction.record['identity'] = record.get('before_identity')
+    # The record carries the restored generation, so the journal tail and the status agree after a recover.
+    restored = storage.live_before(cfg.state, record['id'])
+    transaction.record['generation'] = restored['generation'] if restored else 0
     transaction.apply()
 
 
@@ -792,9 +795,9 @@ def execute(header, bundle, cfg, result):
     old = inventory(cfg)
     current_generation = storage.generation(cfg.state)
     active = storage.read_pointer(cfg.state / 'current', windows=windows)
-    last_committed = storage.committed_record(cfg.state)
-    # `generation` is the reserved high-water mark. The committed generation and identity come from the live
-    # journal record, so a recovered apply is never reported next to the digest it was reverted to.
+    last_committed = storage.last_record(cfg.state)
+    # `generation` is the reserved high-water mark. The committed fields come from the last journal record, a
+    # recover record included, so they always agree with the digest the pointer was reverted to.
     result.update(generation=current_generation, digest=active, **committed_fields(cfg, last_committed, active))
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
@@ -838,7 +841,7 @@ def execute(header, bundle, cfg, result):
             skipped = gc_releases(cfg)
             if skipped:
                 result['unexpected_manifest_dirs'] = skipped
-            live = storage.committed_record(cfg.state)
+            live = storage.last_record(cfg.state)
             pointer = storage.read_pointer(cfg.state / 'current', windows=windows)
             result.update(generation=storage.generation(cfg.state), digest=pointer,
                           **committed_fields(cfg, live, pointer))

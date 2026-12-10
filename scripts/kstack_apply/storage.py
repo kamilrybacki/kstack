@@ -502,6 +502,19 @@ def committed_record(state):
     return live[-1] if live else None
 
 
+def live_before(state, record_id):
+    """The live record that a recover of `record_id` brings back: the live one just before it, or None."""
+    live = []
+    for record in journal_records(state):
+        if record.get('recovers'):
+            live = [item for item in live if item['id'] != record['recovers']]
+        else:
+            if record['id'] == record_id:
+                return live[-1] if live else None
+            live.append(record)
+    return live[-1] if live else None
+
+
 def last_record(state):
     try:
         text = safefs.read_text(Path(state) / 'journal.jsonl')

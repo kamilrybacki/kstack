@@ -112,3 +112,47 @@ def test_settle_finishes_on_the_directory_it_opened_when_the_state_path_is_swapp
     assert decoy.read_text() == 'precious'
     assert sorted(p.name for p in outside.iterdir()) == ['pending.json']
     assert not (cfg.state.with_name(cfg.state.name + '.moved') / 'pending.json').exists()
+
+
+# --- L2: committed fields are the journal tail, also after recover and rollback ------------------------
+
+def tail(cfg):
+    lines = (cfg.state / 'journal.jsonl').read_text().splitlines()
+    return json.loads([line for line in lines if line.strip()][-1])
+
+
+def assert_status_is_the_journal_tail(client, cfg):
+    from test_kstack_apply_authoritative import status
+    reply = status(client)[1]
+    last = tail(cfg)
+    assert reply['committed_generation'] == last['generation']
+    assert reply['committed_identity'] == last.get('identity')
+    assert reply['committed_digest'] == last['digest']
+
+
+def test_status_after_recover_matches_the_journal_tail(client):
+    from test_kstack_apply_fixes3 import config, header_for
+    from kstack_apply import core
+    cfg = config(client)
+    for generation, content in ((1, b'one'), (2, b'two')):
+        bundle = archive([('payload', 'file', content)])
+        core.execute(header_for(bundle, managed(client, [('payload', 'tool')]), generation), bundle, cfg, {})
+    proc, out = client('recover', unsigned=True)
+    assert out['ok'], out
+    assert tail(cfg).get('recovers'), 'recover did not journal a record'
+    assert_status_is_the_journal_tail(client, cfg)
+    assert out['committed_generation'] == tail(cfg)['generation']
+
+
+def test_status_after_rollback_matches_the_journal_tail(client):
+    from test_kstack_apply_fixes3 import config
+    cfg = config(client)
+    first = archive([('payload', 'file', b'one')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=first, managed=desired, generation=1)[0].returncode == 0
+    second = archive([('payload', 'file', b'two')])
+    assert client(bundle=second, managed=desired, generation=2)[0].returncode == 0
+    proc, out = client('rollback', bundle=first, managed=desired, generation=3)
+    assert proc.returncode == 0, out
+    assert tail(cfg)['op'] == 'rollback'
+    assert_status_is_the_journal_tail(client, cfg)
