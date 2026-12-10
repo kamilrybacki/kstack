@@ -772,7 +772,11 @@ def execute(header, bundle, cfg, result):
         if not cfg.state.exists():
             raise ProtocolError('no local state to recover')
         with storage.ApplyLock(cfg.state):
-            storage.settle(cfg.state)
+            leftover = storage.read_json(cfg.state / 'pending.json', None)
+            if (leftover is not None and leftover.get('id') in storage.journal_ids(cfg.state)
+                    and not storage.settle(cfg.state)):
+                # A journaled record is committed. Recovery never undoes it; the next run retries the settle.
+                raise ProtocolError('journaled transaction could not be settled; pending kept')
             recover_releases(cfg.state / 'releases')
             pending_path = cfg.state / 'pending.json'
             pending = storage.read_json(pending_path)
