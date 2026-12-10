@@ -1,5 +1,6 @@
 """Authoritative ownership: overwrite drift, prune exclusive dirs, keep backups. Fixtures only."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -84,13 +85,20 @@ def test_exclusive_dir_refuses_symlinked_directory(client):
     assert not (root / 'keep').exists()
 
 
-@pytest.mark.parametrize('target', ['.pi/agent', '.pi/agent/extensions', '.claude', '.local', '.local/share'])
-def test_exclusive_dir_refuses_roots_and_harness_settings_parents(client, target):
+@pytest.mark.parametrize('target,reason', [
+    ('.pi/agent', 'target overlaps harness settings'),
+    ('.pi/agent/extensions', 'target overlaps harness settings'),
+    ('.claude', 'target overlaps harness settings'),
+    ('.local', 'exclusive directory contains a protected path'),
+    ('.local/share', 'exclusive directory contains a protected path'),
+])
+def test_exclusive_dir_refuses_roots_and_harness_settings_parents(client, target, reason):
     (client.home / target).mkdir(parents=True, exist_ok=True)
     (client.home / target / 'auth.json').write_bytes(b'{"token":"fake"}')
     desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=[target])
     proc, result = client(bundle=archive([('payload', 'file', b'x')]), managed=desired)
     assert proc.returncode != 0 and not result['ok']
+    assert result['error']['message'] == reason
     assert (client.home / target / 'auth.json').read_bytes() == b'{"token":"fake"}'
 
 
@@ -200,6 +208,28 @@ def test_retention_is_configurable_and_never_drops_below_one(client):
     config.write_text(config.read_text().replace('KSTACK_BACKUP_KEEP=0', 'KSTACK_BACKUP_KEEP=2'))
     apply_versions(client, 1, start=4)
     assert tx_dirs(client) == sorted(journal_ids(client)[-2:])
+
+
+def test_retention_with_keep_one_spares_a_pending_uncommitted_backup_and_settles_a_committed_one(client):
+    from kstack_apply import core
+    config = client.tmp / 'config' / 'kstack' / 'env'
+    config.write_text(config.read_text() + 'KSTACK_BACKUP_KEEP=1\n')
+    apply_versions(client, 3)
+    state = client.tmp / 'apply'
+    ids = journal_ids(client)
+    assert tx_dirs(client) == [ids[-1]]
+    cfg = core.Config(dict(client.env))
+    # Crash image 1: an uncommitted transaction owns a backup directory named by pending.json.
+    (state / 'backups' / 'uncommitted').mkdir()
+    (state / 'backups' / 'uncommitted' / 'x').write_bytes(b'bytes')
+    (state / 'backups' / 'stale').mkdir()
+    (state / 'pending.json').write_text(json.dumps({'id': 'uncommitted'}))
+    core.prune_backups(cfg)
+    assert tx_dirs(client) == sorted([ids[-1], 'uncommitted'])
+    # Crash image 2: the pending transaction is already journaled; settling drops it and only the newest stays.
+    (state / 'pending.json').write_text((state / 'journal.jsonl').read_text().splitlines()[-1])
+    core.prune_backups(cfg)
+    assert tx_dirs(client) == [ids[-1]] and not (state / 'pending.json').exists()
 
 
 def test_recover_restores_the_previous_state_and_journals_local_edits_first(client):
@@ -550,6 +580,29 @@ def test_missing_backup_bytes_give_a_protocol_error_without_mutation(client):
     assert (client.home / 'tool').read_bytes() == b'local edit'
     assert (client.tmp / 'apply' / 'journal.jsonl').read_bytes() == journal
     assert not (client.tmp / 'apply' / 'pending.json').exists()
+
+
+def test_rollback_with_missing_backup_bytes_is_a_protocol_error_without_mutation(client):
+    first = archive([('payload', 'file', b'version 1')])
+    second = archive([('payload', 'file', b'version 2')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=first, managed=desired, generation=1)[0].returncode == 0
+    assert client(bundle=second, managed=desired, generation=2)[0].returncode == 0
+    state = client.tmp / 'apply'
+    inventory_backup(client).unlink()
+    watched = ('inventory.json', 'generation', 'journal.jsonl')
+
+    def snapshot():
+        files = {name: (state / name).read_bytes() if (state / name).exists() else None for name in watched}
+        return files, os.readlink(state / 'current')
+    before = snapshot()
+    home = (client.home / 'tool').read_bytes()
+    proc, result = client('rollback', bundle=first, managed=desired, generation=3)
+    assert proc.returncode != 0 and not result['ok']
+    assert result['error']['code'] == 'invalid_request'
+    assert snapshot() == before
+    assert (client.home / 'tool').read_bytes() == home
+    assert not (state / 'pending.json').exists()
 
 
 def test_a_fifo_in_the_cached_release_is_damage_and_never_stalls(client):

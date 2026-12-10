@@ -458,6 +458,20 @@ def test_failed_drift_repair_keeps_the_drift_paths_in_the_store(lab):
     assert results['main-host']['drift'] == [str(edited)]
 
 
+def test_an_unknown_drift_repair_keeps_the_drift_paths(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    edited = home / '.pi/agent/extensions/alpha.ts'
+    edited.write_bytes(b'local edit\n')
+    lab.set_modes('main-host', ['normal', 'garbage', 'garbage'])
+    proc, results = lab.reconcile()
+    state = lab.store.get('main-host')
+    assert results['main-host']['status'] == 'unknown'
+    assert state['drift']['paths'] == [str(edited)]
+    assert results['main-host']['drift'] == [str(edited)]
+    assert 'local edit' not in json.dumps(state)
+
+
 def test_an_uncommitted_reserved_generation_is_not_recorded_as_applied(lab):
     lab.add_host('main-host', '10.0.0.10')
     _, results = lab.reconcile()
