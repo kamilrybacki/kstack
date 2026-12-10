@@ -156,3 +156,43 @@ def test_status_after_rollback_matches_the_journal_tail(client):
     assert proc.returncode == 0, out
     assert tail(cfg)['op'] == 'rollback'
     assert_status_is_the_journal_tail(client, cfg)
+
+
+# --- L3: no member may be written through a symlinked parent component ---------------------------------
+
+def test_an_archive_with_a_symlink_member_as_the_parent_of_another_member_is_rejected(client):
+    outside = client.tmp / 'outside'
+    outside.mkdir()
+    bundle = archive([('a', b'2', str(outside)), ('a/x', 'file', b'planted')])
+    proc, result = client(bundle=bundle, managed=managed(client, [('a/x', 'tool')]), generation=1)
+    assert proc.returncode != 0 and not result['ok'], result
+    assert not (outside / 'x').exists()
+
+
+def test_an_archive_with_a_relative_symlink_parent_is_rejected(client):
+    bundle = archive([('real', b'5', ''), ('a', b'2', 'real'), ('a/x', 'file', b'planted')])
+    proc, result = client(bundle=bundle, managed=managed(client, [('a/x', 'tool')]), generation=1)
+    assert proc.returncode != 0 and not result['ok'], result
+    assert not (client.home / 'tool').exists()
+
+
+def test_a_parent_directory_that_is_a_symlink_on_disk_is_refused(client):
+    outside = client.tmp / 'outside'
+    outside.mkdir()
+    (client.home / 'dir').symlink_to(outside)
+    bundle = archive([('payload', 'file', b'planted')])
+    proc, result = client(bundle=bundle, managed=managed(client, [('payload', 'dir/tool')]), generation=1)
+    assert proc.returncode != 0 and not result['ok'], result
+    assert not (outside / 'tool').exists()
+
+
+def test_a_managed_symlink_under_a_symlinked_parent_on_disk_is_refused(client):
+    outside = client.tmp / 'outside'
+    outside.mkdir()
+    (client.home / 'dir').symlink_to(outside)
+    bundle = archive([('link', b'2', 'payload'), ('payload', 'file', b'x')])
+    desired = managed(client, [('payload', 'plain')])
+    desired['symlinks'] = [{'source': 'link', 'target': str(client.home / 'dir/link')}]
+    proc, result = client(bundle=bundle, managed=desired, generation=1)
+    assert proc.returncode != 0 and not result['ok'], result
+    assert not (outside / 'link').exists() and not (client.home / 'plain').exists()
