@@ -154,12 +154,16 @@ CONNECT_FAILURES = ('No route to host', 'Connection refused', 'Could not resolve
 
 def classify_transport(result):
     """'offline' for a connect-level failure (the host is away), else None (auth, host key, or any
-    failure that is not clearly a missing network path: those stay errors)."""
-    if result.reply is not None:
+    failure that is not clearly a missing network path: those stay errors).
+
+    Only ssh's own connect phase counts: it exits 255 with a connect marker (ConnectTimeout gives
+    'Connection timed out'). The outer push timeout is never offline: it also fires on a receiver
+    that connected and authenticated, then hung, and that receiver is failing, not away."""
+    if result.reply is not None or result.transport == 'timeout' or result.returncode != 255:
         return None
     if any(marker in result.stderr for marker in AUTH_FAILURES):
         return None
-    if result.transport == 'timeout' or any(marker in result.stderr for marker in CONNECT_FAILURES):
+    if any(marker in result.stderr for marker in CONNECT_FAILURES):
         return 'offline'
     return None
 

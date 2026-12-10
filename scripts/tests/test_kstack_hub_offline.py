@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from kstack_hub import push as hubpush  # noqa: E402
+from kstack_hub import HubError, push as hubpush  # noqa: E402
 from kstack_hub.inventory import load_inventory  # noqa: E402
 from kstack_hub.reconcile import DEFAULT_OFFLINE_AFTER, reconcile  # noqa: E402
 from kstack_hub.store import FileStore  # noqa: E402
@@ -40,8 +40,15 @@ def test_connect_failures_are_offline(stderr):
     assert hubpush.classify_transport(result(stderr)) == 'offline'
 
 
-def test_timeout_is_offline():
-    assert hubpush.classify_transport(hubpush.PushResult(None, 'timeout', '', None)) == 'offline'
+@pytest.mark.parametrize('stderr', ['', 'ssh: connect to host 10.0.0.10 port 22: Connection timed out'])
+def test_whole_push_timeout_is_not_offline(stderr):
+    # The outer timeout fires on a receiver that connected and then hung: that is a receiver failure.
+    # Connect-phase timeouts are ssh's own ConnectTimeout (exit 255 with a connect marker).
+    assert hubpush.classify_transport(hubpush.PushResult(None, 'timeout', stderr, None)) is None
+
+
+def test_connect_marker_needs_ssh_exit_255():
+    assert hubpush.classify_transport(result('Connection refused', returncode=1)) is None
 
 
 @pytest.mark.parametrize('stderr', [
@@ -63,11 +70,15 @@ def test_a_json_reply_is_never_offline():
 
 # --- reconcile -------------------------------------------------------------------------------
 
-def run(lab, clock, offline_after=7 * DAY):
-    store = FileStore(lab.store_dir, clock=clock)
+def run_all(lab, clock, offline_after=7 * DAY, timeout=20, store_class=FileStore):
+    store = store_class(lab.store_dir, clock=clock)
     ctx = {'repo': lab.repo, 'source_sha': SHA, 'signing_key': lab.signing_key, 'ssh_key': lab.ssh_key,
-           'issued_at': ISSUED, 'timeout': 20, 'env': lab.env, 'offline_after': offline_after}
-    results = list(reconcile(store, load_inventory(lab.inventory), ctx))
+           'issued_at': ISSUED, 'timeout': timeout, 'env': lab.env, 'offline_after': offline_after}
+    return list(reconcile(store, load_inventory(lab.inventory), ctx)), store
+
+
+def run(lab, clock, offline_after=7 * DAY, timeout=20):
+    results, store = run_all(lab, clock, offline_after, timeout)
     assert len(results) == 1
     return results[0], store
 
@@ -131,6 +142,40 @@ def test_auth_failures_are_errors_at_once(lab, message):
     outcome, store = run(lab, lambda: stamp(T0))
     assert outcome['status'] == 'error' and outcome['error']['code'] == 'unreachable'
     assert 'since' not in outcome and store.get('main-host')['last_contact'] is None
+    assert store.get('main-host')['first_seen'] == stamp(T0)
+
+
+def test_auth_failure_first_starts_the_offline_clock(lab):
+    # The grace period counts from the first attempt, even when that attempt failed on auth.
+    lab.add_host('main-host', '10.0.0.10', modes=['fail:Permission denied (publickey).', 'unreachable'])
+    run(lab, lambda: stamp(T0))
+    outcome, _ = run(lab, lambda: stamp(T0 + timedelta(days=7, seconds=1)))
+    assert outcome['status'] == 'error' and outcome['error']['code'] == 'offline_expired'
+    assert outcome['since'] == stamp(T0)
+
+
+def test_hung_receiver_is_unhealthy_not_offline(lab):
+    lab.add_host('main-host', '10.0.0.10', modes=['sleep'])
+    outcome, store = run(lab, lambda: stamp(T0), timeout=2)
+    assert outcome['status'] == 'error' and outcome['error']['code'] == 'unreachable'
+    assert store.get('main-host')['first_seen'] == stamp(T0)
+
+
+class ContactFailsStore(FileStore):
+    def record_contact(self, host, reached, expected=None):
+        if not reached:
+            raise HubError('store write failed')
+        return super().record_contact(host, reached, expected)
+
+
+def test_record_contact_failure_while_offline_stays_per_host(lab):
+    lab.add_host('broken-host', '10.0.0.11', modes=['unreachable'])
+    lab.add_host('main-host', '10.0.0.10')
+    results, _ = run_all(lab, lambda: stamp(T0), store_class=ContactFailsStore)
+    by_host = {r['host']: r for r in results}
+    assert by_host['broken-host']['status'] == 'error'
+    assert by_host['broken-host']['error']['code'] == 'store_error'
+    assert by_host['main-host']['status'] == 'applied'
 
 
 @pytest.mark.parametrize('message', [
@@ -143,8 +188,10 @@ def test_other_connect_failures_are_offline(lab, message):
 
 def test_signature_reject_is_an_error_not_offline(lab):
     lab.add_host('main-host', '10.0.0.10', modes=['reject'])
-    outcome, _ = run(lab, lambda: stamp(T0))
+    outcome, store = run(lab, lambda: stamp(T0))
     assert outcome['status'] == 'error' and outcome['error']['code'] == 'preflight_rejected'
+    state = store.get('main-host')
+    assert state['first_seen'] == stamp(T0) and state['last_contact'] is None
 
 
 def test_offline_leaves_target_and_applied_alone(lab):

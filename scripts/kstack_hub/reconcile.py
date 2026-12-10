@@ -47,17 +47,28 @@ def _valid_status(result, host_id):
 def _preflight(ctx, store, host_id, entry, profile):
     result = _status(ctx, host_id, entry, profile)
     if not _valid_status(result, host_id):
+        message = f'preflight failed ({result.transport or "invalid reply"})'
+        if result.reply is None and classify_transport(result) == 'offline':
+            raise HostOffline('offline', message)
+        # Any other failure is still an attempt: first_seen starts the offline clock here, so a host
+        # that first fails on auth or a signature does not get a fresh grace period later.
+        _note_attempt(store, host_id)
         if result.reply is not None and result.reply['ok'] is False:
             raise HostError('preflight_rejected', _error_message(result.reply))
-        message = f'preflight failed ({result.transport or "invalid reply"})'
-        if classify_transport(result) == 'offline':
-            raise HostOffline('offline', message)
         raise HostError('unreachable', message)
     store.record_contact(host_id, reached=True)
     home = (result.reply.get('preflight') or {}).get('home')
     if home != entry['home']:
         raise HostError('home_mismatch', 'the host reports a different home than the inventory')
     return result.reply
+
+
+def _note_attempt(store, host_id):
+    """Record a failed attempt; written only until first_seen is set, so a failing host costs no
+    store write per cycle. last_contact is left alone: it moves only on success."""
+    state = store.get(host_id)
+    if state is None or state.get('first_seen') is None:
+        store.record_contact(host_id, reached=False)
 
 
 def _drift(reply):
@@ -154,6 +165,16 @@ def _offline(store, host_id, ctx, exc):
     return {'status': 'offline', 'since': since, 'error': {'code': 'offline', 'message': str(exc)}}
 
 
+def _offline_outcome(store, host_id, ctx, exc):
+    """_offline, kept inside the per-host boundary: a store failure while recording the contact (or a
+    corrupt stored timestamp) marks this host as an error instead of stopping the whole run."""
+    try:
+        return _offline(store, host_id, ctx, exc)
+    except (HubError, OSError, ValueError) as err:
+        message = f'{exc}; recording contact failed ({type(err).__name__})'
+        return {'status': 'error', 'error': {'code': 'store_error', 'message': message[:500]}}
+
+
 def reconcile(store, inventory, ctx, only=None):
     """Yield one result dict per host, in host order. Never raises for a single host's failure."""
     for host_id in store.list():
@@ -168,7 +189,7 @@ def reconcile(store, inventory, ctx, only=None):
             outcome = reconcile_host(ctx, store, host_id, inventory[host_id],
                                      subscription['subscription']['harnesses'])
         except HostOffline as exc:
-            outcome = _offline(store, host_id, ctx, exc)
+            outcome = _offline_outcome(store, host_id, ctx, exc)
         except HostError as exc:
             outcome = {'status': 'error', 'error': {'code': exc.code, 'message': str(exc)}}
         except HubError as exc:
