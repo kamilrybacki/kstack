@@ -267,8 +267,8 @@ def test_release_retention_symlink_and_candidates(client):
     assert (state / 'current').is_symlink()
     assert (state / 'current/payload').read_bytes() == b'4'
     releases = set(p.name.replace('sha256-', 'sha256:', 1) for p in (state / 'releases').iterdir())
-    assert digests[-1] in releases and digests[-2] in releases and digests[0] not in releases
-    assert len(releases) <= 3
+    # Default retention keeps five transactions, and each one pins the releases it can restore.
+    assert set(digests) <= releases
     assert any(c['path'] == str(candidate) and c['reason'] for c in result['candidates'])
     assert not any(c['path'] == str(unknown) for c in result['candidates'])
     assert candidate.is_symlink() and unknown.is_symlink()

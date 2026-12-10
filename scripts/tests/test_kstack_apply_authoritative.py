@@ -267,3 +267,63 @@ def test_a_crash_after_the_recover_commit_does_not_undo_the_restore(client):
     assert proc.returncode == 0, result
     assert (client.home / 'tool').read_bytes() == b'version 1'
     assert journal_ids(client) == ids and not (state / 'pending.json').exists()
+
+
+def test_status_reports_the_committed_generation_apart_from_the_reserved_one(client):
+    bundle = archive([('payload', 'file', b'v1')])
+    desired = managed(client, [('payload', 'tool')])
+    proc, result = client(bundle=bundle, managed=desired, generation=1)
+    assert proc.returncode == 0, result
+    # An interrupted repair reserves generation 2 without committing anything.
+    (client.tmp / 'apply' / 'generation').write_text('2')
+    proc, status = client(op='status', generation=0)
+    assert proc.returncode == 0, status
+    assert status['generation'] == 2
+    assert status['committed_generation'] == 1
+    assert status['digest'] == result['digest']
+
+
+def test_status_before_any_commit_reports_committed_generation_zero(client):
+    proc, status = client(op='status', generation=0)
+    assert proc.returncode == 0, status
+    assert status['committed_generation'] == 0
+
+
+def releases(client):
+    root = client.tmp / 'apply' / 'releases'
+    return sorted(path.name for path in root.iterdir()) if root.exists() else []
+
+
+def test_a_same_digest_repair_keeps_the_last_good_release(client):
+    apply_versions(client, 2)
+    state = client.tmp / 'apply'
+    before = (state / 'last-good').read_text()
+    assert before.strip() and before != (state / 'active').read_text()
+    (client.home / 'tool').write_bytes(b'manual edit')
+    proc, result = client(bundle=archive([('payload', 'file', b'version 2')]),
+                          managed=managed(client, [('payload', 'tool')]), generation=3)
+    assert proc.returncode == 0, result
+    assert (state / 'last-good').read_text() == before
+    assert len(releases(client)) == 2
+    # Recover restores the metadata of the repair; it must not name a deleted release.
+    proc, recovered = client(op='recover', generation=0, unsigned=True)
+    assert proc.returncode == 0, recovered
+    last_good = (state / 'last-good').read_text().strip()
+    assert not last_good or (state / 'releases' / ('sha256-' + last_good.split(':')[1])).is_dir()
+
+
+def test_gc_keeps_releases_and_manifests_referenced_by_retained_transactions(client):
+    state = client.tmp / 'apply'
+    apply_versions(client, 3)
+    assert len(releases(client)) == 3
+    assert len(list((state / 'manifests').iterdir())) == 3
+
+
+def test_a_policy_only_change_keeps_the_earlier_signed_manifest(client):
+    state = client.tmp / 'apply'
+    bundle = archive([('payload', 'file', b'same bytes')])
+    first = managed(client, [('payload', 'one')])
+    second = managed(client, [('payload', 'two')])
+    assert client(bundle=bundle, managed=first, generation=1)[0].returncode == 0
+    assert client(bundle=bundle, managed=second, generation=2)[0].returncode == 0
+    assert len(list((state / 'manifests').iterdir())) == 2

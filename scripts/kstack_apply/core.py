@@ -315,7 +315,9 @@ def drift(cfg, old, active, limit=10000):
     if not active:
         return []
     name = storage.release_name(active)
-    manifest = storage.read_json(cfg.state / 'manifests' / (name + '.json'))
+    committed = storage.last_record(cfg.state)
+    identity = committed.get('identity') if committed and committed.get('digest') == active else None
+    manifest = storage.read_json(cfg.state / 'manifests' / ((identity or name) + '.json'))
     release = cfg.state / 'releases' / name
     if not isinstance(manifest, dict) or not release.is_dir():
         return []
@@ -379,6 +381,36 @@ def metadata_operations(cfg, next_inventory, active, last_good):
     ]
 
 
+def managed_identity(digest, managed):
+    """Identity of one signed (archive, policy) pair: the same archive can ship under different policies."""
+    canonical = json.dumps({'digest': digest, 'managed': managed}, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def read_digest(path):
+    try:
+        value = path.read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        return None
+    return value or None
+
+
+def pinned_by_transactions(cfg):
+    """Release names and manifest identities that retained or pending transactions still need."""
+    records = storage.journal_records(cfg.state)[-cfg.backup_keep:]
+    pending = storage.read_json(cfg.state / 'pending.json')
+    if isinstance(pending, dict):
+        records.append(pending)
+    releases, identities = set(), set()
+    for record in records:
+        for key in ('digest', 'before_current'):
+            value = record.get(key)
+            if isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value):
+                releases.add(storage.release_name(value))
+        identities.update(value for value in (record.get('identity'), record.get('before_identity')) if isinstance(value, str))
+    return releases, identities
+
+
 def gc_releases(cfg):
     kept = set()
     for name in ('active', 'last-good', 'staged'):
@@ -390,6 +422,8 @@ def gc_releases(cfg):
                 kept.add(storage.release_name(digest))
         except FileNotFoundError:
             pass
+    pinned_releases, pinned_identities = pinned_by_transactions(cfg)
+    kept |= pinned_releases
     root = cfg.state / 'releases'
     if root.exists():
         for path in root.iterdir():
@@ -401,7 +435,7 @@ def gc_releases(cfg):
     manifests = cfg.state / 'manifests'
     if manifests.exists():
         for path in manifests.iterdir():
-            if path.stem not in kept:
+            if path.stem not in pinned_identities:
                 path.unlink()
     prune_backups(cfg)
 
@@ -465,6 +499,7 @@ def journaled_restore(cfg, record, windows):
     transaction = storage.Transaction(cfg.state, header, operations, windows=windows)
     # The journal record of this transaction is the recovery marker: it commits atomically with it.
     transaction.record['recovers'] = record['id']
+    transaction.record['identity'] = record.get('before_identity')
     transaction.apply()
 
 
@@ -481,7 +516,10 @@ def execute(header, bundle, cfg, result):
     old = inventory(cfg)
     current_generation = storage.generation(cfg.state)
     active = storage.read_pointer(cfg.state / 'current', windows=windows)
-    result.update(generation=current_generation, digest=active)
+    last_committed = storage.last_record(cfg.state)
+    # `generation` is the reserved high-water mark; the committed one comes from the journal.
+    result.update(generation=current_generation, digest=active,
+                  committed_generation=last_committed['generation'] if last_committed else 0)
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
@@ -530,7 +568,8 @@ def execute(header, bundle, cfg, result):
         raise ProtocolError('symlinked release')
     # Rollback reuses locally retained content and the original signed managed manifest.
     if op == 'rollback':
-        manifest = storage.read_json(cfg.state / 'manifests' / (storage.release_name(digest) + '.json'))
+        identity = managed_identity(digest, header['managed'])
+        manifest = storage.read_json(cfg.state / 'manifests' / (identity + '.json'))
         if not release.is_dir() or manifest != desired:
             raise ProtocolError('rollback release is not retained or manifest differs')
         record = storage.last_record(cfg.state)
@@ -570,10 +609,16 @@ def execute(header, bundle, cfg, result):
             desired, next_inventory, operations, merged, pruned = build_plan(header['managed'], cfg, members, bundle, inventory(cfg))
         cfg.state.chmod(0o700)
         (cfg.state / 'releases').mkdir(exist_ok=True, mode=0o700)
-        manifest_op = {'action': 'write', 'path': cfg.state / 'manifests' / (storage.release_name(digest) + '.json'),
+        identity = managed_identity(digest, header['managed'])
+        manifest_op = {'action': 'write', 'path': cfg.state / 'manifests' / (identity + '.json'),
                        'content': json.dumps(desired).encode()}
+        # A repair of the active digest must not turn last-good into the active release.
+        last_good = active if active != digest else read_digest(cfg.state / 'last-good')
         transaction = storage.Transaction(cfg.state, header,
-            operations + metadata_operations(cfg, next_inventory, digest, active) + [manifest_op], windows=windows)
+            operations + metadata_operations(cfg, next_inventory, digest, last_good) + [manifest_op], windows=windows)
+        previous = storage.last_record(cfg.state)
+        transaction.record['identity'] = identity
+        transaction.record['before_identity'] = previous.get('identity') if previous and previous.get('digest') == active else None
         transaction.prepare()
         try:
             storage.atomic_write(cfg.state / 'staged', (digest + '\n').encode())

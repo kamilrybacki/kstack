@@ -77,14 +77,15 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
     state = store.get(host_id)
     target = state['target']
     # Catch up a push whose result was never recorded (the hub stopped after the host applied it).
-    if (target and target['generation'] == pre['generation'] and target['digest'] == pre.get('digest')
+    if (target and target['generation'] == pre.get('committed_generation') and target['digest'] == pre.get('digest')
             and (state['applied'] or {}).get('generation') != target['generation']):
         store.record_result(host_id, target['generation'], {'status': 'applied', 'digest': target['digest']})
         state = store.get(host_id)
     applied = state['applied']
     drift = _drift(pre)
     if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
-            and pre.get('digest') == digest and not drift):
+            and pre.get('digest') == digest and pre.get('committed_generation') == applied['generation']
+            and not drift):
         return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
     override = state['subscription'].get('override_digest')
     if override and override != digest:
@@ -105,7 +106,7 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
         return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply))
     probe = _status(ctx, host_id, entry, profile)
     if _valid_status(probe, host_id):
-        if probe.reply['generation'] == generation and probe.reply.get('digest') == digest:
+        if probe.reply.get('committed_generation') == generation and probe.reply.get('digest') == digest:
             store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
             return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
                                 'fingerprint': fingerprint}, drift)

@@ -453,3 +453,15 @@ def test_failed_drift_repair_keeps_the_drift_paths_in_the_store(lab):
     state = lab.store.get('main-host')
     assert state['drift']['paths'] == [str(edited)]
     assert 'local edit' not in json.dumps(state)
+
+
+def test_an_uncommitted_reserved_generation_is_not_recorded_as_applied(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    _, results = lab.reconcile()
+    digest = results['main-host']['digest']
+    # An interrupted same-digest repair reserved generation 2 on the host without committing it.
+    assert lab.store.allocate('main-host', digest, SHA, 'apply', ISSUED) == 2
+    (lab.tmp / 'main-host' / 'apply' / 'generation').write_text('2')
+    _, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync' and results['main-host']['generation'] == 1
+    assert lab.store.get('main-host')['applied']['generation'] == 1
