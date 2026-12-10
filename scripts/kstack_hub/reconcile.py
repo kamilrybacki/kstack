@@ -103,7 +103,7 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
                             'fingerprint': fingerprint}, drift)
     if verdict == 'rejected':
         code = _error_code(result.reply)
-        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply))
+        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply), drift)
     probe = _status(ctx, host_id, entry, profile)
     if _valid_status(probe, host_id):
         if probe.reply.get('committed_generation') == generation and probe.reply.get('digest') == digest:
@@ -111,15 +111,15 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
             return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
                                 'fingerprint': fingerprint}, drift)
         message = f'push outcome {result.transport or "unclear"}; the host did not apply it'
-        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message)
+        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message, drift)
     message = f'push outcome {result.transport or "unclear"}; status probe failed'
-    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message)
+    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message, drift)
 
 
-def _fail(store, host_id, generation, digest, status, code, message):
+def _fail(store, host_id, generation, digest, status, code, message, drift=None):
     store.record_result(host_id, generation, {'status': status, 'error': {'code': code, 'message': message}})
-    return {'status': status, 'generation': generation, 'digest': digest,
-            'error': {'code': code, 'message': message}}
+    return _with_drift({'status': status, 'generation': generation, 'digest': digest,
+                        'error': {'code': code, 'message': message}}, drift or [])
 
 
 def reconcile(store, inventory, ctx, only=None):

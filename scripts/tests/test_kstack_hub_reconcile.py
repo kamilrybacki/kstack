@@ -453,6 +453,9 @@ def test_failed_drift_repair_keeps_the_drift_paths_in_the_store(lab):
     state = lab.store.get('main-host')
     assert state['drift']['paths'] == [str(edited)]
     assert 'local edit' not in json.dumps(state)
+    # The cycle result carries the paths too, for a rejected repair.
+    assert results['main-host']['status'] == 'rejected'
+    assert results['main-host']['drift'] == [str(edited)]
 
 
 def test_an_uncommitted_reserved_generation_is_not_recorded_as_applied(lab):

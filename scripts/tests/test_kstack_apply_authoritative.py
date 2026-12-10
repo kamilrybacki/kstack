@@ -474,3 +474,41 @@ def test_rollback_into_an_exclusive_root_deletes_current_extras(client):
     assert proc.returncode == 0, result
     assert sorted(path.name for path in (client.home / root).iterdir()) == ['a']
     assert b'stray bytes' in backups(client)
+
+
+def keep_one(client):
+    config = client.tmp / 'config' / 'kstack' / 'env'
+    config.write_text(config.read_text() + 'KSTACK_BACKUP_KEEP=1\n')
+
+
+def test_rollback_works_when_only_the_newest_transaction_backup_is_kept(client):
+    keep_one(client)
+    apply_versions(client, 3)
+    assert len(tx_dirs(client)) == 1
+    previous = archive([('payload', 'file', b'version 2')])
+    proc, result = client('rollback', bundle=previous, managed=managed(client, [('payload', 'tool')]), generation=4)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 2'
+
+
+def test_recover_works_when_only_the_newest_transaction_backup_is_kept(client):
+    keep_one(client)
+    apply_versions(client, 3)
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 2'
+
+
+def test_missing_backup_bytes_give_a_protocol_error_without_mutation(client):
+    apply_versions(client, 2)
+    import shutil
+    shutil.rmtree(client.tmp / 'apply' / 'backups')
+    (client.home / 'tool').write_bytes(b'local edit')
+    journal = (client.tmp / 'apply' / 'journal.jsonl').read_bytes()
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode != 0
+    assert result['error']['code'] == 'invalid_request'
+    assert 'Traceback' not in proc.stderr.decode() if isinstance(proc.stderr, bytes) else 'Traceback' not in proc.stderr
+    assert (client.home / 'tool').read_bytes() == b'local edit'
+    assert (client.tmp / 'apply' / 'journal.jsonl').read_bytes() == journal
+    assert not (client.tmp / 'apply' / 'pending.json').exists()
