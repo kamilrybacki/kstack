@@ -365,3 +365,29 @@ def test_exclusive_root_under_an_approved_install_root_is_accepted(client):
     proc, result = client(bundle=archive([('payload', 'file', b'hub')]), managed=desired)
     assert proc.returncode == 0, result
     assert not (root / 'stale').exists() and (root / 'new').read_bytes() == b'hub'
+
+
+@pytest.mark.parametrize('kind', ['files', 'symlinks'])
+def test_an_unowned_symlink_at_the_target_is_refused_for_both_mapping_kinds(client, kind):
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    elsewhere = client.home / 'elsewhere'
+    elsewhere.write_bytes(b'other')
+    target = client.home / 'tool'
+    target.symlink_to(elsewhere)
+    desired = {'files': [], 'symlinks': [], 'entries': {}}
+    desired[kind] = [{'source': 'payload', 'target': str(target)}]
+    proc, result = client(bundle=bundle, managed=desired)
+    assert proc.returncode != 0 and result['error']['code'] == 'invalid_request'
+    assert target.is_symlink() and target.resolve() == elsewhere.resolve()
+    assert elsewhere.read_bytes() == b'other'
+
+
+def test_a_directory_symlink_cannot_be_installed_under_an_exclusive_root(client):
+    bundle = archive([('tree', b'5', ''), ('tree/inner', 'file', b'x')])
+    root = client.home / '.local/share/kstack/alpha'
+    root.mkdir(parents=True)
+    desired = managed(client, [], exclusive=['.local/share/kstack/alpha'])
+    desired['symlinks'] = [{'source': 'tree', 'target': str(root / 'link')}]
+    proc, result = client(bundle=bundle, managed=desired)
+    assert proc.returncode != 0 and result['error']['code'] == 'invalid_request'
+    assert not (root / 'link').exists() and not (root / 'link').is_symlink()

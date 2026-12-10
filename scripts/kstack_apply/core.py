@@ -258,6 +258,10 @@ def build_plan(managed, cfg, members, bundle, old):
             target = Path(item['target'])
             if kind == 'files':
                 data, mode = member_bytes(members, bundle, item['source'])
+            elif any(Path(root) in target.parents for root in next_inventory['exclusive']):
+                resolved = members.targets.get(item['source'], item['source'])
+                if members[resolved].isdir():
+                    raise ProtocolError('a directory symlink cannot be installed inside an exclusive directory')
             if (target.exists() or target.is_symlink()) and str(target) not in owned:
                 # Adopt an unowned regular file whose bytes already match: no write.
                 if kind == 'files' and not target.is_symlink() and target.is_file() and target.read_bytes() == data:
@@ -266,7 +270,7 @@ def build_plan(managed, cfg, members, bundle, old):
                 # Any other unowned file is overwritten; the journal snapshots it first.
                 if target.is_dir() and not target.is_symlink():
                     raise ProtocolError('refusing to overwrite directory')
-                if kind == 'files' and target.is_symlink():
+                if target.is_symlink():
                     raise ProtocolError('refusing to overwrite unmanaged target')
             if target.exists() and not target.is_file() and not target.is_symlink():
                 raise ProtocolError('refusing to overwrite directory')
