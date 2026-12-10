@@ -436,6 +436,9 @@ def exchange_directories(first, second):
         raise OSError(number, os.strerror(number))
 
 
+UNSUPPORTED_EXCHANGE = (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP)
+
+
 def replace_release(release, temporary, releases):
     """Publish `temporary` as `release` so the release path never disappears.
 
@@ -446,14 +449,19 @@ def replace_release(release, temporary, releases):
     try:
         exchange_directories(temporary, release)
         return
-    except OSError:
-        pass
+    except OSError as exc:
+        if exc.errno not in UNSUPPORTED_EXCHANGE:
+            raise
     stale = releases / (STALE_PREFIX + release.name)
     if stale.exists():
         shutil.rmtree(stale)
     os.replace(release, stale)
-    os.replace(temporary, release)
-    shutil.rmtree(stale)
+    try:
+        os.replace(temporary, release)
+    except BaseException:
+        os.replace(stale, release)
+        raise
+    shutil.rmtree(stale, ignore_errors=True)
 
 
 def recover_releases(releases):
@@ -473,6 +481,21 @@ def recover_releases(releases):
 
 def trees_equal(left, right):
     return tree_signature(left) == tree_signature(right)
+
+
+def release_referent(release, source, hops=16):
+    """Follow symlinks inside the release to the entry a file source really names, or None."""
+    release, current = Path(release), Path(source)
+    for _ in range(hops):
+        info = safefs.lstat(current)
+        if info is None:
+            return None
+        if not stat.S_ISLNK(info.st_mode):
+            return current
+        current = Path(os.path.normpath(current.parent / safefs.readlink(current)))
+        if release != current and release not in current.parents:
+            return None
+    return None
 
 
 def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
@@ -499,9 +522,10 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
         if entries[0] < 0:
             incomplete = True
             break
-        path, source = Path(item['target']), release / item['source']
+        path = Path(item['target'])
         try:
-            info, expected = safefs.lstat(path), safefs.lstat(source)
+            source = release_referent(release, release / item['source'])
+            info, expected = safefs.lstat(path), safefs.lstat(source) if source else None
             if info is None or not stat.S_ISREG(info.st_mode) or expected is None:
                 found.append(str(path))
                 continue
@@ -828,13 +852,13 @@ def execute(header, bundle, cfg, result):
             existing = record.get('exclusive_before') or {}
             for root in next_inventory.get('exclusive', []):
                 # The saved inventory is data on disk: revalidate the root and every generated delete before any mutation.
-                cfg.exclusive_root(root)
+                root_path = cfg.exclusive_root(root)
                 if not isinstance(existing.get(root), list):
                     # Unknown before-membership: delete nothing rather than guess.
                     continue
                 keep = restored | scheduled | set(existing[root])
-                for path in exclusive_extras(Path(root), keep):
-                    cfg.target(str(path))
+                for found in exclusive_extras(root_path, keep):
+                    path = cfg.target(str(found))
                     operations.append({'action': 'delete', 'path': path})
                     pruned.append(str(path))
     # Acquiring creates only state/lock, after all request and plan validation above.
@@ -876,11 +900,15 @@ def execute(header, bundle, cfg, result):
                     shutil.rmtree(temporary)
             transaction.apply()
         except Exception:
-            if not storage.settle(cfg.state) and (cfg.state / 'pending.json').exists():
+            # A journaled record may not be durable yet (the directory fsync can fail after the
+            # rename became visible): keep pending.json so the next run settles it after an fsync.
+            journaled = transaction.record['id'] in storage.journal_ids(cfg.state)
+            if not journaled and (cfg.state / 'pending.json').exists():
                 storage.undo_record(cfg.state, transaction.record, windows=windows)
             raise
         gc_releases(cfg)
         result['applied'] = {'written': [str(item['path']) for item in operations if item['action'] in ('write', 'symlink')],
                              'merged': merged, 'pruned': pruned}
-        result.update(generation=header['generation'], digest=digest)
+        result.update(generation=header['generation'], digest=digest,
+                      committed_generation=transaction.record['generation'], committed_identity=identity)
         result['candidates'] = candidates(cfg, set(next_inventory['files']) | set(next_inventory['symlinks']))

@@ -414,6 +414,15 @@ def settle(state):
     """Drop a pending file whose transaction is already journaled (committed). True if dropped."""
     pending = read_json(Path(state) / 'pending.json', None)
     if pending is not None and pending.get('id') in journal_ids(state):
+        if os.name == 'posix':
+            try:
+                fd = os.open(str(Path(state)), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                return False
         clear_pending(state)
         return True
     return False

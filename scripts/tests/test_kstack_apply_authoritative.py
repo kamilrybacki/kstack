@@ -1,4 +1,5 @@
 """Authoritative ownership: overwrite drift, prune exclusive dirs, keep backups. Fixtures only."""
+import errno
 import json
 import os
 import subprocess
@@ -656,7 +657,7 @@ def test_cache_repair_fallback_is_restored_after_an_interruption(tmp_path, monke
     releases, release, temporary = _release_pair(tmp_path)
 
     def unsupported(first, second):
-        raise OSError('no renameat2')
+        raise OSError(errno.ENOSYS, 'no renameat2')
     monkeypatch.setattr(core, 'exchange_directories', unsupported)
     real, calls = core.os.replace, []
 
@@ -669,7 +670,8 @@ def test_cache_repair_fallback_is_restored_after_an_interruption(tmp_path, monke
     with pytest.raises(KeyboardInterrupt):
         core.replace_release(release, temporary, releases)
     monkeypatch.setattr(core.os, 'replace', real)
-    assert not release.exists()
+    # The fallback now restores the parked release itself, so no run ever sees it missing.
+    assert (release / 'payload').read_bytes() == b'old'
     core.recover_releases(releases)
     assert (release / 'payload').read_bytes() == b'old'
     assert not [path for path in releases.iterdir() if path.name.startswith('.stale-')]
