@@ -62,7 +62,7 @@ def test_installs_openssh_client():
 def test_copies_everything_the_bundle_reads():
     copied = _copied()
     manifest = json.loads((ROOT / 'hub/bundle.json').read_text(encoding='utf-8'))
-    needed = {'scripts', 'hub', 'hooks/registry.json'} | {entry['root'] for entry in manifest['files']}
+    needed = {'scripts', 'hub', 'hooks/registry.json', 'plugins/manifest.json'} | {entry['root'] for entry in manifest['files']}
     missing = {path for path in needed
                if not any(path == c or path.startswith(c + '/') for c in copied)}
     assert not missing, f'not copied into the image: {sorted(missing)}'

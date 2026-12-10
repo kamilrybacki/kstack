@@ -29,6 +29,7 @@ _NAME = re.compile(r'[a-z0-9][a-z0-9._-]*')
 _REPO = re.compile(r'[A-Za-z0-9-]+/[A-Za-z0-9][A-Za-z0-9._-]*')
 _SEMVER = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?')
 _SHA = re.compile(r'[0-9a-f]{40}')
+_SHA_PREFIX = re.compile(r'[0-9a-f]{7,40}')
 _CMD_META = re.compile(r'[%^&|<>"\x00-\x1f]')
 _HARNESSES = ('claude', 'codex')
 
@@ -50,6 +51,13 @@ def valid_repo(value) -> bool:
 
 def valid_semver(value) -> bool:
     return isinstance(value, str) and _SEMVER.fullmatch(value) is not None
+
+
+def valid_plugin_version(value) -> bool:
+    """A plugin version is semver, or a commit-sha prefix when the plugin ships no semver."""
+    if not isinstance(value, str):
+        return False
+    return valid_semver(value) or _SHA_PREFIX.fullmatch(value) is not None
 
 
 def valid_sha(value) -> bool:
@@ -91,7 +99,7 @@ def _check_harness(value, what):
             raise ProtocolError(f'invalid {what} plugin id')
         if what == 'claude':
             _object(entry, ('enabled', 'version', 'sha'), 'claude plugin')
-            if (type(entry.get('enabled')) is not bool or not valid_semver(entry.get('version'))
+            if (type(entry.get('enabled')) is not bool or not valid_plugin_version(entry.get('version'))
                     or not (entry.get('sha') == '' or valid_sha(entry.get('sha')))):
                 raise ProtocolError('invalid claude plugin entry')
             result[plugin_id] = {'enabled': entry['enabled'], 'version': entry['version'], 'sha': entry['sha']}
@@ -175,10 +183,14 @@ def _claude_plugin_steps(plugin_id, want, have, state):
         steps.append(_step('claude', 'install', plugin_id, base + ['install', plugin_id, '--scope', 'user']))
         enabled = True
     else:
-        order = _version_key(want['version']), _version_key(have['version']) if valid_semver(have['version']) else None
-        if order[1] is not None and order[1] > order[0]:
-            return _flip(steps, plugin_id, want, enabled), True
-        stale = order[1] is None or order[1] < order[0]
+        if valid_semver(want['version']) and valid_semver(have['version']):
+            want_key, have_key = _version_key(want['version']), _version_key(have['version'])
+            if have_key > want_key:
+                return _flip(steps, plugin_id, want, enabled), True
+            stale = have_key < want_key
+        else:
+            # commit-sha versions carry no ordering: any difference is stale
+            stale = have['version'] != want['version']
         if not stale and want['sha'] and have['sha'] != want['sha']:
             record = state.get('converged', {}).get(plugin_id)
             converged = (isinstance(record, dict)

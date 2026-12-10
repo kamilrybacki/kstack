@@ -22,6 +22,7 @@ WORKDIR /opt/kstack
 COPY scripts/ scripts/
 COPY hub/ hub/
 COPY hooks/registry.json hooks/registry.json
+COPY plugins/manifest.json plugins/manifest.json
 COPY pi/extensions/ pi/extensions/
 COPY claude-home/ claude-home/
 

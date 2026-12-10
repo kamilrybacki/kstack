@@ -1,36 +1,39 @@
-# Claude Code plugin manifest
+# Plugin manifest
 
-Declarative list of the plugin marketplaces + plugins this setup uses, so a fresh
-machine restores the exact same set. Third-party plugins are **not vendored** —
-they stay upstream and update normally; this manifest just re-adds and re-installs
-them.
+`manifest.json` is the declarative, hub-authoritative list of Claude Code and Codex
+plugins, marketplaces and pinned npm packages. Third-party plugins are **not
+vendored**: they stay upstream, and the manifest only records which ones a host must
+have, at which version and commit SHA.
 
-- `marketplaces.txt` — `name<TAB>github-repo`, one per line.
-- `plugins.txt` — `plugin@marketplace`, one per line.
-- `restore.sh` — re-adds every marketplace and installs every plugin via the `claude` CLI.
+The hub bundles the manifest as `managed.plugins`, so a manifest change is a new
+generation. The receiver (`kstack_apply/plugins.py`) diffs it against the host and runs
+the `claude plugin` / `codex plugin` / `npm` steps after the file commit. Execution is
+gated by the subscription flag `plugins: true`; without it the receiver only reports
+drift. See `scripts/kstack_hub/PROTOCOL.md`.
 
-## Restore on a new machine
+## Schema (version 1)
+
+- `claude.marketplaces` — `name -> {"repo": "owner/repo"}`.
+- `claude.plugins` — `plugin@marketplace -> {"enabled", "version", "sha"}`. `version` is
+  semver, or a commit-sha prefix for plugins that ship no semver. `sha` is 40 hex or `""`.
+- `codex.marketplaces` / `codex.plugins` — the same shape; codex plugins are enabled-only
+  and `openai-curated` is implicit.
+- `npm` — `name -> {"version": "x.y.z", "bin": [...]}`, installed with exact pins.
+
+## Regenerate from a live host
 
 ```bash
-./restore.sh          # claude plugin marketplace add … && claude plugin install …
-claude plugin list    # verify
+python3 scripts/plugins-capture.py --output plugins/manifest.json
 ```
 
-## Update the manifest after installing/removing plugins
+The capture is read-only. It reads `installed_plugins.json`, `known_marketplaces.json`,
+the `enabledPlugins` / `extraKnownMarketplaces` keys of `~/.claude/settings.json` and the
+`[plugins.*]` tables of `~/.codex/config.toml`. It never reads plugin option values or
+auth files, and never writes `installPath` (it holds the home directory) into the
+manifest. Existing npm pins are kept unless you pass `--npm name@version[:bin,bin]`.
+Review the diff before committing: the manifest is what every subscribed host converges to.
 
-Regenerate from the live state:
-
-```bash
-python3 - <<'PY'
-import json
-mk=json.load(open(f"{__import__('os').path.expanduser('~')}/.claude/plugins/known_marketplaces.json"))
-pl=json.load(open(f"{__import__('os').path.expanduser('~')}/.claude/plugins/installed_plugins.json"))
-open('marketplaces.txt','w').write(''.join(f"{n}\t{v['source'].get('repo','')}\n" for n,v in sorted(mk.items())))
-open('plugins.txt','w').write(''.join(k+"\n" for k in sorted(pl['plugins'])))
-PY
-```
-
-Bulk of the reusable skills (design set, tdd, review, deep-research, grill-me, …)
-come from these plugins — that is why `~/.claude/skills/` is mostly symlinks into
-plugin caches. Our own hand-authored skills live in `.rulesync/skills/` and ship
-via `npm run agents:sync`.
+Bulk of the reusable skills (design set, tdd, review, deep-research, grill-me, …) come
+from these plugins — that is why `~/.claude/skills/` is mostly symlinks into plugin
+caches. Our own hand-authored skills live in `.rulesync/skills/` and ship via
+`npm run agents:sync`.

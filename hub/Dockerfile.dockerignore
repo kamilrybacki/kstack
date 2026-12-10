@@ -3,6 +3,7 @@
 !scripts/
 !hub/
 !hooks/registry.json
+!plugins/manifest.json
 !pi/extensions/
 !claude-home/
 scripts/tests/

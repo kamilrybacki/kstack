@@ -199,6 +199,43 @@ def test_plan_version_ahead_is_informational_not_drift():
     assert plan['version_ahead'] == ['alpha@example-market']
 
 
+HASH_VERSION = 'abcdef012345'
+
+
+def hash_versioned_manifest():
+    manifest = copy.deepcopy(MANIFEST)
+    manifest['claude']['plugins']['alpha@example-market'].update({'version': HASH_VERSION})
+    return manifest
+
+
+def test_commit_hash_versions_are_valid_plugin_versions_but_not_semver():
+    assert plugins.valid_plugin_version(HASH_VERSION)
+    assert plugins.valid_plugin_version('1.2.3')
+    assert not plugins.valid_semver(HASH_VERSION)
+    for bad in ('', 'latest', 'ABCDEF012345', 'abcdef', 'abcdef012345; rm', '1.0'):
+        assert not plugins.valid_plugin_version(bad)
+    value = desired(hash_versioned_manifest())
+    assert value['manifest']['claude']['plugins']['alpha@example-market']['version'] == HASH_VERSION
+
+
+def test_plan_commit_hash_version_matches_or_updates_without_ordering():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['version'] = HASH_VERSION
+    assert plugins.build_plan(desired(hash_versioned_manifest()), live, {}, prefix='/p')['steps'] == []
+    live['claude']['plugins']['alpha@example-market']['version'] = '1.2.3'
+    plan = plugins.build_plan(desired(hash_versioned_manifest()), live, {}, prefix='/p')
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+    assert plan['version_ahead'] == []
+
+
+def test_plan_semver_live_against_hash_expected_never_counts_as_ahead():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['version'] = '9.9.9'
+    plan = plugins.build_plan(desired(hash_versioned_manifest()), live, {}, prefix='/p')
+    assert plan['version_ahead'] == []
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+
+
 def test_plan_converged_update_does_not_loop():
     live = matching_live()
     live['claude']['plugins']['alpha@example-market']['sha'] = SHA2

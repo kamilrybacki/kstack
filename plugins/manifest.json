@@ -1,0 +1,56 @@
+{
+  "claude": {
+    "marketplaces": {
+      "claude-plugins-official": {
+        "repo": "anthropics/claude-plugins-official"
+      },
+      "optimaizr": {
+        "repo": "blendbunjaku/optimaizr"
+      }
+    },
+    "plugins": {
+      "context7@claude-plugins-official": {
+        "enabled": false,
+        "sha": "aaa21dd8e09817a8baf92d7cc6cb93d15a16040f",
+        "version": "aaa21dd8e098"
+      },
+      "github@claude-plugins-official": {
+        "enabled": false,
+        "sha": "aaa21dd8e09817a8baf92d7cc6cb93d15a16040f",
+        "version": "aaa21dd8e098"
+      },
+      "optimaizr@optimaizr": {
+        "enabled": true,
+        "sha": "461ca853a3cbe75edfb3c22a8fe70c51c7ca7af2",
+        "version": "0.10.1"
+      },
+      "rust-analyzer-lsp@claude-plugins-official": {
+        "enabled": true,
+        "sha": "",
+        "version": "1.0.0"
+      },
+      "serena@claude-plugins-official": {
+        "enabled": true,
+        "sha": "aaa21dd8e09817a8baf92d7cc6cb93d15a16040f",
+        "version": "aaa21dd8e098"
+      }
+    }
+  },
+  "codex": {
+    "marketplaces": {
+      "openai-curated": {
+        "implicit": true
+      }
+    },
+    "plugins": {}
+  },
+  "npm": {
+    "optimaizr": {
+      "bin": [
+        "optimaizr"
+      ],
+      "version": "0.10.1"
+    }
+  },
+  "version": 1
+}
