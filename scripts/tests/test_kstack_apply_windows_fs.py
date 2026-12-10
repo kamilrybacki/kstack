@@ -121,7 +121,10 @@ def test_undo_record_ignores_mode_difference_on_windows(tmp_path):
     }
     storage.undo_record(state, record, windows=True)
     assert target.read_bytes() == b'x'
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    if os.name == 'nt':  # chmod only toggles read-only; it must stay writable
+        assert target.stat().st_mode & stat.S_IWRITE
+    else:
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
 def test_undo_record_still_rejects_mode_difference_on_posix(tmp_path):

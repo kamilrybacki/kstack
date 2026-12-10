@@ -145,4 +145,5 @@ def test_compare_files_ignores_modes_on_windows(tmp_path):
     one.chmod(0o600)
     two.chmod(0o755)
     assert core.compare_files(one, two, 100, windows=True) == ('same', 4)
-    assert core.compare_files(one, two, 100, windows=False) == ('different', 0)
+    if os.name != 'nt':  # real Windows cannot hold distinct POSIX modes
+        assert core.compare_files(one, two, 100, windows=False) == ('different', 0)
