@@ -228,7 +228,7 @@ def claim_lock(state):
         os.close(fd)
 
 
-def fingerprint(path):
+def fingerprint(path, *, allow_dir=False):
     path = Path(path)
     if NOFOLLOW:
         try:
@@ -238,6 +238,8 @@ def fingerprint(path):
                     return {'kind': 'missing'}
                 if stat.S_ISLNK(info.st_mode):
                     return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
+                if allow_dir and stat.S_ISDIR(info.st_mode):
+                    return {'kind': 'dir', 'mode': stat.S_IMODE(info.st_mode)}
                 if not stat.S_ISREG(info.st_mode):
                     raise ProtocolError('refusing non-file target')
                 data, mode = read_leaf(fd, name)
@@ -248,14 +250,16 @@ def fingerprint(path):
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
         return {'kind': 'missing'}
+    if allow_dir and path.is_dir():
+        return {'kind': 'dir', 'mode': stat.S_IMODE(path.lstat().st_mode)}
     if not path.is_file():
         raise ProtocolError('refusing non-file target')
     return {'kind': 'file', 'digest': hashlib.sha256(path.read_bytes()).hexdigest(),
             'mode': path.stat().st_mode & 0o777}
 
 
-def matches(path, expected):
-    return fingerprint(path) == expected
+def matches(path, expected, *, allow_dir=False):
+    return fingerprint(path, allow_dir=allow_dir) == expected
 
 
 def before_fingerprint(before, state):
@@ -265,8 +269,14 @@ def before_fingerprint(before, state):
     return {'kind': 'file', 'digest': hashlib.sha256(content).hexdigest(), 'mode': before['mode']}
 
 
-def snapshot(path, state, backup_dir, index):
+def snapshot(path, state, backup_dir, index, *, allow_dir=False):
     path = Path(path)
+    if allow_dir:
+        # Directory ops (rmdir/mkdir) record only kind and mode: there is no content to back up.
+        found = fingerprint(path, allow_dir=True)
+        if found['kind'] in ('dir', 'missing'):
+            return found
+        raise ProtocolError('refusing directory operation on non-directory target')
     if NOFOLLOW:
         try:
             with parent_fd(path) as (fd, name):
@@ -294,9 +304,55 @@ def snapshot(path, state, backup_dir, index):
     return {'kind': 'file', 'backup': str(backup.relative_to(state)), 'mode': path.stat().st_mode & 0o777}
 
 
-def restore(path, before, state):
+def make_dir(path, mode):
+    """Create a directory (no-follow, parents as needed) or keep an existing one; set its exact mode."""
     path = Path(path)
-    if before['kind'] == 'missing':
+    if NOFOLLOW:
+        with parent_fd(path, create=True) as (fd, name):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, mode, dir_fd=fd)
+            child = open_child(fd, name)
+            try:
+                os.fchmod(child, mode)
+            finally:
+                os.close(child)
+            os.fsync(fd)
+        return
+    if path.is_symlink():
+        raise ProtocolError('refusing symlinked directory target')
+    path.mkdir(mode=mode, parents=True, exist_ok=True)
+    path.chmod(mode)
+
+
+def remove_dir(path):
+    """Remove an empty directory (no-follow). A missing one is fine; a non-empty one raises."""
+    path = Path(path)
+    if NOFOLLOW:
+        try:
+            with parent_fd(path) as (fd, name):
+                info = lstat_leaf(fd, name)
+                if info is None:
+                    return
+                if not stat.S_ISDIR(info.st_mode):
+                    raise ProtocolError('refusing to remove non-directory as directory')
+                os.rmdir(name, dir_fd=fd)
+                os.fsync(fd)
+        except FileNotFoundError:
+            pass
+        return
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ProtocolError('refusing to remove non-directory as directory')
+    with contextlib.suppress(FileNotFoundError):
+        path.rmdir()
+
+
+def restore(path, before, state, action=None):
+    path = Path(path)
+    if before['kind'] == 'dir':
+        make_dir(path, before['mode'])
+    elif before['kind'] == 'missing' and action == 'mkdir':
+        remove_dir(path)
+    elif before['kind'] == 'missing':
         remove(path)
     elif before['kind'] == 'symlink':
         replace_symlink(path, before['target'])
@@ -351,9 +407,12 @@ class Transaction:
     def prepare(self):
         backups = self.state / 'backups' / self.record['id']
         for index, operation in enumerate(self.operations):
-            before = snapshot(operation['path'], self.state, backups, index)
-            if operation['action'] == 'delete':
+            directory_op = operation['action'] in ('rmdir', 'mkdir')
+            before = snapshot(operation['path'], self.state, backups, index, allow_dir=directory_op)
+            if operation['action'] in ('delete', 'rmdir'):
                 after = {'kind': 'missing'}
+            elif operation['action'] == 'mkdir':
+                after = {'kind': 'dir', 'mode': operation['mode']}
             elif operation['action'] == 'symlink':
                 after = {'kind': 'symlink', 'target': operation['target']}
             else:
@@ -375,6 +434,10 @@ class Transaction:
                 path = Path(operation['path'])
                 if operation['action'] == 'delete':
                     remove(path)
+                elif operation['action'] == 'rmdir':
+                    remove_dir(path)
+                elif operation['action'] == 'mkdir':
+                    make_dir(path, operation['mode'])
                 elif operation['action'] == 'symlink':
                     replace_symlink(path, operation['target'])
                 else:
@@ -464,11 +527,11 @@ def undo_record(state, record, *, windows=None):
             if candidate.is_symlink() or any(parent.is_symlink() for parent in candidate.parents):
                 raise ProtocolError('symlinked recovery backup')
         before = before_fingerprint(operation['before'], state)
-        current = fingerprint(operation['path'])
+        current = fingerprint(operation['path'], allow_dir=operation.get('action') in ('rmdir', 'mkdir'))
         if current not in (before, operation['after'], operation.get('intermediate')):
             raise ProtocolError('recover conflict: target changed since transaction')
     for operation in reversed(record['ops']):
-        restore(operation['path'], operation['before'], state)
+        restore(operation['path'], operation['before'], state, operation.get('action'))
     set_pointer(Path(state) / 'current', record['before_current'], windows=windows)
     high = max(generation(state), record['generation'])
     atomic_write(Path(state) / 'generation', str(high).encode())

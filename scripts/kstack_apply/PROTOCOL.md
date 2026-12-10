@@ -212,7 +212,16 @@ digest, for example a change of harness set only, never share a manifest. The
 signed managed set includes the harness list (`managed.harnesses`).
 
 Each record identifies generation, digest and ordered operations (`write`,
-`merge`, `delete`, or `symlink`), their paths, before-state and expected after-state.
+`merge`, `delete`, `symlink`, `rmdir` or `mkdir`), their paths, before-state and expected after-state.
+`rmdir` removes a directory under an exclusive root that is empty after the
+file prune (deepest first, never the root itself, never through a symlink). Its
+before-state is `{"kind": "dir", "mode": <int>}` and its after-state is missing.
+`mkdir` appears only in recover and rollback records: it recreates such a directory
+with the recorded `mode` (before missing, after `{"kind": "dir", "mode": <int>}`).
+Undo and recover replay the operations in reverse order, so directories are
+recreated shallowest first, before the files inside them. The `dir` kind is valid
+only on `rmdir` and `mkdir` operations. Records written before these actions existed
+carry no directory operations and stay valid unchanged.
 Before-state captures modes, link destinations or a private backup path. Missing
 files are recorded explicitly. Commit atomically replaces the journal with the
 previous records and the new record, so an interrupted commit leaves a complete
