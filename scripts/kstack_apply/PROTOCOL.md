@@ -188,6 +188,22 @@ The receiver keeps `pending.json` after the journal rename is visible until the 
 directory has been synced to disk, so a failed directory sync leaves the pending file
 in place and a later run settles it once durability is confirmed. Settling syncs the
 state directory first and keeps the pending file when that sync fails.
+A visible journal record is committed and recover never undoes it: when recover finds a
+pending file whose id is already journaled and settling it fails, recover aborts with an
+error, keeps `pending.json` and leaves the files untouched, and the next run retries the
+settle.
+
+Maintenance of the state directory (release garbage collection, backup pruning, stale
+release recovery, the `current` pointer replace and unlink, settling, and status candidate
+scanning) works through directory file descriptors opened without following symlinks. It
+enumerates, deletes and renames relative to those descriptors and syncs the directory
+descriptor, so a swapped ancestor can never redirect an operation outside the state
+directory. Status reads candidate files through the same walker, with a regular-file open
+and a bounded prefix read.
+
+Journal validation requires every recorded operation path to be absolute and normalized;
+a relative or unnormalized path makes the journal invalid. Execution uses only the
+normalized paths.
 
 Each record also stores `identity`, the SHA-256 of the canonical digest plus managed
 set, and `before_identity` for the state it replaced. Manifests are keyed by that
@@ -267,8 +283,8 @@ path-based operations.
   mark. Merge managed hooks, write desired files/links and prune the old inventory.
 - **status**: authenticated, read-only; reports the local active digest, the `generation` high-water mark
   and `committed_generation` (the last journaled transaction) together with
-  `committed_identity` (the SHA-256 of the canonical digest plus managed set), both read from the live journal, so status and recover
-  report the same committed state even after a recover; preflight paths, subscription and candidates without creating state. It also
+  `committed_identity` (the SHA-256 of the canonical digest plus managed set) and `committed_digest`, all read from the journal tail only, so status and recover
+  report the same committed state even after a recover. The `current` pointer is reported apart as `active_pointer_digest`, and `publication_pending` is true when a pending file exists or the pointer disagrees with the journal; preflight paths, subscription and candidates without creating state. It also
   reports a bounded `drift` list: owned files whose content differs from the last
   applied state, and files present in exclusive directories that the bundle does
   not define. Paths only, never contents. Comparisons, including the scan of exclusive
@@ -277,10 +293,10 @@ path-based operations.
   `incomplete`. A missing active release or manifest is reported as unhealthy
   drift rather than skipped. Symlinked archive sources are compared by the regular file they resolve to
   inside the release, so a valid archive link reports drift only when the target
-  differs. The hub compares the committed digest, `committed_identity` and
+  differs. The hub uses only the `committed_*` fields: it compares the committed digest, `committed_identity` and
   `committed_generation` (the bundle summary exposes the same `identity`), treats a host reporting drift as not in sync, and
-  re-applies the same digest with a higher generation, recording the drift paths
-  in the store status and cycle log. Drift paths are kept when a repair is
+  re-applies the same digest with a higher generation; the hub stores the reserved target identity with its reservation and, after a restart, records a reserved target as applied only when generation, digest and identity all match the committed state. The drift paths
+  are recorded in the store status and cycle log. Drift paths are kept when a repair is
   rejected or unknown.
 - **apply and rollback responses**: `committed_generation` and `committed_identity`
   come from the transaction that was just committed, never from the one it replaced,
