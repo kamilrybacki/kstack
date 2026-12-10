@@ -1,49 +1,33 @@
 # Agent Orchestration
 
-## Available Agents
+## When to delegate
 
-Located in `~/.claude/agents/`:
+Delegation follows the **Jev auto-route**, not reflex. A subagent costs a context rebuild,
+a summary hand-off and its own tokens.
 
-| Agent | Purpose | When to Use |
-|-------|---------|-------------|
-| planner | Implementation planning | Complex features, refactoring |
-| architect | System design | Architectural decisions |
-| tdd-guide | Test-driven development | New features, bug fixes |
-| code-reviewer | Code review | After writing code |
-| security-reviewer | Security analysis | Before commits |
-| build-error-resolver | Fix build errors | When build fails |
-| e2e-runner | E2E testing | Critical user flows |
-| refactor-cleaner | Dead code cleanup | Code maintenance |
-| doc-updater | Documentation | Updating docs |
+- **Do it inline** when the task is a handful of tool calls, a lookup with a known target,
+  or a single-file edit.
+- **Delegate** when the route says so (implement / review / mechanical roles), when work is
+  genuinely independent and long, or when answering means reading across many files and
+  only the conclusion matters.
+- **Use the routed target.** In T3 threads use `mcp__t3-code__delegate_task`; in herdr
+  terminals use `hc run --bg`. Use the vendor, model and effort the route names. A native
+  `Agent` call must not exceed the routed tier.
+- **Give a small, purpose-built brief.** Never hand over the full transcript.
 
-## Immediate Agent Usage
+## Parallel work
 
-No user prompt needed:
-1. Complex feature requests - Use **planner** agent
-2. Code just written/modified - Use **code-reviewer** agent
-3. Bug fix or new feature - Use **tdd-guide** agent
-4. Architectural decision - Use **architect** agent
+Run independent delegated tasks in parallel only when each one would be delegated anyway.
+Do not split a small task into several agents just to parallelise it.
 
-## Parallel Task Execution
+## Review
 
-ALWAYS use parallel Task execution for independent operations:
+- Code review is cross-vendor by default (Claude implements, GPT reviews, or the reverse).
+  Trivial changes skip review.
+- Multi-perspective review (security, consistency, redundancy) is for critical changes only,
+  never by default.
 
-```markdown
-# GOOD: Parallel execution
-Launch 3 agents in parallel:
-1. Agent 1: Security analysis of auth module
-2. Agent 2: Performance review of cache system
-3. Agent 3: Type checking of utilities
+## Available agent types
 
-# BAD: Sequential when unnecessary
-First agent 1, then agent 2, then agent 3
-```
-
-## Multi-Perspective Analysis
-
-For complex problems, use split role sub-agents:
-- Factual reviewer
-- Senior engineer
-- Security expert
-- Consistency reviewer
-- Redundancy checker
+There are no custom agents in `~/.claude/agents/`. Use the built-in types (`Explore`,
+`general-purpose`, `Plan`) and plugin agents (`caveman:cavecrew-*`, `codex:codex-rescue`).
