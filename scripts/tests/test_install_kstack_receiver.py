@@ -1,9 +1,13 @@
 """scripts/install-kstack-receiver: installs the receiver for one user, in a temp HOME."""
 import base64
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+import shlex
 
 import pytest
 
@@ -22,10 +26,10 @@ def home(tmp_path):
     return path
 
 
-def run(home, *extra, hub_key=HUB_KEY, push_key=PUSH_KEY, host_id='main-host', check=True):
+def run(home, *extra, hub_key=HUB_KEY, push_key=PUSH_KEY, host_id='main-host', check=True, env_extra=None):
     args = [sys.executable, str(INSTALLER), '--host-id', host_id, '--hub-key', hub_key, '--push-key', push_key]
-    env = {'PATH': os.environ['PATH'], 'HOME': str(home)}
-    proc = subprocess.run(args + list(extra), env=env, capture_output=True, text=True, timeout=30)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(home), **(env_extra or {})}
+    proc = subprocess.run(args + list(extra), env=env, capture_output=True, text=True, timeout=30, cwd=home)
     if check:
         assert proc.returncode == 0, proc.stderr
     return proc
@@ -134,3 +138,83 @@ def test_rejects_bad_arguments_and_writes_nothing(home, kwargs):
     proc = run(home, check=False, **kwargs)
     assert proc.returncode != 0
     assert tree(home) == []
+
+
+# --- the authorized_keys forced command ------------------------------------------------------------
+
+def load_installer():
+    loader = SourceFileLoader('install_kstack_receiver', str(INSTALLER))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+installer = load_installer()
+
+
+def sshd_command(line):
+    """Read command="..." the way sshd does: only \\" is unescaped, the first bare " ends it."""
+    assert line.startswith('command="')
+    text, out, i = line[len('command="'):], [], 0
+    while text[i] != '"':
+        if text[i] == '\\' and text[i + 1] == '"':
+            i += 1
+        out.append(text[i])
+        i += 1
+    return ''.join(out), text[i + 1:]
+
+
+@pytest.mark.parametrize('where', ['/home/example', '/home/ex ample', "/home/it's", '/home/a"b\\c', '/home/$x;`y`'])
+def test_forced_command_round_trips_through_sshd_and_the_shell(where):
+    path = Path(where) / '.local/bin/kstack-apply'
+    command, rest = sshd_command(installer.authorized_keys_line(path, Path(where), {}, PUSH_KEY))
+    assert rest == f',restrict {PUSH_KEY} kstack-hub-push'
+    assert shlex.split(command) == [str(path)]
+
+
+def test_forced_command_carries_a_non_default_config_dir():
+    path = Path('/home/example/.local/bin/kstack-apply')
+    environ = {'XDG_CONFIG_HOME': '/home/example/my config'}
+    command, _ = sshd_command(installer.authorized_keys_line(path, Path('/home/example'), environ, PUSH_KEY))
+    assert shlex.split(command) == ['/usr/bin/env', 'XDG_CONFIG_HOME=/home/example/my config', str(path)]
+
+
+@pytest.mark.parametrize('environ', [{}, {'XDG_CONFIG_HOME': ''}, {'XDG_CONFIG_HOME': '/home/example/.config'}])
+def test_default_config_dir_adds_no_env_prefix(environ):
+    path = Path('/home/example/.local/bin/kstack-apply')
+    line = installer.authorized_keys_line(path, Path('/home/example'), environ, PUSH_KEY)
+    assert line == f'command="{path}",restrict {PUSH_KEY} kstack-hub-push'
+
+
+def test_forced_command_refuses_a_newline():
+    with pytest.raises(installer.InstallError):
+        installer.authorized_keys_line(Path('/home/ex\nample/kstack-apply'), Path('/home/example'), {}, PUSH_KEY)
+
+
+def test_relative_config_dir_is_refused(home):
+    proc = run(home, env_extra={'XDG_CONFIG_HOME': 'relative/cfg'}, check=False)
+    assert proc.returncode == 1 and 'XDG_CONFIG_HOME' in proc.stderr
+    assert not (home / 'relative').exists()
+
+
+def run_forced_command(stdout, home):
+    """Run the printed command as sshd would: through a shell, without XDG_CONFIG_HOME."""
+    line = next(x for x in stdout.splitlines() if x.startswith('command="'))
+    command, _ = sshd_command(line)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(home)}
+    return subprocess.run(['sh', '-c', command], input=b'', capture_output=True, env=env, timeout=30)
+
+
+def test_forced_command_finds_the_env_in_a_home_with_spaces(tmp_path):
+    home = tmp_path / 'home dir'
+    home.mkdir()
+    proc = run_forced_command(run(home).stdout, home)
+    assert b'"host":"main-host"' in proc.stdout.replace(b' ', b''), proc.stdout
+
+
+def test_forced_command_finds_the_env_in_a_custom_config_dir(home, tmp_path):
+    config = tmp_path / 'my config'
+    proc = run(home, env_extra={'XDG_CONFIG_HOME': str(config)})
+    assert (config / 'kstack/env').is_file() and not (home / '.config').exists()
+    reply = run_forced_command(proc.stdout, home)
+    assert b'"host":"main-host"' in reply.stdout.replace(b' ', b''), reply.stdout

@@ -12,6 +12,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sys
 
@@ -35,8 +36,16 @@ def check_key(value, what):
     return value
 
 
+def config_home(home, environ):
+    """XDG_CONFIG_HOME as the installer and the forced command both see it; must be absolute."""
+    value = environ.get('XDG_CONFIG_HOME')
+    if value and not Path(value).is_absolute():
+        raise InstallError('XDG_CONFIG_HOME must be an absolute path')
+    return Path(value) if value else home / '.config'
+
+
 def paths(home, environ):
-    config = Path(environ.get('XDG_CONFIG_HOME') or home / '.config') / 'kstack'
+    config = config_home(home, environ) / 'kstack'
     return {'receiver': home / '.local/share/kstack/receiver', 'launcher': home / '.local/bin/kstack-apply',
             'signers': config / 'allowed_signers', 'env': config / 'env'}
 
@@ -149,6 +158,23 @@ def write_if_changed(path, text, mode, label, say, dry):
         atomic_write(path, text, mode)
 
 
+def authorized_keys_line(launcher, home, environ, push_key):
+    """The authorized_keys line for the hub's push key.
+
+    sshd runs the forced command through the login shell without XDG_CONFIG_HOME, so a non-default
+    config dir is passed explicitly. Each word is shell-quoted; sshd only unescapes \\" inside
+    command="...", so escaping every " round-trips whatever the path holds.
+    """
+    argv = [str(launcher)]
+    config = config_home(home, environ)
+    if config != home / '.config':
+        argv = ['/usr/bin/env', f'XDG_CONFIG_HOME={config}', *argv]
+    command = ' '.join(shlex.quote(word) for word in argv)
+    if '\n' in command or '\r' in command:
+        raise InstallError('paths with newlines are not supported in authorized_keys')
+    return 'command="' + command.replace('"', '\\"') + f'",restrict {push_key} kstack-hub-push'
+
+
 def install(args, home, environ, out):
     where = paths(home, environ)
     dry = args.dry_run
@@ -166,7 +192,7 @@ def install(args, home, environ, out):
                                  'KSTACK_APPLY_ALLOWED_SIGNERS': str(where['signers'])})
     write_if_changed(where['env'], merged, 0o600, 'env', say, dry)
     print('\nAdd this line to ~/.ssh/authorized_keys on this host (not installed):', file=out)
-    print(f'command="{where["launcher"]}",restrict {args.push_key} kstack-hub-push', file=out)
+    print(authorized_keys_line(where['launcher'], home, environ, args.push_key), file=out)
 
 
 def parse(argv):
