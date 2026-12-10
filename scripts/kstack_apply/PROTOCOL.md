@@ -194,7 +194,7 @@ After commit only active, last-good and staged releases/manifests are kept
 Backups: every apply snapshots the actual pre-state of each touched path, including
 paths that drifted from the last applied state. After each commit the receiver keeps
 the `backups/<tx>` directories of the last N committed transactions (default 5, set
-`KSTACK_BACKUP_KEEP` in `$HOME/.config/kstack/env`; values below 1 count as 1) plus
+`KSTACK_BACKUP_KEEP` in `$XDG_CONFIG_HOME/kstack/env`, default `$HOME/.config/kstack/env`; values below 1 count as 1) plus
 the one referenced by `pending.json`, and removes the rest, including orphans of
 failed transactions. `last-good` keeps its meaning of the previous active digest, so
 two bad applies in a row leave `last-good` pointing at a bad release. The retained
