@@ -9,6 +9,9 @@ import sys
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hub_fixtures import PI_ONLY_MANIFEST  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -38,7 +41,7 @@ def hub(tmp_path):
     write(repo / 'pi/extensions/run.ts', b'#!/bin/sh\n', 0o755)
     write(repo / 'pi/extensions/beta.ts', b'beta\n')
     write(repo / 'pi/extensions/router.ts', b'export {}\n')
-    write(repo / 'hub/bundle.json', (ROOT / 'hub/bundle.json').read_bytes())
+    write(repo / 'hub/bundle.json', PI_ONLY_MANIFEST)
     registry = {'version': 1, 'hooks': [{
         'id': 'fixture-stop', 'event': 'stop', 'harnesses': ['claude', 'codex', 'pi'],
         'command': '$HOME/.local/bin/fixture-hook --provider {harness}', 'timeout_sec': 5, 'fail_open': True}]}

@@ -23,6 +23,7 @@ COPY scripts/ scripts/
 COPY hub/ hub/
 COPY hooks/registry.json hooks/registry.json
 COPY pi/extensions/ pi/extensions/
+COPY claude-home/ claude-home/
 
 USER 10001:10001
 # tini runs as PID 1: it reaps the ssh children reconcile spawns and forwards SIGTERM to serve.
