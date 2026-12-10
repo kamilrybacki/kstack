@@ -131,8 +131,13 @@ A synced install holds only what the hub defines. Each mapping carries an option
   refuses the plan; a symlink at a file target is snapshotted and replaced.
 - `exclusive`: the target directory is fully owned. Files in it that the bundle does
   not define are pruned, each with a before-state backup. A nested symlinked
-  directory or a special file inside it refuses the plan, and broad directories
-  (such as a harness root) cannot be made exclusive.
+  directory or a special file inside it refuses the plan. A symlink at the target
+  of either kind that the inventory does not own also refuses the plan. Exclusive
+  roots must sit under an explicit allowlist of kstack-owned directories (skills,
+  agents, commands, prompts, rules and extensions of each harness, `.agents/skills`
+  and `.local/share/kstack`). Broad directories, a harness root, and any path that
+  is or contains a protected path (`.ssh`, `.gnupg`, credentials, sessions,
+  history, `.claude.json` and similar) are rejected.
 
 Each harness settings entry has `settings_mode`: `merge` (default; unmanaged JSON
 keys and hooks survive) or `authoritative` (the bundle's settings replace the file,
@@ -171,6 +176,19 @@ apply.lock                 # flock on POSIX; O_EXCL/PID lock on Windows
 apply.claim                # Windows acquisition/stale-reclamation advisory guard
 ```
 
+The journal append is the single commit point. A transaction runs its operations,
+moves the `current` pointer, and then appends its record to the journal. A failure
+before the append undoes the operations. Once the record is in the journal, nothing
+is undone: if the process dies before `pending.json` is removed, the next run
+settles it by dropping a pending file whose id is already journaled. A recover
+transaction carries a `recovers` marker naming the transaction it reversed.
+
+Each record also stores `identity`, the SHA-256 of the canonical digest plus managed
+set, and `before_identity` for the state it replaced. Manifests are keyed by that
+identity (`manifests/<identity>.json`), so two managed sets that share one tar
+digest, for example a change of harness set only, never share a manifest. The
+signed managed set includes the harness list (`managed.harnesses`).
+
 Each record identifies generation, digest and ordered operations (`write`,
 `merge`, `delete`, or `symlink`), their paths, before-state and expected after-state.
 Before-state captures modes, link destinations or a private backup path. Missing
@@ -188,8 +206,11 @@ closed. Pointer replacement is an atomic symlink rename on POSIX or atomic diges
 file replacement on Windows. The tests inject both pointer/lock modes on POSIX;
 actual Windows filesystem integration still needs a Windows runner.
 
-After commit only active, last-good and staged releases/manifests are kept
-(usually two while idle).
+After commit the receiver keeps the active, last-good and staged releases and
+manifests, plus every release and manifest referenced by a retained or pending
+transaction, so rollback to a retained transaction stays possible. A repair that
+re-applies the same digest does not move `last-good`. A cached release is verified
+against its digest and repaired from the bundle when it is damaged.
 
 Backups: every apply snapshots the actual pre-state of each touched path, including
 paths that drifted from the last applied state. After each commit the receiver keeps
@@ -211,25 +232,39 @@ failure undo restores before-state; a process death leaves pending recovery.
 All recovery paths and backups are preflighted before restoration, including
 checking for changed or symlinked ancestors.
 
+Target access is no-follow. On POSIX every read, snapshot, write, delete, symlink
+creation and restore walks the path one component at a time from the filesystem
+root with `O_NOFOLLOW` directory descriptors and then acts relative to the final
+parent descriptor. The separate ancestor check is therefore not the only guard: a
+directory that is swapped for a symlink after validation fails closed with a
+protocol error and nothing is read or written outside the tree. Windows keeps
+path-based operations.
+
 ## Operations
 
 - **apply**: authenticated install; generation must exceed the local high-water
   mark. Merge managed hooks, write desired files/links and prune the old inventory.
-- **status**: authenticated, read-only; reports the local active digest/generation,
-  preflight paths, subscription and candidates without creating state. It also
+- **status**: authenticated, read-only; reports the local active digest, the `generation` high-water mark
+  and `committed_generation` (the last journaled transaction), preflight paths, subscription and candidates without creating state. It also
   reports a bounded `drift` list: owned files whose content differs from the last
   applied state, and files present in exclusive directories that the bundle does
-  not define. Paths only, never contents. The hub treats a host reporting drift as
-  not in sync and re-applies the same digest with a higher generation, recording
-  the drift paths in the store status and cycle log.
+  not define. Paths only, never contents. Comparisons stream with one shared
+  file-count and byte budget; when the budget runs out the report sets
+  `incomplete`. A missing active release or manifest is reported as unhealthy
+  drift rather than skipped. The hub compares the committed digest and
+  `committed_generation`, treats a host reporting drift as not in sync, and
+  re-applies the same digest with a higher generation, recording the drift paths
+  in the store status and cycle log. Drift paths are kept when a repair is
+  rejected or unknown.
 - **rollback**: authenticated **new, higher generation**. Send the original tar
   and managed set for a release still retained locally. A missing release or
   differing manifest is rejected. Restore the transaction before-state, including
   local file edits made before the rolled-back apply. Hook settings edited since
   that apply are re-merged into the current config, preserving live unmanaged
   hooks. Targets edited since the apply do not block the rollback: the rollback
-  transaction snapshots their current state first, so nothing is lost. Rollback
-  itself is journaled.
+  transaction snapshots their current state first, so nothing is lost. Rolling back
+  into an exclusive root also deletes the extra files currently present in it,
+  each with a backup. Rollback itself is journaled.
 - **recover**: local unsigned envelope (zero-length signature is allowed), usually
   with an empty archive, its SHA-256 and empty managed set. Refused whenever
   `SSH_CONNECTION` or `SSH_ORIGINAL_COMMAND` is present, even if empty. Undo the
