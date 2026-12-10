@@ -9,14 +9,92 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import uuid
 
 from .protocol import ProtocolError
 
 
+# On POSIX every target is reached through no-follow directory descriptors, one component
+# at a time from "/". A directory swapped for a symlink after validation then fails
+# closed (ELOOP/ENOTDIR) instead of redirecting the read or write outside the tree.
+NOFOLLOW = os.name == 'posix' and hasattr(os, 'O_NOFOLLOW') and os.open in os.supports_dir_fd
+_DIRECTORY = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+
+
+@contextlib.contextmanager
+def parent_fd(path, *, create=False):
+    """Yield (directory fd, leaf name) for path without following any symlinked component.
+
+    A missing ancestor raises FileNotFoundError unless create is set; a symlinked or
+    non-directory ancestor raises ProtocolError.
+    """
+    parts = Path(os.path.abspath(path)).parts
+    fd = os.open(parts[0], _DIRECTORY)
+    try:
+        for part in parts[1:-1]:
+            try:
+                child = os.open(part, _DIRECTORY, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o777, dir_fd=fd)
+                child = open_child(fd, part)
+            except OSError as exc:
+                raise ancestor_error(exc) from None
+            os.close(fd)
+            fd = child
+        yield fd, parts[-1]
+    finally:
+        os.close(fd)
+
+
+def open_child(fd, part):
+    try:
+        return os.open(part, _DIRECTORY, dir_fd=fd)
+    except OSError as exc:
+        raise ancestor_error(exc) from None
+
+
+def ancestor_error(exc):
+    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+        return ProtocolError('target ancestor changed')
+    return exc
+
+
+def read_leaf(fd, name):
+    """Read a regular file by name inside fd without following a symlink leaf."""
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0), dir_fd=fd)
+    with os.fdopen(handle, 'rb') as stream:
+        return stream.read(), stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
+
+
+def lstat_leaf(fd, name):
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def remove(path):
+    """Unlink a leaf (no-follow); a missing leaf or missing ancestor is not an error."""
+    if not NOFOLLOW:
+        Path(path).unlink(missing_ok=True)
+        return
+    try:
+        with parent_fd(path) as (fd, name):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+
+
 def atomic_write(path, content, *, mode=0o600):
     path = Path(path)
+    if NOFOLLOW:
+        return atomic_write_fd(path, content, mode)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.tmp-', dir=str(path.parent))
     try:
@@ -26,15 +104,27 @@ def atomic_write(path, content, *, mode=0o600):
             os.fsync(output.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
-        if os.name == 'posix':
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temporary)
+
+
+def atomic_write_fd(path, content, mode):
+    with parent_fd(path, create=True) as (directory, name):
+        temporary = '.' + name + '.tmp-' + uuid.uuid4().hex
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0),
+                         0o600, dir_fd=directory)
+        try:
+            with os.fdopen(handle, 'wb') as output:
+                output.write(content)
+                output.flush()
+                os.fsync(output.fileno())
+                os.fchmod(output.fileno(), mode)
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory)
 
 
 def write_json(path, value):
@@ -205,6 +295,20 @@ def claim_lock(state):
 
 def fingerprint(path):
     path = Path(path)
+    if NOFOLLOW:
+        try:
+            with parent_fd(path) as (fd, name):
+                info = lstat_leaf(fd, name)
+                if info is None:
+                    return {'kind': 'missing'}
+                if stat.S_ISLNK(info.st_mode):
+                    return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
+                if not stat.S_ISREG(info.st_mode):
+                    raise ProtocolError('refusing non-file target')
+                data, mode = read_leaf(fd, name)
+                return {'kind': 'file', 'digest': hashlib.sha256(data).hexdigest(), 'mode': mode}
+        except FileNotFoundError:
+            return {'kind': 'missing'}
     if path.is_symlink():
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
@@ -228,6 +332,22 @@ def before_fingerprint(before, state):
 
 def snapshot(path, state, backup_dir, index):
     path = Path(path)
+    if NOFOLLOW:
+        try:
+            with parent_fd(path) as (fd, name):
+                info = lstat_leaf(fd, name)
+                if info is None:
+                    return {'kind': 'missing'}
+                if stat.S_ISLNK(info.st_mode):
+                    return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
+                if not stat.S_ISREG(info.st_mode):
+                    raise ProtocolError('refusing to replace non-file target')
+                data, mode = read_leaf(fd, name)
+        except FileNotFoundError:
+            return {'kind': 'missing'}
+        backup = backup_dir / str(index)
+        atomic_write(backup, data, mode=0o600)
+        return {'kind': 'file', 'backup': str(backup.relative_to(state)), 'mode': mode}
     if path.is_symlink():
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
@@ -242,7 +362,7 @@ def snapshot(path, state, backup_dir, index):
 def restore(path, before, state):
     path = Path(path)
     if before['kind'] == 'missing':
-        path.unlink(missing_ok=True)
+        remove(path)
     elif before['kind'] == 'symlink':
         replace_symlink(path, before['target'])
     else:
@@ -251,6 +371,16 @@ def restore(path, before, state):
 
 def replace_symlink(path, target):
     path = Path(path)
+    if NOFOLLOW:
+        with parent_fd(path, create=True) as (fd, name):
+            temporary = '.' + name + '.tmp-' + uuid.uuid4().hex
+            try:
+                os.symlink(target, temporary, dir_fd=fd)
+                os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(temporary, dir_fd=fd)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
     try:
@@ -307,7 +437,7 @@ class Transaction:
             for operation in self.operations:
                 path = Path(operation['path'])
                 if operation['action'] == 'delete':
-                    path.unlink(missing_ok=True)
+                    remove(path)
                 elif operation['action'] == 'symlink':
                     replace_symlink(path, operation['target'])
                 else:

@@ -167,10 +167,10 @@ def test_journal_commit_replaces_records_atomically(isolated, monkeypatch):
     transaction = storage.Transaction(isolated, header, [])
     original_replace = os.replace
 
-    def interrupt_commit(source, target):
-        if target == journal:
+    def interrupt_commit(source, target, **kwargs):
+        if target in (journal, journal.name):
             raise KeyboardInterrupt('simulated interruption before journal replacement')
-        return original_replace(source, target)
+        return original_replace(source, target, **kwargs)
 
     monkeypatch.setattr(os, 'replace', interrupt_commit)
     with pytest.raises(KeyboardInterrupt):
