@@ -214,11 +214,101 @@ def test_strongest_models_always_ask(fake_jev, t3, model):
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
-def test_agent_tool_without_strong_model_is_not_routed(fake_jev, t3):
+DESIGN_MATERIAL = {"role": {"probabilities": {"design": 0.9, "implement": 0.1}},
+                   "criticality": {"probabilities": {"material": 0.9, "limited": 0.1}}}
+RESEARCH = {"role": {"probabilities": {"research": 0.9, "design": 0.1}},
+            "criticality": {"probabilities": {"limited": 0.9, "trivial": 0.1}}}
+
+
+def _agent(model=None, session="s1", **extra):
+    tool_input = {"prompt": "x", **extra}
+    if model:
+        tool_input["model"] = model
+    return autoroute.run_delegate({"session_id": session, "tool_name": "Agent",
+                                   "tool_input": tool_input}, "claude")
+
+
+def test_agent_tool_above_routed_tier_is_denied(fake_jev, t3):
+    fake_jev.answers = _answers(IMPLEMENT)  # implement, limited -> T1
+    _prompt("add a CSV export")
+    for model in ("sonnet", "opus", "claude-opus-5-5"):
+        out = _agent(model)
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", model
+        assert "T1" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _agent("haiku") is None
+    assert _agent() is None  # unset model -> default subagent model (Haiku)
+
+
+def test_agent_tool_within_routed_tier_is_allowed(fake_jev, t3):
+    fake_jev.answers = _answers(DESIGN_MATERIAL)  # design, material -> T3
+    _prompt("propose a schema for structured outputs")
+    assert _agent("sonnet") is None
+    assert _agent("opus") is None
+
+
+def test_agent_tool_after_answer_allows_haiku_only(fake_jev, t3):
+    fake_jev.answers = _answers(ANSWER)
+    _prompt("why is this hook on?")
+    assert _agent("haiku") is None
+    assert _agent("sonnet")["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_agent_tool_cap_lifted_by_override_and_fork(fake_jev, t3):
+    fake_jev.answers = _answers(IMPLEMENT)
+    _prompt("bez routingu: add a CSV export")
+    assert _agent("opus") is None
+    _prompt("add a CSV export", session="s2")
+    assert _agent(None, session="s2", subagent_type="fork") is None
+
+
+def test_agent_tool_is_logged(fake_jev, t3, monkeypatch):
+    events = []
+    monkeypatch.setattr(autoroute.decision_log, "record", lambda kind, **kw: events.append((kind, kw)))
     fake_jev.answers = _answers(IMPLEMENT)
     _prompt("add a CSV export")
-    assert autoroute.run_delegate({"session_id": "s1", "tool_name": "Agent",
-                                   "tool_input": {"prompt": "x", "model": "sonnet"}}, "claude") is None
+    _agent("opus")
+    _agent("haiku")
+    agent_events = [kw for kind, kw in events if kind == "autoroute-agent"]
+    assert [e["allowed"] for e in agent_events] == [False, True]
+    assert agent_events[0]["model"] == "opus" and agent_events[0]["cap"] == 1
+
+
+def test_agent_tool_is_logged_when_routing_inactive(fake_jev, t3, monkeypatch):
+    events = []
+    monkeypatch.setattr(autoroute.decision_log, "record", lambda kind, **kw: events.append((kind, kw)))
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    assert _agent("opus") is None
+    assert [kw["active"] for kind, kw in events if kind == "autoroute-agent"] == [False]
+
+
+def test_research_goes_cross_vendor(fake_jev, t3):
+    fake_jev.answers = _answers(RESEARCH)
+    out = _prompt("what changed in pydantic 3?")
+    state = autoroute.load_state("s1")
+    assert state["role"] == "research"
+    assert state["target"]["providerInstanceId"] == "codex"
+    assert state["tier"] == 2
+    assert "research" in json.dumps(out)
+
+
+def test_research_plan_tiers():
+    assert model_route.plan("research", 0, False)["target"] == model_route.GPT[1]
+    assert model_route.plan("research", 2, False)["target"] == model_route.GPT[2]
+    assert model_route.plan("research", 3, False)["target"] == model_route.GPT[3]
+    # Restricted research never goes to Luna.
+    assert model_route.plan("research", 0, True)["target"] == model_route.GPT[2]
+    # Burning GPT quota swaps to Claude at the same tier.
+    swapped = model_route.plan("research", 2, False, {"codex": {"level": 3}})
+    assert swapped["target"]["providerInstanceId"] == "claudeAgent"
+
+
+def test_agent_tier_parsing():
+    assert model_route.agent_tier("haiku") == 1
+    assert model_route.agent_tier("claude-sonnet-5-5") == 2
+    assert model_route.agent_tier("opus") == 3
+    assert model_route.agent_tier("fable") == 4
+    assert model_route.agent_tier(None) is None
+    assert model_route.agent_tier("something-else") is None
 
 
 @pytest.mark.parametrize("tool_name,tool_input", [
@@ -324,3 +414,40 @@ def test_decision_log_records_complexity_and_target(fake_jev, t3):
     assert row["provider"] and row["target"]
     assert "criticality" in row["probabilities"]
     assert "pace" in row and "used" in row
+
+
+def test_gemini_takes_research_overflow_only_when_its_quota_is_known():
+    burning = {"codex": {"level": 3}}
+    # Unknown Gemini quota is never treated as headroom.
+    assert model_route.plan("research", 2, False, burning)["target"]["providerInstanceId"] == "claudeAgent"
+    known = {**burning, "antigravity": {"level": 0, "source": "agy"}}
+    plan = model_route.plan("research", 2, False, known)
+    assert plan["target"] == model_route.GEMINI[2]
+    assert plan["fallback"]["providerInstanceId"] == "claudeAgent"
+    # A burning Gemini quota is no headroom either.
+    hot = {**burning, "antigravity": {"level": 3, "source": "agy"}}
+    assert model_route.plan("research", 2, False, hot)["target"]["providerInstanceId"] == "claudeAgent"
+
+
+def test_restricted_work_never_goes_to_gemini():
+    pressures = {"codex": {"level": 3}, "antigravity": {"level": 0, "source": "agy"}}
+    for role in ("research", "review", "implement", "design", "mechanical"):
+        plan = model_route.plan(role, 2, True, pressures)
+        for key in ("target", "fallback", "review", "escalate"):
+            assert (plan.get(key) or {}).get("providerInstanceId") != "antigravity", (role, key)
+    assert model_route.violates_restricted(model_route.GEMINI[1])
+
+
+def test_implement_reviewer_is_another_vendor_with_gemini_known():
+    pressures = {"antigravity": {"level": 0, "source": "agy"}}
+    for level in (0, 1, 2, 3):
+        plan = model_route.plan("implement", level, False, pressures)
+        if plan.get("review"):
+            assert (model_route.VENDORS.get(plan["review"]["providerInstanceId"])
+                    != model_route.VENDORS.get(plan["target"]["providerInstanceId"]))
+
+
+def test_gemini_xhigh_needs_confirmation():
+    assert model_route.confirmation_reason({"providerInstanceId": "antigravity",
+                                            "model": "gemini-4-neon-xhigh"})
+    assert model_route.confirmation_reason(model_route.GEMINI[3]) is None

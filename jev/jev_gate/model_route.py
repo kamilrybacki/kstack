@@ -29,7 +29,7 @@ P_OTHER_UNSURE = 0.5    # P(other) at or above this means Jev could not classify
 P_MECHANICAL_PI = 0.7   # Pi only when the task is clearly mechanical
 EFFORTS = ["low", "medium", "high", "max"]
 LEVELS = ["trivial", "limited", "material", "critical"]
-ROLES = ["answer", "design", "implement", "review", "mechanical"]
+ROLES = ["answer", "design", "research", "implement", "review", "mechanical"]
 DELEGATED_ROLES = ("implement", "review", "mechanical")
 UNSURE_ROLE, UNSURE_EFFORT = "design", 1
 
@@ -44,8 +44,12 @@ QUESTIONS = {
                       "choice. Example: 'why is this hook still on?', 'ok, do it', 'thanks'.",
             "design": "Decide how something should be done or explain it in depth: plan, "
                       "decompose, choose an architecture, propose a technical solution, "
-                      "investigate a cause, research, write docs or prose. Example: propose a "
-                      "schema for structured outputs and the order to build it.",
+                      "write docs or prose. Example: propose a schema for structured outputs "
+                      "and the order to build it.",
+            "research": "Find facts and report them, with no plan, design or code change: "
+                        "look up docs or APIs, compare libraries or tools, investigate the "
+                        "cause of a failure, summarise sources. Example: what changed in "
+                        "pydantic 3; why does this test fail only in CI.",
             "implement": "Write, change, fix, refactor or test code or config whose goal and "
                          "approach are known. Example: add a CSV export following the existing "
                          "export pattern; fix the failing test in parser.py.",
@@ -91,6 +95,11 @@ def _opencode(model: str, variant: str) -> dict:
     return {"providerInstanceId": "opencode", "model": model, "options": {"variant": variant}}
 
 
+def _agy(model: str) -> dict:
+    """Gemini through the Antigravity CLI (agy): the effort is part of the model id."""
+    return {"providerInstanceId": "antigravity", "model": model}
+
+
 PI = {"providerInstanceId": "pi", "model": "default"}
 # Ladders indexed by tier (1-3); index 0 is unused. Astra, Fable and the top efforts
 # (xhigh, max) are T4 and never routed: the operator confirms them.
@@ -100,18 +109,25 @@ GPT = [None, _codex("gpt-6-luna", "medium"), _codex("gpt-6.1-terra", "medium"),
        _codex("gpt-6.1-sol", "high")]
 DEEPSEEK = [None, _opencode("opencode-go/deepseek-v4.1-flash", "low"),
             _opencode("opencode-go/deepseek-v4.1-flash", "high"), GPT[3]]
+# Gemini is overflow for research and review when GPT burns, never for restricted work.
+# PROVISIONAL tier mapping (2026-12-09): `agy models` publishes no tiers. Carbon is the
+# light family, Neon the default; Hydrogen, Orchestrator and every -xhigh id stay unrouted.
+GEMINI = [None, _agy("gemini-4-carbon-low"), _agy("gemini-4-neon-medium"),
+          _agy("gemini-4-neon-high")]
+GEMINI_ROLES = ("research", "review")
 # Restricted work: first-party models only; Haiku is allowed, Luna is not.
 CLAUDE_RESTRICTED = CLAUDE
 GPT_RESTRICTED = [None, GPT[2], GPT[2], GPT[3]]
 IMPLEMENT_RESTRICTED = [None, CLAUDE[1], GPT[2], GPT[3]]
 # Tier per role and criticality (trivial, limited, material, critical).
-TIER = {"implement": (1, 1, 2, 2), "design": (2, 2, 3, 3), "review": (1, 1, 2, 3)}
+TIER = {"implement": (1, 1, 2, 2), "design": (2, 2, 3, 3), "research": (1, 2, 2, 3),
+        "review": (1, 1, 2, 3)}
 REVIEW_TIER = (None, 1, 2, 3)   # reviewer of an implementation; trivial work is not reviewed
 MAX_BUDGET_DROP = 2
 BUDGET_FLOOR = {"design": 2}   # design never drops below Sonnet/Terra
-RESTRICTED_FORBIDDEN_PROVIDERS = ("opencode", "pi")
+RESTRICTED_FORBIDDEN_PROVIDERS = ("opencode", "pi", "antigravity")
 RESTRICTED_FORBIDDEN_MODELS = re.compile(r"luna", re.IGNORECASE)
-CONFIRM_MODELS = re.compile(r"astra|fable", re.IGNORECASE)
+CONFIRM_MODELS = re.compile(r"astra|fable|xhigh", re.IGNORECASE)   # agy puts effort in the id
 CONFIRM_EFFORTS = ("xhigh", "max")
 EFFORT_KEYS = ("effort", "reasoningEffort", "variant")
 
@@ -168,6 +184,17 @@ def ask_jev(state: dict, timeout: float) -> dict[str, dict[str, float]]:
     return probabilities
 
 
+# Native Agent tool model names -> Claude tier (T1 Haiku, T2 Sonnet, T3 Opus, T4 Fable).
+AGENT_TIERS = (("haiku", 1), ("sonnet", 2), ("opus", 3), ("fable", 4))
+AGENT_ALIAS = {tier: name for name, tier in AGENT_TIERS}
+
+
+def agent_tier(model: str | None) -> int | None:
+    """Tier of a native Agent `model` value, or None when unset or unknown."""
+    name = (model or "").lower()
+    return next((tier for alias, tier in AGENT_TIERS if alias in name), None)
+
+
 def pick_role(probs: dict[str, float]) -> tuple[str, str | None]:
     if not probs or probs.get("other", 0.0) >= P_OTHER_UNSURE:
         return UNSURE_ROLE, "role unclear -> design (the orchestrator decides)"
@@ -201,12 +228,21 @@ def _ladder(family: str, restricted: bool) -> list:
     return IMPLEMENT_RESTRICTED if restricted else DEEPSEEK
 
 
-VENDORS = {"claudeAgent": "claude", "codex": "gpt", "opencode": "deepseek", "pi": "pi"}
+VENDORS = {"claudeAgent": "claude", "codex": "gpt", "opencode": "deepseek", "pi": "pi",
+           "antigravity": "gemini"}
 
 
 def _other(target: dict | None) -> str:
-    """Family of another vendor: Codex work goes to Claude, everything else to GPT."""
-    return "claude" if VENDORS.get((target or {}).get("providerInstanceId")) == "gpt" else "gpt"
+    """Family of another vendor: Codex and Gemini work goes to Claude, everything else to GPT."""
+    vendor = VENDORS.get((target or {}).get("providerInstanceId"))
+    return "claude" if vendor in ("gpt", "gemini") else "gpt"
+
+
+def _gemini_ok(role: str, restricted: bool, pressures: dict) -> bool:
+    """Gemini only with a fresh, known agy quota below burning; missing data is not headroom."""
+    state = pressures.get("antigravity")
+    return (role in GEMINI_ROLES and not restricted and isinstance(state, dict)
+            and int(state.get("level", 3)) < 3)
 
 
 def _budget_tier(tier: int, level: int, pressure: int, floor: int = 1) -> tuple[int, str | None]:
@@ -233,7 +269,7 @@ def plan(role: str, level: int, restricted: bool, pressures: dict | None = None)
             return {**empty, "target": CLAUDE[1], "fallback": GPT_RESTRICTED[1],
                     "escalate": CLAUDE[2], "tier": 1}
         return {**empty, "target": PI, "fallback": CLAUDE[1], "escalate": CLAUDE[2], "tier": 1}
-    family = {"design": "claude", "review": "gpt"}.get(role, "implement")
+    family = {"design": "claude", "research": "gpt", "review": "gpt"}.get(role, "implement")
     ladder = _ladder(family, restricted)
     tier, reasons = TIER[role][level], []
     current = ladder[tier]
@@ -257,8 +293,12 @@ def plan(role: str, level: int, restricted: bool, pressures: dict | None = None)
             )
     if budget.level_of(pressures, ladder[tier]) >= 3:
         other = _ladder(_other(ladder[tier]) if family != "implement" else "claude", restricted)
+        if _gemini_ok(role, restricted, pressures) and VENDORS.get(
+                ladder[tier]["providerInstanceId"]) == "gpt":
+            # Gemini first: it is known (fresh agy quota) and not burning.
+            other = GEMINI
         other_state = pressures.get(other[tier]["providerInstanceId"], {})
-        other_known = other_state.get("pace") in ("under", "on")
+        other_known = other_state.get("pace") in ("under", "on") or other is GEMINI
         if (budget.level_of(pressures, other[tier]) < 3
                 and (current_pressure.get("source") != "t3" or other_known)):
             reasons.append(f"{ladder[tier]['providerInstanceId']} quota burning -> other vendor")

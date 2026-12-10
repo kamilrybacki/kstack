@@ -254,3 +254,50 @@ def test_reviewer_prefers_known_on_pace_alternative_at_same_tier():
     assert routed['review'] == model_route.CLAUDE[2]
     assert routed['review_tier'] == 2
     assert model_route.plan('implement', 3, False, pressures)['review'] == model_route.GPT[3]
+
+
+def _agy_cache(tmp_path, monkeypatch, weekly=0.9, five=1.0, age=60):
+    path = tmp_path / "agy-quota.json"
+    groups = [
+        {"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": weekly, "reset_time": _iso(NOW + 6 * 86400)},
+            {"window": "5h", "remaining_fraction": five, "reset_time": _iso(NOW + 3600)}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.0, "reset_time": _iso(NOW + 86400)}]},
+    ]
+    path.write_text(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": groups}}}))
+    os.utime(path, (NOW - age, NOW - age))
+    monkeypatch.setenv("JEV_AGY_QUOTA_CACHE", str(path))
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    return path
+
+
+def test_agy_pressure_reads_only_gemini_groups(tmp_path, monkeypatch):
+    _agy_cache(tmp_path, monkeypatch)
+    result = budget._agy_pressure(NOW)
+    # The exhausted third-party group is ignored; Gemini has headroom.
+    assert result["source"] == "agy" and result["level"] == 0
+
+
+def test_agy_pressure_stale_cache_is_unknown(tmp_path, monkeypatch):
+    _agy_cache(tmp_path, monkeypatch, age=budget.MAX_AGE_S + 10)
+    assert budget._agy_pressure(NOW) is None
+
+
+def test_agy_pressure_needs_t3_antigravity_in_a_t3_thread(tmp_path, monkeypatch):
+    _agy_cache(tmp_path, monkeypatch)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread-1")
+    directory = tmp_path / "t3"
+    directory.mkdir()
+    monkeypatch.setenv("JEV_T3_PROVIDER_CACHE", str(directory))
+    (directory / "antigravity.json").write_text(json.dumps({"enabled": False}))
+    assert budget._agy_pressure(NOW) is None
+    (directory / "antigravity.json").write_text(json.dumps({"enabled": True}))
+    assert budget._agy_pressure(NOW)["level"] == 0
+
+
+def test_pressure_includes_antigravity(tmp_path, monkeypatch):
+    _cache(tmp_path, monkeypatch, [])
+    _agy_cache(tmp_path, monkeypatch, weekly=0.05)
+    monkeypatch.setenv("JEV_T3_PROVIDER_CACHE", str(tmp_path / "none"))
+    assert budget.pressure(NOW)["antigravity"]["level"] == 3

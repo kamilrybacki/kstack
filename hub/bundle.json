@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "exclude": ["__pycache__", "*.pyc", ".*"],
+  "files": [
+    {"root": "pi/extensions", "pattern": "*.ts", "recursive": false, "target": ".pi/agent/extensions"}
+  ],
+  "symlinks": [],
+  "todo": [
+    "OpenCode agents (opencode/agents): PROTOCOL forbids targets under the opencode config dir; needs a receiver-side adapter.",
+    "rulesync output and claude-home.py assets: Phase 2b, they need a Node build step on the hub.",
+    "Hooks for agy, pi and opencode render as empty lists until kstack-apply has adapters for them."
+  ]
+}

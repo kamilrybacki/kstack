@@ -16,7 +16,7 @@ P_OTHER_UNSURE = 0.5
 P_MECHANICAL_PI = 0.7
 EFFORTS = ["low", "medium", "high", "max"]
 LEVELS = ["trivial", "limited", "material", "critical"]
-ROLES = ["answer", "design", "implement", "review", "mechanical"]
+ROLES = ["answer", "design", "research", "implement", "review", "mechanical"]
 UNSURE_ROLE, UNSURE_EFFORT = "design", 1
 MAX_BUDGET_DROP = 2
 BUDGET_FLOOR = {"design": 2}
@@ -30,7 +30,12 @@ MODEL_QUESTIONS = {
             "answer": "A conversational reply with no artifact: a question about facts or status, "
                       "a quick explanation, a yes/no, an acknowledgement or a short follow-up choice.",
             "design": "Decide how something should be done or explain it in depth: plan, decompose, "
-                      "choose an architecture, propose a technical solution, investigate a cause, research, write docs.",
+                      "choose an architecture, propose a technical solution, write docs.",
+            "research": "Find facts and report them, with no plan, design or code change: "
+                        "look up docs or APIs, compare libraries or tools, investigate the "
+                        "cause of a failure, summarise sources. Example: what changed in "
+                        "pydantic 3; why does this test fail only in CI.",
+
             "implement": "Write, change, fix, refactor or test code or config whose goal and approach are known.",
             "review": "Critically check an existing change, patch, plan or artifact for bugs, security and design flaws.",
             "mechanical": "Apply a fully specified, repetitive transformation with no design choice "
@@ -86,7 +91,7 @@ DEEPSEEK = [
 CLAUDE_RESTRICTED = CLAUDE
 GPT_RESTRICTED = [None, GPT[2], GPT[2], GPT[3]]
 IMPLEMENT_RESTRICTED = [None, CLAUDE[1], GPT[2], GPT[3]]
-TIER = {"implement": (1, 1, 2, 2), "design": (2, 2, 3, 3), "review": (1, 1, 2, 3)}
+TIER = {"implement": (1, 1, 2, 2), "design": (2, 2, 3, 3), "research": (1, 2, 2, 3), "review": (1, 1, 2, 3)}
 REVIEW_TIER = (None, 1, 2, 3)
 
 _URL = re.compile(r"\w+://\S+")
@@ -181,7 +186,7 @@ def plan_models(
             return {**empty, "target": CLAUDE[1], "fallback": GPT_RESTRICTED[1], "escalate": CLAUDE[2], "tier": 1}
         return {**empty, "target": PI, "fallback": CLAUDE[1], "escalate": CLAUDE[2], "tier": 1}
 
-    family = {"design": "claude", "review": "gpt"}.get(role, "implement")
+    family = {"design": "claude", "research": "gpt", "review": "gpt"}.get(role, "implement")
     ladder = _ladder(family, restricted)
     tier, reasons = TIER[role][level], []
 

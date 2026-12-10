@@ -1,0 +1,412 @@
+"""Validate complete plans, adopt legacy hooks, and execute journaled changes."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+from . import storage
+from .merge import SUPPORTED, MARKER, merge_settings, validate_entries
+from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import kstack_env
+
+
+def no_symlink_ancestors(path, *, include_leaf=False):
+    path = Path(path)
+    for component in ((path,) if include_leaf else ()) + tuple(path.parents):
+        if component.is_symlink():
+            raise ProtocolError('symlinked install or state ancestor')
+        if component.exists() and not component.is_dir() and component != path:
+            raise ProtocolError('non-directory install ancestor')
+
+
+class Config:
+    def __init__(self, env):
+        self.env = env
+        if not env.get('HOME') or not Path(env['HOME']).is_absolute():
+            raise ProtocolError('an absolute HOME is required')
+        self.home = Path(env['HOME'])
+        self.config_home = Path(env.get('XDG_CONFIG_HOME') or self.home / '.config')
+        self.state_home = Path(env.get('XDG_STATE_HOME') or self.home / '.local/state')
+        for path in (self.home, self.config_home, self.state_home):
+            if not path.is_absolute():
+                raise ProtocolError('XDG paths must be absolute')
+            no_symlink_ancestors(path, include_leaf=True)
+        config = self.config_home / 'kstack/env'
+        no_symlink_ancestors(config)
+        if config.is_symlink():
+            raise ProtocolError('symlinked config file')
+        values = kstack_env.load_file(config)
+        def get(name, default=None):
+            return (env.get(name) or '').strip() or values.get(name) or default
+        self.host = get('KSTACK_HOST_ID')
+        self.allowed = get('KSTACK_APPLY_ALLOWED_SIGNERS')
+        self.state = Path(get('KSTACK_APPLY_STATE_DIR', str(self.state_home / 'kstack')))
+        if not self.state.is_absolute():
+            raise ProtocolError('state path must be absolute')
+        no_symlink_ancestors(self.state, include_leaf=True)
+        self.subscription = get('KSTACK_SUBSCRIPTION')
+        self.paths = {'claude': self.home / '.claude/settings.json', 'codex': self.home / '.codex/hooks.json',
+                      'agy': self.home / '.gemini/config/hooks.json', 'pi': self.home / '.pi/agent/extensions/hooks-registry.ts',
+                      'opencode': self.config_home / 'opencode/plugin/hooks-registry.js'}
+
+    def preflight(self):
+        return {'os': os.name, 'python': sys.version.split()[0], 'home': str(self.home),
+                'paths': {key: str(path) for key, path in self.paths.items()},
+                'found': {key: path.exists() for key, path in self.paths.items()}}
+
+    def target(self, raw):
+        if not isinstance(raw, str) or not raw or '\x00' in raw or '..' in Path(raw).parts:
+            raise ProtocolError('invalid install target')
+        path = Path(os.path.abspath(self.home / raw))
+        roots = (self.home, self.config_home, self.state_home)
+        if not any(path != root and root in path.parents for root in roots):
+            raise ProtocolError('target outside configured roots')
+        if path == self.state or self.state in path.parents or path in self.state.parents:
+            raise ProtocolError('target overlaps receiver state')
+        if any(path == value or path in value.parents for value in self.paths.values()):
+            raise ProtocolError('target overlaps harness settings')
+        opencode = self.config_home / 'opencode'
+        if path == opencode or opencode in path.parents:
+            raise ProtocolError('opencode changes are not supported')
+        no_symlink_ancestors(path)
+        return path
+
+
+def inventory(cfg):
+    value = storage.read_json(cfg.state / 'inventory.json', {'files': [], 'symlinks': [], 'entries': {}})
+    if not isinstance(value, dict):
+        raise ProtocolError('invalid managed inventory')
+    for key in ('files', 'symlinks'):
+        if not isinstance(value.get(key), list):
+            raise ProtocolError('invalid managed inventory')
+        for raw in value[key]:
+            cfg.target(raw)
+    if not isinstance(value.get('entries'), dict) or any(
+            key not in SUPPORTED or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
+            for key, commands in value['entries'].items()):
+        raise ProtocolError('invalid hook inventory')
+    return value
+
+
+def legacy_commands(cfg):
+    result = {key: set() for key in SUPPORTED}
+    for root in {cfg.home / '.local/state', cfg.state_home}:
+        path = root / MARKER / 'managed.json'
+        no_symlink_ancestors(path)
+        if path.is_symlink():
+            raise ProtocolError('symlinked legacy inventory')
+        value = storage.read_json(path, {})
+        if not isinstance(value, dict):
+            raise ProtocolError('invalid legacy managed state')
+        # These are command lists, NOT file inventories. Never infer file ownership.
+        for key in SUPPORTED:
+            commands = value.get(key, [])
+            if not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands):
+                raise ProtocolError('invalid legacy command list')
+            result[key].update(commands)
+    return result
+
+
+def check_managed(managed, cfg, members):
+    if set(managed) != {'files', 'entries', 'symlinks'}:
+        raise ProtocolError('managed must contain files, entries and symlinks')
+    if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
+        raise ProtocolError('managed files and symlinks must be arrays')
+    validate_entries(managed['entries'])
+    targets = []
+    result = {'files': [], 'symlinks': [], 'entries': managed['entries']}
+    for kind in ('files', 'symlinks'):
+        for item in managed[kind]:
+            if not isinstance(item, dict) or set(item) != {'source', 'target'}:
+                raise ProtocolError('invalid managed path mapping')
+            source = safe_name(item['source'])
+            if source not in members:
+                raise ProtocolError('managed source is absent from bundle')
+            member = members[source]
+            resolved = members.targets[source] if member.issym() or member.islnk() else source
+            if kind == 'files' and (resolved not in members or not members[resolved].isfile()):
+                raise ProtocolError('managed file source is not a regular file')
+            target = cfg.target(item['target'])
+            if any(target == old or target in old.parents or old in target.parents for old in targets):
+                raise ProtocolError('duplicate or overlapping managed targets')
+            targets.append(target)
+            result[kind].append({'source': source, 'target': str(target)})
+    return result
+
+
+def member_bytes(members, bundle, name):
+    """Bytes and permission bits of a validated archive member, following links."""
+    import io
+    import tarfile
+    source = members[name]
+    resolved = members.targets[name] if source.issym() or source.islnk() else name
+    with tarfile.open(fileobj=io.BytesIO(bundle), mode='r:') as archive:
+        with archive.extractfile(members[resolved]) as content:
+            return content.read(), members[resolved].mode & 0o777
+
+
+def build_plan(managed, cfg, members, bundle, old):
+    """Everything here is read-only. This must succeed before creating state."""
+    desired = check_managed(managed, cfg, members)
+    previous = legacy_commands(cfg)
+    operations, merged, pruned = [], [], []
+    next_inventory = {'files': [], 'symlinks': [], 'entries': {}}
+    owned = set(old['files']) | set(old['symlinks'])
+    for kind in ('files', 'symlinks'):
+        for item in desired[kind]:
+            target = Path(item['target'])
+            if kind == 'files':
+                data, mode = member_bytes(members, bundle, item['source'])
+            if (target.exists() or target.is_symlink()) and str(target) not in owned:
+                # Adopt an unowned regular file whose bytes already match: no write.
+                if kind == 'files' and not target.is_symlink() and target.is_file() and target.read_bytes() == data:
+                    next_inventory[kind].append(str(target))
+                    continue
+                raise ProtocolError('refusing to overwrite unmanaged target')
+            if target.exists() and not target.is_file() and not target.is_symlink():
+                raise ProtocolError('refusing to overwrite directory')
+            next_inventory[kind].append(str(target))
+            if kind == 'files':
+                operations.append({'action': 'write', 'path': target, 'content': data, 'mode': mode})
+            else:
+                digest = 'sha256:' + hashlib.sha256(bundle).hexdigest()
+                link = cfg.state / 'releases' / storage.release_name(digest) / item['source']
+                operations.append({'action': 'symlink', 'path': target, 'target': str(link)})
+    wanted = set(next_inventory['files']) | set(next_inventory['symlinks'])
+    for target in sorted(owned - wanted):
+        path = cfg.target(target)
+        if path.exists() or path.is_symlink():
+            if path.exists() and not path.is_file() and not path.is_symlink():
+                raise ProtocolError('refusing to prune directory')
+            operations.append({'action': 'delete', 'path': path})
+            pruned.append(str(path))
+    for harness in SUPPORTED:
+        path = cfg.paths[harness]
+        no_symlink_ancestors(path)
+        if path.is_symlink():
+            raise ProtocolError('symlinked harness settings')
+        source = path.read_bytes().decode('utf-8') if path.exists() else '{}'
+        if len(source.encode()) > 8 * 1024 * 1024:
+            raise ProtocolError('harness settings too large')
+        commands = previous[harness] | set(old['entries'].get(harness, []))
+        after, next_commands, removed = merge_settings(source, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
+        next_inventory['entries'][harness] = next_commands
+        if after != source:
+            operations.append({'action': 'merge', 'path': path, 'content': after.encode(), 'mode': (path.stat().st_mode & 0o777) if path.exists() else 0o600})
+            merged.append(harness)
+        # Report stale commands; replacements remain merges rather than prunes.
+        pruned.extend(harness + ':' + item['event'] for item in removed if item['command'] not in next_commands)
+    return desired, next_inventory, operations, merged, pruned
+
+
+def candidates(cfg, owned):
+    result = []
+    directories = {cfg.home / '.local/bin', cfg.config_home / 'jev/fragments', cfg.config_home / 'systemd/user',
+                   cfg.home / '.config/jev/fragments', cfg.home / '.config/systemd/user'}
+    for directory in sorted(directories):
+        no_symlink_ancestors(directory, include_leaf=True)
+        if not directory.exists():
+            continue
+        for path in sorted(directory.iterdir()):
+            if str(path) in owned:
+                continue
+            if path.is_symlink():
+                target = Path(os.readlink(path))
+                if not target.is_absolute():
+                    target = path.parent / target
+                if not path.exists() and any(part in ('kstack', 'cellarette', 'dotfiles') for part in target.parts):
+                    result.append({'path': str(path), 'reason': 'dangling checkout symlink outside managed inventory'})
+            elif path.is_file() and path.stat().st_size <= 1024 * 1024:
+                # Conservative, bounded generated-file identification; no contents leave this function.
+                with path.open('rb') as source:
+                    prefix = source.read(2048)
+                if b'dotfiles-hooks-registry' in prefix or (b'AUTO-GENERATED' in prefix and b'kstack' in prefix):
+                    result.append({'path': str(path), 'reason': 'managed-looking file outside managed inventory'})
+    return result
+
+
+def metadata_operations(cfg, next_inventory, active, last_good):
+    return [
+        {'action': 'write', 'path': cfg.state / 'inventory.json', 'content': json.dumps(next_inventory).encode()},
+        {'action': 'write', 'path': cfg.state / 'active', 'content': (active + '\n').encode()},
+        {'action': 'write', 'path': cfg.state / 'last-good', 'content': ((last_good or '') + '\n').encode()},
+        {'action': 'write', 'path': cfg.state / 'staged', 'content': b'', 'intermediate_content': (active + '\n').encode()},
+    ]
+
+
+def gc_releases(cfg):
+    kept = set()
+    for name in ('active', 'last-good', 'staged'):
+        try:
+            digest = (cfg.state / name).read_text(encoding='utf-8').strip()
+            if digest:
+                if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+                    raise ProtocolError('invalid local release digest')
+                kept.add(storage.release_name(digest))
+        except FileNotFoundError:
+            pass
+    root = cfg.state / 'releases'
+    if root.exists():
+        for path in root.iterdir():
+            if path.name not in kept:
+                if path.is_symlink():
+                    path.unlink()
+                elif path.is_dir():
+                    shutil.rmtree(path)
+    manifests = cfg.state / 'manifests'
+    if manifests.exists():
+        for path in manifests.iterdir():
+            if path.stem not in kept:
+                path.unlink()
+
+
+def validate_record(cfg, record):
+    if not isinstance(record, dict) or type(record.get('generation')) is not int or not isinstance(record.get('ops'), list):
+        raise ProtocolError('invalid recovery journal')
+    metadata = {cfg.state / name for name in ('inventory.json', 'active', 'last-good', 'staged')}
+    metadata.update(cfg.paths[key] for key in SUPPORTED)
+    for operation in record['ops']:
+        path = Path(operation['path'])
+        if path not in metadata and path.parent != cfg.state / 'manifests':
+            cfg.target(str(path))
+        no_symlink_ancestors(path)
+        before = operation['before']
+        if before['kind'] == 'file':
+            backup = Path(before['backup'])
+            if backup.is_absolute() or '..' in backup.parts or not backup.parts or backup.parts[0] != 'backups':
+                raise ProtocolError('invalid recovery backup path')
+            backup = cfg.state / backup
+            no_symlink_ancestors(backup)
+            if backup.is_symlink() or not backup.is_file():
+                raise ProtocolError('missing or unsafe recovery backup')
+
+
+def execute(header, bundle, cfg, result):
+    op = header['op']
+    if bundle and op in ('status', 'recover'):
+        validate_tar(bundle)
+    windows = os.name == 'nt'
+    # Reject corrupt/symlinked local metadata before following any local pointers.
+    for name in ('inventory.json', 'generation', 'pending.json', 'journal.jsonl', 'active', 'last-good', 'staged', 'recovered.json', 'releases', 'manifests', 'backups'):
+        no_symlink_ancestors(cfg.state / name)
+        if (cfg.state / name).is_symlink():
+            raise ProtocolError('symlinked receiver metadata')
+    old = inventory(cfg)
+    current_generation = storage.generation(cfg.state)
+    active = storage.read_pointer(cfg.state / 'current', windows=windows)
+    result.update(generation=current_generation, digest=active)
+    result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
+    result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
+    if op == 'status':
+        return
+    if op in ('apply', 'rollback') and header['generation'] <= current_generation:
+        raise ProtocolError('generation must be strictly increasing')
+    if op == 'recover':
+        if 'SSH_CONNECTION' in cfg.env or 'SSH_ORIGINAL_COMMAND' in cfg.env:
+            raise ProtocolError('recover forbidden over SSH')
+        if not cfg.state.exists():
+            raise ProtocolError('no local state to recover')
+        with storage.ApplyLock(cfg.state):
+            pending_path = cfg.state / 'pending.json'
+            pending = storage.read_json(pending_path)
+            recovered = storage.read_json(cfg.state / 'recovered.json', {})
+            if pending is not None or recovered.get('generation') != storage.generation(cfg.state):
+                record = pending if pending is not None else storage.last_record(cfg.state)
+                if not record:
+                    raise ProtocolError('no transaction to recover')
+                if recovered.get('id') == record['id']:
+                    pending_path.unlink(missing_ok=True)
+                else:
+                    validate_record(cfg, record)
+                    storage.undo_record(cfg.state, record, windows=windows)
+            gc_releases(cfg)
+            result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows))
+        return
+    if (cfg.state / 'pending.json').exists():
+        raise ProtocolError('unfinished transaction; run local recover')
+    members = validate_tar(bundle)
+    desired, next_inventory, operations, merged, pruned = build_plan(header['managed'], cfg, members, bundle, old)
+    digest = header['digest']
+    release = cfg.state / 'releases' / storage.release_name(digest)
+    if release.is_symlink():
+        raise ProtocolError('symlinked release')
+    # Rollback reuses locally retained content and the original signed managed manifest.
+    if op == 'rollback':
+        manifest = storage.read_json(cfg.state / 'manifests' / (storage.release_name(digest) + '.json'))
+        if not release.is_dir() or manifest != desired:
+            raise ProtocolError('rollback release is not retained or manifest differs')
+        record = storage.last_record(cfg.state)
+        recovered = storage.read_json(cfg.state / 'recovered.json', {})
+        if record:
+            validate_record(cfg, record)
+        if record and record['before_current'] == digest and recovered.get('id') != record['id']:
+            # Restore the actual before-state, including user edits preceding that apply.
+            fresh_merges = {str(item['path']): item for item in operations if item['action'] == 'merge'}
+            operations, pruned = [], []
+            for operation in record['ops']:
+                path = Path(operation['path'])
+                if cfg.state == path or cfg.state in path.parents:
+                    continue
+                fresh_merge = fresh_merges.pop(str(path), None)
+                before = operation['before']
+                if not storage.matches(path, operation['after']):
+                    if path in (cfg.paths[key] for key in SUPPORTED):
+                        if fresh_merge is not None:
+                            operations.append(fresh_merge)
+                        continue
+                    raise ProtocolError('rollback conflict: target changed since last apply')
+                if before['kind'] == 'missing':
+                    operations.append({'action': 'delete', 'path': path})
+                elif before['kind'] == 'symlink':
+                    operations.append({'action': 'symlink', 'path': path, 'target': before['target']})
+                else:
+                    operations.append({'action': 'write', 'path': path, 'content': (cfg.state / before['backup']).read_bytes(), 'mode': before['mode']})
+            operations.extend(fresh_merges.values())
+            # Inventory must describe restored ownership, including adopted legacy hooks.
+            inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)
+            if inv_op and inv_op['before']['kind'] == 'file':
+                next_inventory = json.loads((cfg.state / inv_op['before']['backup']).read_text())
+    # Acquiring creates only state/lock, after all request and plan validation above.
+    with storage.ApplyLock(cfg.state):
+        if storage.generation(cfg.state) != current_generation or storage.read_pointer(cfg.state / 'current', windows=windows) != active:
+            raise ProtocolError('state changed while planning; retry with a new generation')
+        if (cfg.state / 'pending.json').exists():
+            raise ProtocolError('unfinished transaction; run local recover')
+        # Validate/plan again under the lock so cooperating receivers cannot race snapshots.
+        if op == 'apply':
+            desired, next_inventory, operations, merged, pruned = build_plan(header['managed'], cfg, members, bundle, inventory(cfg))
+        cfg.state.chmod(0o700)
+        (cfg.state / 'releases').mkdir(exist_ok=True, mode=0o700)
+        manifest_op = {'action': 'write', 'path': cfg.state / 'manifests' / (storage.release_name(digest) + '.json'),
+                       'content': json.dumps(desired).encode()}
+        transaction = storage.Transaction(cfg.state, header,
+            operations + metadata_operations(cfg, next_inventory, digest, active) + [manifest_op], windows=windows)
+        transaction.prepare()
+        try:
+            storage.atomic_write(cfg.state / 'staged', (digest + '\n').encode())
+            if not release.exists():
+                temporary = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(cfg.state / 'releases')))
+                try:
+                    extract_tar(bundle, temporary, members)
+                    os.replace(temporary, release)
+                finally:
+                    if temporary.exists():
+                        shutil.rmtree(temporary)
+            transaction.apply()
+        except Exception:
+            if (cfg.state / 'pending.json').exists():
+                storage.undo_record(cfg.state, transaction.record, windows=windows)
+            raise
+        gc_releases(cfg)
+        result['applied'] = {'written': [str(item['path']) for item in operations if item['action'] in ('write', 'symlink')],
+                             'merged': merged, 'pruned': pruned}
+        result.update(generation=header['generation'], digest=digest)
+        result['candidates'] = candidates(cfg, set(next_inventory['files']) | set(next_inventory['symlinks']))
