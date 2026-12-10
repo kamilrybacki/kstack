@@ -1,5 +1,6 @@
 """Host profile: {"host", "home", "harnesses"}, validated strictly."""
 import json
+import ntpath
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
@@ -10,6 +11,7 @@ KEYS = {'host', 'home', 'harnesses'}
 OPTIONAL_KEYS = {'kstack_root', 'os'}
 OSES = ('posix', 'windows')
 WINDOWS_HOME = re.compile(r'[A-Za-z]:\\[^<>:"|?*\x00-\x1f\x7f]+')
+RESERVED_DEVICE = re.compile(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$')
 HOST = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$')
 # A hub host id is also a Kubernetes object name, so it must be a DNS-1123 label.
 HOST_ID = re.compile(r'^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
@@ -36,8 +38,17 @@ def check_home(home, os_name='posix'):
         return False
     if os_name == 'windows':
         # Drive-qualified only: no UNC, no \\?\ prefix, no drive-relative C:x, no stream colon.
+        # Also a canonical drive path: ntpath.normpath agrees, it has a bounded component count on
+        # top of the drive, and no component ends in a dot or space or names a reserved device.
         path = PureWindowsPath(home)
-        return bool(WINDOWS_HOME.fullmatch(home)) and path.is_absolute() and '..' not in path.parts
+        if not (WINDOWS_HOME.fullmatch(home) and path.is_absolute() and '..' not in path.parts):
+            return False
+        if '/' in home or ntpath.normpath(home) != home or len(path.parts) < 2:
+            return False
+        for part in path.parts[1:]:
+            if part.endswith('.') or part.endswith(' ') or RESERVED_DEVICE.match(part):
+                return False
+        return True
     return PurePosixPath(home).is_absolute() and '..' not in PurePosixPath(home).parts
 
 

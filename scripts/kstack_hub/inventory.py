@@ -1,7 +1,7 @@
 """Hub inventory: the allowlist of hosts and the only source of their connection facts.
 
 Shape: {"version": 1, "hosts": {"<host-id>": {"address", "port", "user", "host_key", "home",
-"harnesses"[, "kstack_root"]}}}. Unknown keys are rejected. A subscription may narrow the harnesses of a host, never
+"harnesses"[, "kstack_root", "os"]}}}. Unknown keys are rejected. A subscription may narrow the harnesses of a host, never
 its address, user, port, host key or home.
 """
 import base64

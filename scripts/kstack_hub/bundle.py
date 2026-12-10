@@ -22,9 +22,9 @@ class Bundle:
     summary: dict = field(default_factory=dict)
 
 
-def _check(fn, *args):
+def _check(fn, *args, **kwargs):
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except (protocol.ProtocolError, protocol.UnsafeTar, ValueError) as exc:
         raise HubError(f'rendered bundle rejected: {exc}') from exc
 
@@ -50,7 +50,7 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
         manifest = load_manifest(repo / 'hub/bundle.json')
         files, symlinks = collect(repo, manifest, profile['harnesses'], os_name)
         tar = build_tar(repo, [m.source for m in files + symlinks])
-        _check(protocol.validate_tar, tar)
+        _check(protocol.validate_tar, tar, windows=os_name == 'windows')
         managed = {'entries': entries,
                    'files': [{'source': m.source, 'target': m.target} for m in files],
                    'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks],

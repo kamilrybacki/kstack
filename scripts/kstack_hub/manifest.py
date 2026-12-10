@@ -140,16 +140,21 @@ def exclusive_dirs(manifest, harnesses=None, os_name='posix'):
 
 def collect(repo, manifest, harnesses=None, os_name='posix'):
     """Return (files, symlinks) as sorted Mapping lists; targets must be unique."""
+    windows = os_name == 'windows'
     result, targets = {}, set()
     for kind in ('files', 'symlinks'):
         items = []
         for mapping in manifest[kind]:
             if not _active(mapping, harnesses, os_name):
                 continue
+            if windows and kind == 'symlinks':
+                raise HubError('symlink mappings are not supported on windows')
             items.extend(_walk(repo, mapping, manifest['exclude']))
         for item in items:
-            if item.target in targets:
+            # NTFS is case-insensitive: Foo and foo name the same file, so one target would win.
+            key = item.target.casefold() if windows else item.target
+            if key in targets:
                 raise HubError('two sources map to one target: ' + item.target)
-            targets.add(item.target)
+            targets.add(key)
         result[kind] = sorted(items, key=lambda m: m.target)
     return result['files'], result['symlinks']
