@@ -610,3 +610,55 @@ def _run_host_plain(lab):
     from kstack_hub.inventory import load_inventory
     entry_ = load_inventory(lab.inventory)['main-host']
     return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])
+
+
+# --- plugins flag ------------------------------------------------------------------------------
+
+PLUGIN_MANIFEST = {
+    'version': 1,
+    'claude': {'marketplaces': {'example-market': {'repo': 'example/market'}},
+               'plugins': {'alpha@example-market': {'enabled': True, 'version': '1.2.3', 'sha': ''}}},
+}
+
+
+def _plugin_lab(lab, plugins):
+    """A host whose receiver has no claude CLI (PATH holds only ssh-keygen), so the manifest drifts."""
+    write(lab.repo / 'plugins/manifest.json', json.dumps(PLUGIN_MANIFEST).encode())
+    lab.add_host('main-host', '10.0.0.10')
+    nopath = lab.tmp / 'receiver-path'
+    nopath.mkdir()
+    (nopath / 'ssh-keygen').symlink_to(shutil.which('ssh-keygen'))
+    lab.hosts['example@10.0.0.10']['env']['PATH'] = str(nopath)
+    lab._write_shim()
+    lab.store.set_subscription('main-host', ['claude', 'pi'], plugins=plugins)
+
+
+def test_plugins_flag_off_reports_drift_but_never_pushes_again(lab):
+    _plugin_lab(lab, plugins=False)
+    first = lab.reconcile()[1]['main-host']
+    assert first['status'] == 'applied'
+    allocated = lab.store.get('main-host')['target']['generation']
+    pushes = len(lab.calls())
+    second = lab.reconcile()[1]['main-host']
+    assert second['status'] == 'in_sync' and second['generation'] == first['generation']
+    assert second['plugins_drift'], second
+    assert lab.store.get('main-host')['target']['generation'] == allocated
+    assert len(lab.calls()) == pushes + 1  # the status preflight only
+
+
+def test_plugins_flag_on_treats_plugin_drift_as_out_of_sync(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    assert first['status'] == 'applied'
+    second = lab.reconcile()[1]['main-host']
+    assert second['status'] == 'applied' and second['generation'] > first['generation']
+    assert second['plugins_drift'], second
+
+
+def test_plugins_flag_changes_the_pushed_identity(lab):
+    _plugin_lab(lab, plugins=False)
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    off = lab.store.get('main-host')['target']['identity']
+    lab.store.set_subscription('main-host', ['claude', 'pi'], plugins=True)
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    assert lab.store.get('main-host')['target']['identity'] != off

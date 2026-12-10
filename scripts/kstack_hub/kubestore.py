@@ -1,6 +1,6 @@
 """Hub generation store backed by KstackSubscription objects on a Kubernetes API server.
 
-Same contract as FileStore. Spec (harnesses, enabled, override_digest) is written to the object
+Same contract as FileStore. Spec (harnesses, enabled, plugins, override_digest) is written to the object
 itself; status (target, applied, last_error) through the /status subresource. Every write carries
 metadata.resourceVersion, so the API server does the compare-and-swap: HTTP 409 means someone else
 wrote first. With `expected` the caller gets Conflict at once; without it the store re-reads and

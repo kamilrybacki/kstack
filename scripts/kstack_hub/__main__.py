@@ -15,7 +15,7 @@ from .profile import load_profile
 from .heartbeat import fresh
 from .inventory import load_inventory
 from .push import DEFAULT_TIMEOUT
-from .reconcile import DEFAULT_OFFLINE_AFTER, HEALTHY_STATUSES, reconcile as run_reconcile
+from .reconcile import DEFAULT_OFFLINE_AFTER, HEALTHY_STATUSES, plan_host, reconcile as run_reconcile
 from .serve import run as run_serve
 from .sign import sign
 from .kubestore import KubeStore
@@ -66,7 +66,9 @@ def _parser():
     render.add_argument('--profile', required=True)
     render.add_argument('--generation', required=True, type=int)
     render.add_argument('--issued-at', required=True)
-    render.add_argument('--op', choices=('apply', 'status'), default='apply')
+    render.add_argument('--op', choices=('apply', 'status', 'plan'), default='apply')
+    render.add_argument('--plugins', action='store_true',
+                        help='render with plugin execution on (the subscription plugins flag)')
     render.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
     render.add_argument('--repo', default=str(REPO))
     render.add_argument('--out', help='output file; stdout when omitted')
@@ -74,6 +76,10 @@ def _parser():
     _push_args(rec)
     rec.add_argument('--host')
     rec.add_argument('--issued-at')
+    plan = sub.add_parser('plan', help='ask one host for its read-only plugin/settings plan')
+    _push_args(plan)
+    plan.add_argument('--host', required=True)
+    plan.add_argument('--issued-at')
     srv = sub.add_parser('serve', help='reconcile every subscription each --interval seconds until SIGTERM')
     _push_args(srv)
     srv.add_argument('--interval', type=float, default=os.environ.get('KSTACK_HUB_INTERVAL') or '300')
@@ -91,6 +97,8 @@ def _parser():
     subscribe.add_argument('--host', required=True)
     subscribe.add_argument('--harnesses', required=True, help='comma-separated harness names')
     subscribe.add_argument('--disable', action='store_true')
+    subscribe.add_argument('--plugins', action='store_true',
+                           help='let the receiver execute the plugin manifest (without it the hub only reports drift)')
     inspect = sub.add_parser('inspect', help='decode a bundle and list its header and members')
     inspect.add_argument('file')
     return parser
@@ -111,7 +119,7 @@ def _write(path, data):
 
 def render(args):
     profile = load_profile(args.profile)
-    bundle = build_bundle(args.repo, profile, args.generation, args.issued_at, args.op)
+    bundle = build_bundle(args.repo, profile, args.generation, args.issued_at, args.op, plugins=args.plugins)
     data = envelope(bundle, sign(bundle.raw, args.signing_key))
     summary = json.dumps(bundle.summary, sort_keys=True)
     if args.out:
@@ -163,6 +171,17 @@ def reconcile(args):
     return 1 if failed else 0
 
 
+def plan(args):
+    _check_push_args(args)
+    subscription = _open_store(args).get(args.host)
+    inventory = load_inventory(args.inventory)
+    if subscription is None or args.host not in inventory:
+        raise HubError(f'{args.host} needs both a subscription and an inventory entry')
+    spec = subscription['subscription']
+    _emit(plan_host(_context(args, args.issued_at), args.host, inventory[args.host], spec['harnesses'],
+                    spec.get('plugins', False)))
+
+
 def serve(args):
     if not (math.isfinite(args.interval) and args.interval > 0):
         raise HubError('interval must be positive')
@@ -200,10 +219,10 @@ def state(args):
 
 def subscribe(args):
     harnesses = [h.strip() for h in args.harnesses.split(',') if h.strip()]
-    _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable)
+    _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable, plugins=args.plugins)
 
 
-COMMANDS = {'heartbeat-check': heartbeat_check, 'render': render, 'inspect': inspect, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
+COMMANDS = {'heartbeat-check': heartbeat_check, 'render': render, 'inspect': inspect, 'plan': plan, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
 
 
 def main(argv=None):

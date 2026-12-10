@@ -80,7 +80,7 @@ def view(obj):
 
 def new_object(host):
     return {'apiVersion': API_VERSION, 'kind': KIND, 'metadata': {'name': host},
-            'spec': {'harnesses': [], 'enabled': False, 'override_digest': None},
+            'spec': {'harnesses': [], 'enabled': False, 'plugins': False, 'override_digest': None},
             'status': {key: None for key in STATUS_KEYS}}
 
 
@@ -100,13 +100,15 @@ class SubscriptionStore:
         obj = self._read(_host(host))
         return None if obj is None else view(obj)
 
-    def set_subscription(self, host, harnesses, enabled=True, expected=None):
+    def set_subscription(self, host, harnesses, enabled=True, expected=None, plugins=False):
         harnesses = _harnesses(harnesses)
         if not isinstance(enabled, bool):
             raise HubError('subscription enabled must be a boolean')
+        if not isinstance(plugins, bool):
+            raise HubError('subscription plugins must be a boolean')
 
         def change(obj):
-            obj['spec'].update(harnesses=harnesses, enabled=enabled)
+            obj['spec'].update(harnesses=harnesses, enabled=enabled, plugins=plugins)
         self._update(_host(host), change, 'spec', expected, create=True)
 
     def set_override(self, host, digest, expected=None):
