@@ -55,3 +55,15 @@ def test_authoritative_hooks_are_a_superset_of_the_live_hooks_except_the_known_g
 def test_paperclip_is_not_shipped_because_it_carries_a_site_value():
     assert not (ROOT / 'claude-home/hooks/paperclip-inbox.py').exists()
     assert not (ROOT / 'claude-home/hooks/paperclip-inbox.sh').exists()
+
+
+def test_jcodemunch_hooks_are_a_known_gap_under_the_hub_writer():
+    """claude-home.py registers jcodemunchHooks only when jcodemunch-mcp is on PATH. The hub cannot express that
+    condition and ships only the `hooks` block, so with KSTACK_PLUGINS_WRITER=hub nothing installs them.
+    lw-main has none registered today (LIVE_HOOKS), so nothing is lost there; hosts that do would lose them."""
+    managed = json.loads(build_bundle(ROOT, PROFILE, 1, '2026-01-01T00:00:00Z', plugins=True).raw)['managed']
+    keys = managed['settings']['claude']['keys']
+    assert 'jcodemunchHooks' not in keys
+    shipped = json.dumps(keys['hooks'])
+    assert 'jcodemunch-mcp' not in shipped
+    assert 'jcodemunchHooks' in json.loads((ROOT / 'claude-home/settings.json').read_text())
