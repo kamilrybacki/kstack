@@ -588,7 +588,28 @@ def pinned_by_transactions(cfg):
             if isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value):
                 releases.add(storage.release_name(value))
         identities.update(value for value in (record.get('identity'), record.get('before_identity')) if isinstance(value, str))
+        releases |= restorable_pointer_releases(cfg, record)
     return releases, identities
+
+
+def restorable_pointer_releases(cfg, record):
+    """Release names that restoring this record would put back as active or last-good."""
+    names = set()
+    for operation in record.get('ops') or []:
+        try:
+            leaf = Path(operation['path']).name
+            saved = operation['before']
+            if Path(operation['path']).parent != cfg.state or leaf not in ('active', 'last-good') or saved['kind'] != 'file':
+                continue
+            backup = Path(saved['backup'])
+            if backup.is_absolute() or '..' in backup.parts or backup.parts[:1] != ('backups',):
+                continue
+            digest = (cfg.state / backup).read_text(encoding='utf-8').strip()
+        except (KeyError, TypeError, OSError, ValueError):
+            continue
+        if re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            names.add(storage.release_name(digest))
+    return names
 
 
 def gc_releases(cfg):
@@ -615,7 +636,8 @@ def gc_releases(cfg):
     manifests = cfg.state / 'manifests'
     if manifests.exists():
         for path in manifests.iterdir():
-            if path.stem not in pinned_identities:
+            # A legacy manifest is keyed by release name and lives as long as its release.
+            if path.stem not in pinned_identities and path.stem not in kept:
                 path.unlink()
     prune_backups(cfg)
 
@@ -751,6 +773,9 @@ def execute(header, bundle, cfg, result):
     if op == 'rollback':
         identity = managed_identity(digest, header['managed'])
         manifest = storage.read_json(cfg.state / 'manifests' / (identity + '.json'))
+        if manifest is None:
+            # Records written before identity keyed manifests used the release name.
+            manifest = storage.read_json(cfg.state / 'manifests' / (storage.release_name(digest) + '.json'))
         if not release.is_dir() or manifest != desired:
             raise ProtocolError('rollback release is not retained or manifest differs')
         record = storage.last_record(cfg.state)

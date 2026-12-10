@@ -587,3 +587,34 @@ def test_cache_repair_fallback_is_restored_after_an_interruption(tmp_path, monke
     core.recover_releases(releases)
     assert (release / 'payload').read_bytes() == b'old'
     assert not [path for path in releases.iterdir() if path.name.startswith('.stale-')]
+
+
+def test_gc_pins_the_last_good_release_saved_in_a_retained_backup(client):
+    config = client.tmp / 'config' / 'kstack' / 'env'
+    config.write_text(config.read_text() + 'KSTACK_BACKUP_KEEP=1\n')
+    apply_versions(client, 3)
+    state = client.tmp / 'apply'
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    for name in ('active', 'last-good'):
+        digest = (state / name).read_text().strip()
+        assert digest and (state / 'releases' / digest.replace(':', '-')).is_dir(), name
+
+
+def test_legacy_digest_keyed_manifest_survives_gc_and_serves_rollback(client):
+    first = archive([('payload', 'file', b'version 1')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=first, managed=desired, generation=1)[0].returncode == 0
+    state = client.tmp / 'apply'
+    release_name = (state / 'active').read_text().strip().replace(':', '-')
+    keyed = next((state / 'manifests').iterdir())
+    legacy = state / 'manifests' / f'{release_name}.json'
+    keyed.rename(legacy)
+    second = archive([('payload', 'file', b'version 2')])
+    assert client(bundle=second, managed=desired, generation=2)[0].returncode == 0
+    third = archive([('payload', 'file', b'version 3')])
+    assert client(bundle=third, managed=desired, generation=3)[0].returncode == 0
+    assert legacy.exists()
+    proc, result = client('rollback', bundle=first, managed=desired, generation=4)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 1'
