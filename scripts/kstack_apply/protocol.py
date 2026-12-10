@@ -9,6 +9,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 import struct
 import subprocess
 import tarfile
@@ -121,6 +122,7 @@ def verify(raw, signature, allowed):
 
 
 _RESERVED = re.compile(r'(?i)(?:con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])')
+_WIN_ILLEGAL = re.compile(r'[<>"|?*\x01-\x1f]')
 
 
 def safe_name(name, *, windows=None):
@@ -134,7 +136,7 @@ def safe_name(name, *, windows=None):
         for part in name.split('/'):
             if part in ('', '.'):
                 continue
-            if part[-1] in '. ' or _RESERVED.fullmatch(part.split('.', 1)[0].rstrip(' ')):
+            if _WIN_ILLEGAL.search(part) or part[-1] in '. ' or _RESERVED.fullmatch(part.split('.', 1)[0].rstrip(' ')):
                 raise UnsafeTar('unsafe member path')
     return posixpath.normpath(name)
 
@@ -176,10 +178,12 @@ def validate_tar(data, *, max_members=MAX_MEMBERS, max_size=MAX_BUNDLE, windows=
                 if len(members) >= max_members or size > max_size or member.size < 0:
                     raise UnsafeTar('archive limits exceeded')
                 members[name] = member
+        folded_members = {name.casefold(): member for name, member in members.items()} if windows else None
         for name in members:
             parent = posixpath.dirname(name)
             while parent:
-                if parent in members and not members[parent].isdir():
+                ancestor = folded_members.get(parent.casefold()) if windows else members.get(parent)
+                if ancestor is not None and not ancestor.isdir():
                     raise UnsafeTar('non-directory member ancestor')
                 parent = posixpath.dirname(parent)
 
@@ -221,9 +225,11 @@ def validate_tar(data, *, max_members=MAX_MEMBERS, max_size=MAX_BUNDLE, windows=
         raise UnsafeTar('invalid tar') from exc
 
 
-def extract_tar(data, destination, members):
+def extract_tar(data, destination, members, *, windows=None):
     """Only called after validation, into a newly created private directory."""
     import os
+    if windows is None:
+        windows = os.name == 'nt'
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
         for name, member in members.items():
             target = destination / name
@@ -234,7 +240,12 @@ def extract_tar(data, destination, members):
                 with archive.extractfile(member) as source, target.open('xb') as output:
                     import shutil
                     shutil.copyfileobj(source, output)
-                target.chmod(member.mode & 0o777)
+                mode = member.mode & 0o777
+                if windows:
+                    # chmod only toggles FILE_ATTRIBUTE_READONLY on Windows; never leave a
+                    # staged release entry read-only (it must be replaceable/deletable).
+                    mode |= stat.S_IWRITE
+                target.chmod(mode)
         for name, member in members.items():
             if member.islnk() or member.issym():
                 target = destination / name
