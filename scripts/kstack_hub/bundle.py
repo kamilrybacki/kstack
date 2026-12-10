@@ -67,8 +67,11 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
     # pushed even when the tar digest is the same (hook entries, harnesses, home).
     fingerprint = 'sha256:' + hashlib.sha256(_check(protocol.canonical, {
         'host': profile['host'], 'op': op, 'digest': digest, 'managed': managed})).hexdigest()
+    # Must match kstack_apply.core.managed_identity: the receiver reports it as committed_identity.
+    identity = hashlib.sha256(json.dumps({'digest': digest, 'managed': managed}, sort_keys=True,
+                                         separators=(',', ':')).encode()).hexdigest()
     summary = {'host': profile['host'], 'op': op, 'generation': generation, 'digest': digest,
-               'fingerprint': fingerprint,
+               'fingerprint': fingerprint, 'identity': identity,
                'files': len(managed['files']), 'symlinks': len(managed['symlinks']),
                'entries': {h: len(e) for h, e in managed['entries'].items()}, 'notes': notes}
     return Bundle(raw, tar, summary)

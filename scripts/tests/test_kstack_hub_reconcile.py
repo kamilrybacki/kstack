@@ -482,3 +482,53 @@ def test_an_uncommitted_reserved_generation_is_not_recorded_as_applied(lab):
     _, results = lab.reconcile()
     assert results['main-host']['status'] == 'in_sync' and results['main-host']['generation'] == 1
     assert lab.store.get('main-host')['applied']['generation'] == 1
+
+
+# --- committed identity ----------------------------------------------------------------------
+
+def _ctx(lab):
+    return {'repo': lab.repo, 'issued_at': ISSUED, 'source_sha': SHA, 'signing_key': lab.signing_key,
+            'ssh_key': lab.ssh_key, 'env': lab.env, 'timeout': 20}
+
+
+def _run_host(lab, monkeypatch, identity=None, from_call=0):
+    """reconcile_host in process, with replies rewritten to carry a different committed identity."""
+    from kstack_hub import reconcile as hubreconcile
+    from kstack_hub.inventory import load_inventory
+    real, seen = hubreconcile.push, []
+
+    def tampered(*args, **kwargs):
+        result = real(*args, **kwargs)
+        seen.append(result)
+        if identity is not None and len(seen) > from_call and result.reply and 'committed_identity' in result.reply:
+            result.reply['committed_identity'] = identity
+        return result
+    monkeypatch.setattr(hubreconcile, 'push', tampered)
+    entry_ = load_inventory(lab.inventory)['main-host']
+    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])
+
+
+def test_matching_identity_is_in_sync(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10')
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    assert _run_host(lab, monkeypatch)['status'] == 'in_sync'
+
+
+def test_a_different_committed_identity_is_not_in_sync(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10')
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    outcome = _run_host(lab, monkeypatch, identity='f' * 64)
+    assert outcome['status'] == 'applied' and outcome['generation'] == 2
+
+
+def test_lost_ack_with_a_different_committed_identity_is_not_applied(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'lost_ack', 'normal'])
+    outcome = _run_host(lab, monkeypatch, identity='f' * 64, from_call=1)
+    assert outcome['status'] == 'rejected' and outcome['error']['code'] == 'not_applied'
+    assert lab.store.get('main-host')['applied'] is None
+
+
+def test_lost_ack_with_the_matching_identity_is_applied(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'lost_ack', 'normal'])
+    outcome = _run_host(lab, monkeypatch)
+    assert outcome['status'] == 'applied' and outcome['generation'] == 1
