@@ -88,7 +88,7 @@ def pair(tmp_path):
     return releases, release, temporary
 
 
-def test_exchange_io_error_does_not_fall_back_and_keeps_the_old_release(tmp_path, monkeypatch):
+def test_exchange_io_error_keeps_the_old_release(tmp_path, monkeypatch):
     from kstack_apply import core
     releases, release, temporary = pair(tmp_path)
     monkeypatch.setattr(core, 'exchange_directories',
@@ -99,25 +99,17 @@ def test_exchange_io_error_does_not_fall_back_and_keeps_the_old_release(tmp_path
     assert not list(releases.glob('.stale-*'))
 
 
-def test_fallback_failure_restores_the_old_release_and_never_hides_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize('number', [errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP])
+def test_unsupported_exchange_refuses_the_repair_and_keeps_the_old_release(tmp_path, monkeypatch, number):
     from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
     releases, release, temporary = pair(tmp_path)
     monkeypatch.setattr(core, 'exchange_directories',
-                        lambda *a: (_ for _ in ()).throw(OSError(errno.ENOSYS, 'no')))
-    real = core.os.replace
-    calls = []
-
-    def flaky(source, target):
-        calls.append((str(source), str(target)))
-        if str(source) == str(temporary):
-            assert release.exists() is False  # parked; must be restored below
-            raise OSError(errno.EIO, 'second rename failed')
-        return real(source, target)
-
-    monkeypatch.setattr(core.os, 'replace', flaky)
-    with pytest.raises(OSError):
+                        lambda *a: (_ for _ in ()).throw(OSError(number, 'no')))
+    with pytest.raises(ProtocolError):
         core.replace_release(release, temporary, releases)
     assert (release / 'payload').read_bytes() == b'old'
+    assert (temporary / 'payload').read_bytes() == b'new'
     assert not list(releases.glob('.stale-*'))
 
 

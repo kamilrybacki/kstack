@@ -219,12 +219,11 @@ re-applies the same digest does not move `last-good`. A cached release is verifi
 against its digest and repaired from the bundle when it is damaged. A special file
 (FIFO, device, socket) inside the cache counts as damage and is never opened in
 blocking mode. A repaired cache is built beside the old one and swapped in with an
-atomic directory exchange (`renameat2`), so active links never dangle. The
-receiver falls back to a two-step rename only when the exchange is unsupported
-(`ENOSYS`, `EINVAL` or `EOPNOTSUPP`); any other error, such as an I/O error,
-fails the publish. If the fallback fails, the previous release is renamed back
-before the failure is reported, so the active release never stays parked. An
-interrupted swap is cleaned up by the next run. Releases that a retained pointer
+atomic directory exchange (`renameat2` with `RENAME_EXCHANGE`), so active links never
+dangle. There is no non-atomic fallback: clients must be Linux with `renameat2`. When
+the exchange is unsupported (`ENOSYS`, `EINVAL` or `EOPNOTSUPP`) or fails for any other
+reason, the repair is refused, the old release stays intact and an error is reported.
+A parked release left by an older receiver is restored by the next run. Releases that a retained pointer
 (`active`, `last-good`, `staged`) or a retained transaction can still restore are
 pinned against garbage collection, and a legacy manifest keyed by the release name
 is kept while its release lives and is used as a rollback fallback.

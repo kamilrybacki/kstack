@@ -440,32 +440,21 @@ UNSUPPORTED_EXCHANGE = (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP)
 
 
 def replace_release(release, temporary, releases):
-    """Publish `temporary` as `release` so the release path never disappears.
+    """Publish `temporary` as `release` with one atomic exchange; the release path never disappears.
 
-    Preferred: one atomic exchange. Fallback: park the old tree under a name that
-    records the release, so recover_releases() can put it back after an interruption.
+    There is no non-atomic fallback. When the exchange is unsupported or fails, the repair is refused
+    and the old release stays in place.
     """
-    release, temporary, releases = Path(release), Path(temporary), Path(releases)
     try:
-        exchange_directories(temporary, release)
-        return
+        exchange_directories(Path(temporary), Path(release))
     except OSError as exc:
-        if exc.errno not in UNSUPPORTED_EXCHANGE:
-            raise
-    stale = releases / (STALE_PREFIX + release.name)
-    if stale.exists():
-        shutil.rmtree(stale)
-    os.replace(release, stale)
-    try:
-        os.replace(temporary, release)
-    except BaseException:
-        os.replace(stale, release)
+        if exc.errno in UNSUPPORTED_EXCHANGE:
+            raise ProtocolError('atomic release exchange (renameat2 RENAME_EXCHANGE) is required; repair refused') from exc
         raise
-    shutil.rmtree(stale, ignore_errors=True)
 
 
 def recover_releases(releases):
-    """Restore a release that an interrupted fallback swap parked, and drop finished leftovers."""
+    """Restore a release that an older receiver's interrupted swap parked, and drop finished leftovers."""
     releases = Path(releases)
     if safefs.kind(releases) != 'dir':
         return

@@ -652,26 +652,10 @@ def test_cache_repair_exchanges_atomically_and_survives_an_interruption(tmp_path
     shutil.rmtree(temporary)
 
 
-def test_cache_repair_fallback_is_restored_after_an_interruption(tmp_path, monkeypatch):
+def test_leftover_parked_release_from_an_older_receiver_is_restored(tmp_path):
     from kstack_apply import core
     releases, release, temporary = _release_pair(tmp_path)
-
-    def unsupported(first, second):
-        raise OSError(errno.ENOSYS, 'no renameat2')
-    monkeypatch.setattr(core, 'exchange_directories', unsupported)
-    real, calls = core.os.replace, []
-
-    def replace(source, target, *args, **kwargs):
-        calls.append(source)
-        if len(calls) == 2:
-            raise KeyboardInterrupt()
-        return real(source, target, *args, **kwargs)
-    monkeypatch.setattr(core.os, 'replace', replace)
-    with pytest.raises(KeyboardInterrupt):
-        core.replace_release(release, temporary, releases)
-    monkeypatch.setattr(core.os, 'replace', real)
-    # The fallback now restores the parked release itself, so no run ever sees it missing.
-    assert (release / 'payload').read_bytes() == b'old'
+    release.rename(releases / '.stale-sha256-aa')
     core.recover_releases(releases)
     assert (release / 'payload').read_bytes() == b'old'
     assert not [path for path in releases.iterdir() if path.name.startswith('.stale-')]
