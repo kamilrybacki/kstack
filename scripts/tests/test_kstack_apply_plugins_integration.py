@@ -219,3 +219,70 @@ def test_keys_mode_validation(client, settings):
 def test_status_op_still_accepted_with_plugins_header(client):
     proc, result = client('status', managed=desired(plugins()))
     assert proc.returncode == 0, result
+
+
+# ---- status reports plugin drift from the committed manifest ----
+
+CLAUDE_ONLY = {'version': 1, 'claude': {'marketplaces': {'mkt': {'repo': 'example/mkt'}},
+                                        'plugins': {'a@mkt': {'enabled': True, 'version': '1.0.0', 'sha': ''}}}}
+
+
+def seed_live_claude(client):
+    root = client.home / '.claude'
+    (root / 'plugins').mkdir(parents=True, exist_ok=True)
+    (root / 'plugins/installed_plugins.json').write_text(json.dumps(
+        {'version': 2, 'plugins': {'a@mkt': [{'scope': 'user', 'version': '1.0.0'}]}}))
+    (root / 'plugins/known_marketplaces.json').write_text(json.dumps(
+        {'mkt': {'source': {'source': 'github', 'repo': 'example/mkt'}}}))
+    (root / 'settings.json').write_text(json.dumps({'enabledPlugins': {'a@mkt': True}}))
+
+
+def test_status_without_committed_plugins_has_no_drift(client):
+    env, _ = stubs(client)
+    proc, result = client('status', extra_env=env)
+    assert proc.returncode == 0, result
+    assert result['plugins_drift'] == [] and result['plugins_execute'] is None
+
+
+def test_status_after_apply_without_plugins_has_no_drift(client):
+    env, _ = stubs(client)
+    assert client(managed=desired(), extra_env=env)[0].returncode == 0
+    proc, result = client('status', extra_env=env)
+    assert result['plugins_drift'] == [] and result['plugins_execute'] is None
+
+
+def test_status_reports_pending_steps_for_unconverged_host(client):
+    env, log = stubs(client, failing=('claude',))
+    assert client(managed=desired(plugins()), extra_env=env)[0].returncode == 0
+    before = lines(log)
+    proc, result = client('status', extra_env=env)
+    assert proc.returncode == 0, result
+    assert result['plugins_execute'] is True
+    assert {item['kind'] for item in result['plugins_drift']} >= {'pending_step'}
+    assert lines(log) == before  # status runs nothing
+
+
+def test_status_is_clean_once_live_state_matches_manifest(client):
+    env, _ = stubs(client)
+    managed = desired(plugins(manifest=CLAUDE_ONLY))
+    assert client(managed=managed, extra_env=env)[0].returncode == 0
+    seed_live_claude(client)
+    proc, result = client('status', extra_env=env)
+    assert result['plugins_drift'] == [], result
+
+
+def test_status_reports_missing_cli_as_drift(client):
+    env, _ = stubs(client)
+    assert client(managed=desired(plugins(manifest=CLAUDE_ONLY)), extra_env=env)[0].returncode == 0
+    seed_live_claude(client)
+    bare, _ = stubs(client, names=())
+    (client.tmp / 'stubs' / 'claude').unlink()
+    proc, result = client('status', extra_env=bare)
+    assert {item['kind'] for item in result['plugins_drift']} == {'cli_missing'}
+
+
+def test_status_reports_execute_false_flag(client):
+    env, _ = stubs(client)
+    assert client(managed=desired(plugins(execute=False, manifest=CLAUDE_ONLY)), extra_env=env)[0].returncode == 0
+    proc, result = client('status', extra_env=env)
+    assert result['plugins_execute'] is False and result['plugins_drift']

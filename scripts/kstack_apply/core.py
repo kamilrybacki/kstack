@@ -921,6 +921,32 @@ def run_plugins(cfg, plugins, windows):
                            'detail': type(error).__name__}]}
 
 
+def committed_plugins(cfg, committed):
+    """The ``managed.plugins`` block of the last committed generation (status headers carry no managed)."""
+    identity = committed.get('identity') if committed else None
+    if not identity:
+        return None
+    stored = storage.read_json(cfg.state / 'manifests' / (identity + '.json'))
+    plugins = stored.get('plugins') if isinstance(stored, dict) else None
+    try:
+        return plugin_sync.check_plugins(plugins) if plugins is not None else None
+    except ProtocolError:
+        return None
+
+
+def plugins_status(cfg, committed, windows):
+    """Read-only plugin drift against the committed manifest: runs no CLI and never writes state."""
+    plugins = committed_plugins(cfg, committed)
+    if plugins is None:
+        return {'plugins_drift': [], 'plugins_execute': None}
+    try:
+        plan, _, _, _ = plugin_sync.make_plan(plugins, cfg.home, env=cfg.env, windows=windows, state_dir=cfg.state)
+    except Exception as error:  # noqa: BLE001 - status must still answer; an unreadable host counts as drift
+        drift = [{'harness': 'all', 'kind': 'step_failed', 'target': 'status', 'detail': type(error).__name__}]
+        return {'plugins_drift': drift, 'plugins_execute': plugins['execute']}
+    return {'plugins_drift': plugin_sync.pending_drift(plan), 'plugins_execute': plugins['execute']}
+
+
 def keys_report(cfg, settings):
     """Which allowlisted settings keys an apply would replace, and which hook commands it would drop."""
     report = {}
@@ -971,6 +997,7 @@ def execute(header, bundle, cfg, result):
     if op == 'status':
         result['drift'], result['incomplete'], unchecked = drift_scan(cfg, old, active)
         result['drift_complete'], result['drift_unchecked'] = not result['incomplete'], unchecked
+        result.update(plugins_status(cfg, last_committed, windows))
         return
     if op in ('apply', 'rollback') and header['generation'] <= current_generation:
         raise ProtocolError('generation must be strictly increasing')
