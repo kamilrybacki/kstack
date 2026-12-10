@@ -5,6 +5,9 @@ import sys
 
 import pytest
 
+if sys.platform == 'win32':
+    pytest.skip('hub server (store locking) uses fcntl and runs in a Linux container', allow_module_level=True)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from kstack_hub import HubError  # noqa: E402

@@ -234,8 +234,10 @@ POSIX uses nonblocking `flock`; Windows uses an exclusive lockfile. Stale Window
 locks are reclaimed only for a demonstrably dead PID, while a separate OS advisory
 guard serializes stale checks and acquisition. Malformed/unverifiable locks fail
 closed. Pointer replacement is an atomic symlink rename on POSIX or atomic digest
-file replacement on Windows. The tests inject both pointer/lock modes on POSIX;
-actual Windows filesystem integration still needs a Windows runner.
+file replacement on Windows. The tests inject both pointer/lock modes on POSIX and run
+the Windows path rules through injectable `windows=` flags; the Windows CI job runs the
+same suite natively. Behaviour that needs a real Windows laptop is listed under
+"Windows hosts" below.
 
 After commit the receiver keeps the active, last-good and staged releases and
 manifests, plus every release and manifest referenced by a retained or pending
@@ -294,6 +296,72 @@ plain files only, one unlink through the parent descriptor. A directory found at
 a manifest path is foreign: it is left alone and its path is reported as
 `unexpected_manifest_dirs` in the recover result. Recursive deletion applies
 only to the release and backup trees.
+
+## Windows hosts
+
+Phase 6b. Python stdlib only, same protocol, different filesystem and process rules.
+
+Install with `scripts/install-kstack-receiver.ps1` (PowerShell 5.1, `-WhatIf` supported,
+idempotent). It copies the receiver to `%LOCALAPPDATA%\kstack\receiver\<version>`, writes
+a stable launcher `%LOCALAPPDATA%\kstack\receiver\kstack-apply.cmd`, writes the
+allowed-signers file (principal `kstack-hub`) from the hub public key, and prints the
+`authorized_keys` line. The launcher sets `HOME` from `%USERPROFILE%` when it is unset
+(the receiver requires an explicit absolute `HOME`), sets `KSTACK_APPLY_ALLOWED_SIGNERS`
+and `KSTACK_HOST_ID` unless the process environment already defines them (process
+environment wins over the env file), and runs a real Python found with `py -3`
+or an absolute `python.exe`. The Microsoft Store stub under
+`%LOCALAPPDATA%\Microsoft\WindowsApps` is rejected because it only opens the Store.
+
+Remote command and keys. The Windows OpenSSH default shell is `cmd.exe`, so the hub
+sends no remote command and the forced command does the work:
+
+    command="C:\Users\example\AppData\Local\kstack\receiver\kstack-apply.cmd",restrict ssh-ed25519 AAAA... kstack-hub
+
+`restrict` disables pty, forwarding and agent use. For an account in the Administrators
+group, sshd reads `C:\ProgramData\ssh\administrators_authorized_keys`; its ACL must
+grant only SYSTEM and Administrators (sshd ignores it otherwise). That holds unless
+`sshd_config` changed the `Match Group administrators` block. For a standard account use
+`%USERPROFILE%\.ssh\authorized_keys` instead. The installer prints which file applies
+but never edits either, because that is a privilege decision for the operator.
+
+Differences from POSIX:
+
+- No symlinks. The stable launcher plus the `current` digest pointer file (replaced with
+  `os.replace`) stand in for them. A bundle with symlink or hard link tar members is
+  refused on Windows, which also means no reparse points are ever created.
+- Tar member names and managed targets are checked with Windows semantics in addition to
+  the POSIX rules: no backslash, drive letter (`C:`, `C:x`), `\\?\` or UNC prefix,
+  alternate data stream (`name:stream`), device names (CON, PRN, AUX, NUL, CONIN$,
+  CONOUT$, COM1-9, LPT1-9, with or without an extension) and no component ending in a
+  dot or space. Spaces inside a name and Unicode are fine.
+- `os.replace`, unlink, rmdir and rmtree retry on winerror 5, 32 and 33 (access denied,
+  sharing violation, lock violation) with bounded backoff (about 1.5 s in total), so a
+  virus scanner or indexer holding a file briefly does not fail the apply. A file that
+  stays locked fails the transaction before the journal commit and the normal rollback
+  runs.
+- `ssh-keygen` is `%SystemRoot%\System32\OpenSSH\ssh-keygen.exe`, never found through
+  `PATH`. A missing binary is a clean protocol error.
+- Descriptor-based no-follow walking (`safefs`) is POSIX only; Windows uses path-based
+  operations with the checks above.
+- The repair path `replace_release` needs Linux `renameat2(RENAME_EXCHANGE)` and is
+  refused on Windows with a clear error. Normal apply, recover and rollback do not use it.
+- Hook commands render as PowerShell `-EncodedCommand` (UTF-16LE base64). The hub renders
+  `$HOME/...` tokens with the host's `home` and backslash separators when the inventory
+  entry has `"os": "windows"`.
+
+Hub side. The inventory entry takes an optional `os` key, `"posix"` (default) or
+`"windows"`. A windows `home` must be drive-qualified and absolute (`C:\Users\example`);
+UNC, `\\?\`, drive-relative and `..` are rejected. Mappings in `hub/bundle.json` may carry
+`"os": "posix"`; those (the bash hooks in `claude-home/hooks`) are omitted for windows
+hosts because they need `/bin/bash`. Hub-rendered commands are hook entries only; the hub
+renders no statusline or MCP stdio command today.
+
+Needs a real Windows laptop to verify: sshd forced command and `restrict` end to end with
+stdin binary-clean (no CRLF translation of the envelope through `cmd.exe`); the
+administrators_authorized_keys ACL; the launcher under the Store-stub PATH; a Windows
+Defender or indexer lock hitting the retry path; a hub-rendered hook running
+under PowerShell; Developer Mode off and non-admin account behaviour; long paths over
+260 characters; case-insensitive name collisions between two targets.
 
 ## Operations
 

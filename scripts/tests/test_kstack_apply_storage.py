@@ -35,7 +35,8 @@ def test_pointer_swap_modes(isolated, windows):
     assert not list(isolated.glob('*.tmp*'))
 
 
-@pytest.mark.parametrize('windows', [False, True])
+@pytest.mark.parametrize('windows', [
+    pytest.param(False, marks=pytest.mark.skipif(os.name == 'nt', reason='POSIX lock uses fcntl')), True])
 def test_lock_contention_is_clean(isolated, windows):
     from kstack_apply.storage import ApplyLock
     with ApplyLock(isolated, windows=windows):

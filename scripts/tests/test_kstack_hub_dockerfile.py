@@ -9,6 +9,9 @@ import sys
 
 import pytest
 
+if sys.platform == 'win32':
+    pytest.skip('kstack-hub CLI imports its store, which uses fcntl and runs in a Linux container', allow_module_level=True)
+
 ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = ROOT / 'hub/Dockerfile'
 

@@ -1,22 +1,21 @@
 """Hub inventory: the allowlist of hosts and the only source of their connection facts.
 
 Shape: {"version": 1, "hosts": {"<host-id>": {"address", "port", "user", "host_key", "home",
-"harnesses"[, "kstack_root"]}}}. Unknown keys are rejected. A subscription may narrow the harnesses of a host, never
+"harnesses"[, "kstack_root", "os"]}}}. Unknown keys are rejected. A subscription may narrow the harnesses of a host, never
 its address, user, port, host key or home.
 """
 import base64
 import binascii
 import ipaddress
 import json
-from pathlib import PurePosixPath
 import re
 import struct
 
 from . import HubError
-from .profile import HARNESSES, check_host_id, validate_profile
+from .profile import HARNESSES, check_home, check_host_id, check_os, validate_profile
 
 ENTRY_KEYS = {'address', 'port', 'user', 'host_key', 'home', 'harnesses'}
-OPTIONAL_ENTRY_KEYS = {'kstack_root'}
+OPTIONAL_ENTRY_KEYS = {'kstack_root', 'os'}
 LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
 HOSTNAME = re.compile(rf'{LABEL}(?:\.{LABEL})*')
 USER = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,31}')
@@ -49,9 +48,8 @@ def _user(value):
     return value
 
 
-def _home(value, name='home'):
-    if (not isinstance(value, str) or not PurePosixPath(value).is_absolute()
-            or '..' in PurePosixPath(value).parts or any(ord(c) < 32 or c == '\x7f' for c in value)):
+def _home(value, os_name='posix', name='home'):
+    if not check_home(value, os_name):
         raise HubError(f'inventory {name} must be an absolute path')
     return value
 
@@ -83,12 +81,13 @@ def _entry(host_id, entry):
     if not isinstance(entry, dict) or not ENTRY_KEYS <= set(entry) or set(entry) - ENTRY_KEYS - OPTIONAL_ENTRY_KEYS:
         raise HubError(f'inventory host {host_id} must have the keys ' + ', '.join(sorted(ENTRY_KEYS))
                        + ' and optionally ' + ', '.join(sorted(OPTIONAL_ENTRY_KEYS)))
+    os_name = check_os(entry.get('os', 'posix'))
     clean = {'address': _address(entry['address']), 'port': _port(entry['port']), 'user': _user(entry['user']),
-            'host_key': _host_key(entry['host_key']), 'home': _home(entry['home']),
+            'host_key': _host_key(entry['host_key']), 'home': _home(entry['home'], os_name),
             'harnesses': _harnesses(entry['harnesses'])}
     if 'kstack_root' in entry:
-        clean['kstack_root'] = _home(entry['kstack_root'], 'kstack_root')
-    return clean
+        clean['kstack_root'] = _home(entry['kstack_root'], os_name, 'kstack_root')
+    return {**clean, 'os': os_name} if os_name != 'posix' else clean
 
 
 def validate_inventory(data):
@@ -124,6 +123,8 @@ def profile_for(host_id, entry, harnesses=None):
     profile = {'host': host_id, 'home': entry['home'], 'harnesses': list(harnesses)}
     if 'kstack_root' in entry:
         profile['kstack_root'] = entry['kstack_root']
+    if entry.get('os', 'posix') != 'posix':
+        profile['os'] = entry['os']
     return validate_profile(profile)
 
 

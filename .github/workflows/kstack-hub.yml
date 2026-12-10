@@ -11,6 +11,8 @@ on:
       - 'scripts/kstack_apply/**'
       - 'hooks/**'
       - 'pi/**'
+      - 'scripts/install-kstack-receiver.ps1'
+      - 'scripts/tests/**'
       - '.github/workflows/kstack-hub.yml'
   pull_request:
     paths:
@@ -19,6 +21,8 @@ on:
       - 'scripts/kstack_apply/**'
       - 'hooks/**'
       - 'pi/**'
+      - 'scripts/install-kstack-receiver.ps1'
+      - 'scripts/tests/**'
       - '.github/workflows/kstack-hub.yml'
   workflow_dispatch:
 
@@ -35,6 +39,31 @@ jobs:
           python-version: '3.12'
       - run: pip install pytest
       - run: python -m pytest -q jev/tests scripts/tests
+
+  # Receiver and hub on Windows. The image does not wait for this job: it is
+  # a linux/amd64+arm64 container, so a Windows-only failure must not block
+  # publishing it. Failures still show as a red check on the PR.
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: python -m pytest -q scripts/tests
+      - name: Installer -WhatIf
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'kstack-whatif'
+          ./scripts/install-kstack-receiver.ps1 -HubPublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample' -PushPublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePushExamplePushExamplePushExamplePu' -HostId main-host -InstallRoot $root -WhatIf
+          if (Test-Path $root) { throw 'WhatIf created files' }
+      - name: Installer -WhatIf (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'kstack-whatif'
+          ./scripts/install-kstack-receiver.ps1 -HubPublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample' -PushPublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePushExamplePushExamplePushExamplePu' -HostId main-host -InstallRoot $root -WhatIf
+          if (Test-Path $root) { throw 'WhatIf created files' }
 
   image:
     needs: test

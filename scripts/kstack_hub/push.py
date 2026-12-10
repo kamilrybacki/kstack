@@ -1,9 +1,15 @@
-"""SSH push of one signed envelope to one inventory host, and classification of the reply.
+r"""SSH push of one signed envelope to one inventory host, and classification of the reply.
 
 The hub runs `ssh` (resolved from PATH) with a fixed option list and no remote command: the
 receiver's authorized_keys entry forces `kstack-apply`. The host key is pinned through a temporary
-known_hosts file built from the inventory. The client key is passed by path and never read here.
-The envelope goes to ssh's stdin and is never logged.
+known_hosts file built from the inventory.
+
+Windows hosts: the Windows OpenSSH default shell is cmd.exe, so there is still no remote command; the
+forced `command="...kstack-apply.cmd",restrict` entry lives in
+C:\ProgramData\ssh\administrators_authorized_keys for administrators (ACL SYSTEM and Administrators
+only) or %USERPROFILE%\.ssh\authorized_keys otherwise. See kstack_apply/PROTOCOL.md, "Windows hosts".
+
+The client key is passed by path and never read here. The envelope goes to ssh's stdin and is never logged.
 """
 from dataclasses import dataclass
 import json

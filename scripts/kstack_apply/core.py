@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 
-from . import safefs, storage
+from . import fsretry, safefs, storage
 from .merge import SUPPORTED, MARKER, merge_settings, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
@@ -54,8 +54,9 @@ EXCLUSIVE_ALLOWED_HOME_ROOTS = (
 
 
 class Config:
-    def __init__(self, env):
+    def __init__(self, env, *, windows=None):
         self.env = env
+        self.windows = os.name == 'nt' if windows is None else windows
         if not env.get('HOME') or not Path(env['HOME']).is_absolute():
             raise ProtocolError('an absolute HOME is required')
         self.home = Path(env['HOME'])
@@ -95,6 +96,11 @@ class Config:
     def target(self, raw):
         if not isinstance(raw, str) or not raw or '\x00' in raw or '..' in Path(raw).parts:
             raise ProtocolError('invalid install target')
+        if self.windows:
+            anchor = Path(raw).anchor
+            for part in Path(raw).parts:
+                if part and part != anchor:
+                    safe_name(part, windows=True)
         path = Path(os.path.abspath(self.home / raw))
         roots = (self.home, self.config_home, self.state_home)
         if not any(path != root and root in path.parents for root in roots):
@@ -182,6 +188,8 @@ def check_managed(managed, cfg, members):
         raise ProtocolError('managed must contain files, entries and symlinks')
     if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
         raise ProtocolError('managed files and symlinks must be arrays')
+    if getattr(cfg, 'windows', os.name == 'nt') and managed['symlinks']:
+        raise ProtocolError('symlinks are not supported on windows')
     harnesses = managed.get('harnesses', [])
     if not isinstance(harnesses, list) or not all(isinstance(h, str) and h for h in harnesses):
         raise ProtocolError('managed harnesses must be an array of names')
@@ -546,16 +554,19 @@ def release_referent(release, source, hops=16):
     return None
 
 
-def compare_files(owned, expected, remaining, chunk=CHUNK):
+def compare_files(owned, expected, remaining, chunk=CHUNK, *, windows=None):
     """Compare two files through open handles. Return (verdict, bytes_used); verdict is same, different or over.
 
     The kinds, modes and sizes come from fstat on the handles, and the byte budget is enforced while reading.
+    On Windows the mode bits are synthetic (chmod only toggles read-only), so they are not compared.
     """
+    if windows is None:
+        windows = os.name == 'nt'
     with open_regular(owned) as one, open_regular(expected) as two:
         left, right = os.fstat(one.fileno()), os.fstat(two.fileno())
         if not (stat.S_ISREG(left.st_mode) and stat.S_ISREG(right.st_mode)):
             return 'different', 0
-        if (left.st_mode & 0o777) != (right.st_mode & 0o777):
+        if not windows and (left.st_mode & 0o777) != (right.st_mode & 0o777):
             return 'different', 0
         if left.st_size != right.st_size:
             return 'different', 0
@@ -598,6 +609,7 @@ def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
         return [str(release)], False, []
     found, incomplete, unchecked, exhausted = [], False, [], False
     entries, spent = [limit], 0
+    windows = getattr(cfg, 'windows', os.name == 'nt')
     for item in manifest.get('files', []):
         entries[0] -= 1
         if entries[0] < 0 or exhausted:
@@ -610,7 +622,7 @@ def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             if source is None:
                 found.append(str(path))
                 continue
-            verdict, used = compare_files(path, source, byte_limit - spent)
+            verdict, used = compare_files(path, source, byte_limit - spent, windows=windows)
             spent += used
             if verdict == 'over':
                 incomplete = exhausted = True
@@ -1002,12 +1014,12 @@ def execute(header, bundle, cfg, result):
             try:
                 extract_tar(bundle, temporary, members)
                 if not release.exists():
-                    os.replace(temporary, release)
+                    fsretry.replace(temporary, release)
                 elif not trees_equal(release, temporary):
                     replace_release(release, temporary, cfg.state / 'releases')
             finally:
                 if temporary.exists():
-                    shutil.rmtree(temporary)
+                    fsretry.rmtree(temporary)
             transaction.apply()
         except Exception:
             # A journaled record may not be durable yet (the directory fsync can fail after the

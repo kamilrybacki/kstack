@@ -9,6 +9,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client  # noqa: F401  (client is a fixture)
 from test_kstack_apply_authoritative import managed, status
 from test_kstack_apply_fixes3 import config
+import os
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
 
 
 def manifest_with(target, mode='file'):

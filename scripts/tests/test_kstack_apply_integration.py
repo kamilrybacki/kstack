@@ -12,6 +12,8 @@ import tarfile
 
 import pytest
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
+
 ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture

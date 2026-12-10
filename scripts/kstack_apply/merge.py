@@ -19,9 +19,16 @@ def render_command(entry, *, windows=False):
     if windows:
         # cmd.exe quoting cannot safely represent arbitrary shell metacharacters.
         # A PowerShell encoded literal argv script works through cmd.exe as well.
-        literal = lambda text: "'" + text.replace("'", "''") + "'"
-        script = '& ' + ' '.join(literal(value) for value in argv)
-        script += '; exit 0' if entry.get('fail_open') else '; exit $LASTEXITCODE'
+        # PowerShell treats the smart-quote characters as quote characters too, so every
+        # one of them (not just ') must be doubled inside a single-quoted literal.
+        quotes = "'\u2018\u2019\u201a\u201b"
+        literal = lambda text: "'" + ''.join(char * 2 if char in quotes else char for char in text) + "'"
+        script = '$global:LASTEXITCODE = $null; & ' + ' '.join(literal(value) for value in argv)
+        if entry.get('fail_open'):
+            script += '; exit 0'
+        else:
+            # A program that never launched leaves $LASTEXITCODE null; fail closed on that.
+            script += '; if ($null -eq $LASTEXITCODE) { exit 1 } else { exit $LASTEXITCODE }'
         return 'powershell.exe -NoProfile -NonInteractive -EncodedCommand ' + base64.b64encode(script.encode('utf-16le')).decode('ascii')
     command = shlex.join(argv)
     return command + ' || :' if entry.get('fail_open') else command
