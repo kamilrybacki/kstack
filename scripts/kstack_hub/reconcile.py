@@ -4,20 +4,29 @@ Per host: signed status preflight, render, in_sync check, then allocate a fresh 
 push and record. A generation is never resent: every push attempt allocates a new one, floored at
 the host's reported high-water mark. A lost or unreadable reply is resolved by a status probe.
 """
+from datetime import datetime, timezone
+
 from .bundle import build_bundle, envelope
 from .inventory import profile_for
-from .push import DEFAULT_TIMEOUT, classify, push
+from .push import DEFAULT_TIMEOUT, classify, classify_transport, push
 from .sign import sign
 from . import HubError
 from .store import ERROR_CODE, MAX_DRIFT
 
 OK_STATUSES = ('applied', 'in_sync')
+# An offline host stays healthy until its last contact is older than ctx['offline_after'] seconds.
+HEALTHY_STATUSES = OK_STATUSES + ('offline',)
+DEFAULT_OFFLINE_AFTER = 7 * 24 * 3600
 
 
 class HostError(HubError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+class HostOffline(HostError):
+    """The host could not be reached at the network level (not an auth or host-key failure)."""
 
 
 def _signed(bundle, signing_key):
@@ -35,16 +44,37 @@ def _valid_status(result, host_id):
             and type(reply.get('generation')) is int and reply['generation'] >= 0)
 
 
-def _preflight(ctx, host_id, entry, profile):
+def _preflight(ctx, store, host_id, entry, profile):
     result = _status(ctx, host_id, entry, profile)
     if not _valid_status(result, host_id):
+        message = f'preflight failed ({result.transport or "invalid reply"})'
+        if result.reply is None and classify_transport(result) == 'offline':
+            raise HostOffline('offline', message)
+        # Any other failure is still an attempt: first_seen starts the offline clock here, so a host
+        # that first fails on auth or a signature does not get a fresh grace period later.
         if result.reply is not None and result.reply['ok'] is False:
-            raise HostError('preflight_rejected', _error_message(result.reply))
-        raise HostError('unreachable', f'preflight failed ({result.transport or "invalid reply"})')
+            code, message = 'preflight_rejected', _error_message(result.reply)
+        else:
+            code = 'unreachable'
+        raise HostError(code, _note_attempt(store, host_id, message))
+    store.record_contact(host_id, reached=True)
     home = (result.reply.get('preflight') or {}).get('home')
     if home != entry['home']:
         raise HostError('home_mismatch', 'the host reports a different home than the inventory')
     return result.reply
+
+
+def _note_attempt(store, host_id, message):
+    """Record a failed attempt; written only until first_seen is set, so a failing host costs no
+    store write per cycle. last_contact is left alone: it moves only on success. A store failure
+    here is folded into the host's own error message instead of replacing it."""
+    try:
+        state = store.get(host_id)
+        if state is None or state.get('first_seen') is None:
+            store.record_contact(host_id, reached=False)
+    except (HubError, OSError, ValueError) as err:
+        return f'{message}; recording contact failed ({type(err).__name__})'[:500]
+    return message
 
 
 def _drift(reply):
@@ -71,7 +101,7 @@ def _error_code(reply):
 
 def reconcile_host(ctx, store, host_id, entry, harnesses):
     profile = profile_for(host_id, entry, harnesses)
-    pre = _preflight(ctx, host_id, entry, profile)
+    pre = _preflight(ctx, store, host_id, entry, profile)
     rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at']).summary
     digest, fingerprint = rendered['digest'], rendered['fingerprint']
     identity = rendered['identity']
@@ -126,6 +156,31 @@ def _fail(store, host_id, generation, digest, status, code, message, drift=None)
                         'error': {'code': code, 'message': message}}, drift or [])
 
 
+def _age(since, now):
+    parse = lambda text: datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)  # noqa: E731
+    return (parse(now) - parse(since)).total_seconds()
+
+
+def _offline(store, host_id, ctx, exc):
+    """Status offline while the last contact (or first appearance) is within the threshold, else an error."""
+    since = store.record_contact(host_id, reached=False)
+    limit = ctx.get('offline_after', DEFAULT_OFFLINE_AFTER)
+    if _age(since, store.clock()) > limit:
+        message = f'{exc}; no contact since {since}'
+        return {'status': 'error', 'since': since, 'error': {'code': 'offline_expired', 'message': message}}
+    return {'status': 'offline', 'since': since, 'error': {'code': 'offline', 'message': str(exc)}}
+
+
+def _offline_outcome(store, host_id, ctx, exc):
+    """_offline, kept inside the per-host boundary: a store failure while recording the contact (or a
+    corrupt stored timestamp) marks this host as an error instead of stopping the whole run."""
+    try:
+        return _offline(store, host_id, ctx, exc)
+    except (HubError, OSError, ValueError) as err:
+        message = f'{exc}; recording contact failed ({type(err).__name__})'
+        return {'status': 'error', 'error': {'code': 'store_error', 'message': message[:500]}}
+
+
 def reconcile(store, inventory, ctx, only=None):
     """Yield one result dict per host, in host order. Never raises for a single host's failure."""
     for host_id in store.list():
@@ -139,6 +194,8 @@ def reconcile(store, inventory, ctx, only=None):
                 raise HostError('not_in_inventory', 'the host is not in the inventory')
             outcome = reconcile_host(ctx, store, host_id, inventory[host_id],
                                      subscription['subscription']['harnesses'])
+        except HostOffline as exc:
+            outcome = _offline_outcome(store, host_id, ctx, exc)
         except HostError as exc:
             outcome = {'status': 'error', 'error': {'code': exc.code, 'message': str(exc)}}
         except HubError as exc:
@@ -147,4 +204,5 @@ def reconcile(store, inventory, ctx, only=None):
             outcome = {'status': 'error', 'error': {'code': 'os_error', 'message': type(exc).__name__}}
         yield {'host': host_id, **outcome}
 
-__all__ = ['DEFAULT_TIMEOUT', 'OK_STATUSES', 'HostError', 'reconcile', 'reconcile_host']
+__all__ = ['DEFAULT_OFFLINE_AFTER', 'DEFAULT_TIMEOUT', 'HEALTHY_STATUSES', 'OK_STATUSES', 'HostError', 'HostOffline',
+           'reconcile', 'reconcile_host']

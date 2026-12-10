@@ -7,9 +7,11 @@ from kstack_apply.merge import EVENTS, SUPPORTED
 REQUIRED = {'id', 'event', 'harnesses', 'command', 'timeout_sec', 'fail_open'}
 OPTIONAL = {'description', 'matcher'}
 FORBIDDEN = set('$`;|&<>\n\r')
+# The registry names the kstack checkout as $HOME/Code/kstack. A host keeps it elsewhere, or has none.
+CHECKOUT = '$HOME/Code/kstack'
 
 
-def _argv(command, harness, home):
+def _argv(command, harness, home, kstack_root=None):
     if not isinstance(command, str):
         raise HubError('hook command must be a string')
     text = command.replace('{harness}', harness)
@@ -22,7 +24,29 @@ def _argv(command, harness, home):
     if not tokens:
         raise HubError('hook command is empty')
     # Substitute after splitting, so a home with spaces or quotes stays one argument.
-    return [_expand_home(token, home) for token in tokens]
+    return [_expand_token(token, home, kstack_root) for token in tokens]
+
+
+def _in_checkout(token):
+    return token == CHECKOUT or token.startswith(CHECKOUT + '/')
+
+
+def needs_checkout(command):
+    """True when a hook command points into the kstack checkout. Tokens are split with shlex, as
+    rendering does, so a quoted path is seen; a command that does not parse is rejected there."""
+    if not isinstance(command, str):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return any(_in_checkout(t) for t in tokens)
+
+
+def _expand_token(token, home, kstack_root):
+    if kstack_root is not None and _in_checkout(token):
+        return kstack_root + token[len(CHECKOUT):]
+    return _expand_home(token, home)
 
 
 def _expand_home(token, home):
@@ -45,8 +69,11 @@ def _check_hook(hook, seen):
     seen.add(hook['id'])
 
 
-def render_entries(registry, harnesses, home):
-    """Return ({harness: [entry]}, notes) for the profile's harnesses."""
+def render_entries(registry, harnesses, home, kstack_root=None):
+    """Return ({harness: [entry]}, notes) for the profile's harnesses.
+
+    Hooks that run from the kstack checkout use `kstack_root`; without it they are left out.
+    """
     if not isinstance(registry, dict) or registry.get('version') != 1 or not isinstance(registry.get('hooks'), list):
         raise HubError('registry must be {"version": 1, "hooks": [...]}')
     seen = set()
@@ -63,7 +90,10 @@ def render_entries(registry, harnesses, home):
                 notes.append(f'{harness}: no adapter; rendered as an empty list')
             continue
         for hook in wanted:
-            argv = _argv(hook['command'], harness, home)
+            if kstack_root is None and needs_checkout(hook['command']):
+                notes.append(f"{harness}: hook {hook['id']} not rendered; host has no kstack_root")
+                continue
+            argv = _argv(hook['command'], harness, home, kstack_root)
             entry = {'id': hook['id'], 'event': hook['event'], 'program': argv[0], 'args': argv[1:],
                      'timeout_sec': hook['timeout_sec'], 'fail_open': hook['fail_open']}
             if 'matcher' in hook:

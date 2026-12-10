@@ -158,10 +158,18 @@ def test_entries_reject_invalid_registry(bad):
 
 def test_real_registry_renders():
     entries, _ = render_entries(json.loads((ROOT / 'hooks/registry.json').read_text()),
-                                ['claude', 'codex', 'agy', 'pi', 'opencode'], '/home/example')
+                                ['claude', 'codex', 'agy', 'pi', 'opencode'], '/home/example', '/opt/example/kstack')
     validate_entries(entries)
     assert entries['claude'] and entries['codex']
     assert all('$' not in arg and '{' not in arg for e in entries['claude'] for arg in e['args'])
+    assert any(arg.startswith('/opt/example/kstack/') for e in entries['claude'] for arg in e['args'])
+
+
+def test_real_registry_hooks_are_omitted_without_kstack_root():
+    entries, notes = render_entries(json.loads((ROOT / 'hooks/registry.json').read_text()),
+                                    ['claude'], '/home/example')
+    assert entries['claude'] == []
+    assert notes
 
 
 # --- manifest ----------------------------------------------------------------
@@ -365,3 +373,61 @@ def test_harness_only_change_with_the_same_file_set_changes_the_signed_identity(
     assert json.loads(two.raw)['managed']['harnesses'] == ['claude', 'codex', 'opencode']
     assert one.raw != two.raw
     assert one.summary['fingerprint'] != two.summary['fingerprint']
+
+
+CHECKOUT_HOOK = 'node $HOME/Code/kstack/packages/x/cli.js hook --provider {harness}'
+PLAIN_HOOK = 'echo ok {harness}'
+
+
+def test_kstack_root_replaces_the_default_checkout_path():
+    reg = registry(hook(CHECKOUT_HOOK))
+    entries, _ = render_entries(reg, ['claude'], '/home/example', '/opt/example/kstack')
+    assert entries['claude'][0]['args'][0] == '/opt/example/kstack/packages/x/cli.js'
+
+
+def test_kstack_root_paths_stay_single_arguments():
+    reg = registry(hook('node $HOME/Code/kstack/cli.js {harness}'))
+    entries, _ = render_entries(reg, ['claude'], '/home/example', '/opt/with space/kstack')
+    assert entries['claude'][0]['args'] == ['/opt/with space/kstack/cli.js', 'claude']
+
+
+def test_hooks_needing_the_checkout_are_omitted_without_kstack_root():
+    other = dict(hook(PLAIN_HOOK), id='plain-hook')
+    reg = registry(hook(CHECKOUT_HOOK), other)
+    entries, notes = render_entries(reg, ['claude'], '/home/example')
+    assert [e['id'] for e in entries['claude']] == ['plain-hook']
+    assert any('kstack_root' in n and 'fixture-hook' in n for n in notes)
+
+
+def test_home_still_expands_for_other_hooks_with_kstack_root():
+    reg = registry(hook('echo $HOME/x'))
+    entries, _ = render_entries(reg, ['claude'], '/home/example', '/opt/example/kstack')
+    assert entries['claude'][0]['args'] == ['/home/example/x']
+
+
+def test_checkout_prefix_must_be_a_whole_path_component():
+    reg = registry(hook('echo $HOME/Code/kstack-other/x'))
+    entries, _ = render_entries(reg, ['claude'], '/home/example')
+    assert entries['claude'][0]['args'] == ['/home/example/Code/kstack-other/x']
+
+
+def test_profile_accepts_optional_kstack_root():
+    p = validate_profile(dict(PROFILE, kstack_root='/opt/example/kstack'))
+    assert p['kstack_root'] == '/opt/example/kstack'
+    assert 'kstack_root' not in validate_profile(PROFILE)
+
+
+@pytest.mark.parametrize('value', ['rel/path', '/a/../b', '/a\x00b', 7, ''])
+def test_profile_rejects_invalid_kstack_root(value):
+    with pytest.raises(HubError):
+        validate_profile(dict(PROFILE, kstack_root=value))
+
+
+def test_bundle_hooks_use_profile_kstack_root(repo):
+    write(repo / 'hooks/registry.json', json.dumps(registry(hook(CHECKOUT_HOOK))).encode())
+    profile = dict(PROFILE, harnesses=['claude'], kstack_root='/opt/example/kstack')
+    managed = json.loads(build_bundle(repo, profile, 1, '2026-01-01T00:00:00Z').raw)['managed']
+    assert managed['entries']['claude'][0]['args'][0] == '/opt/example/kstack/packages/x/cli.js'
+    bare = dict(PROFILE, harnesses=['claude'])
+    managed = json.loads(build_bundle(repo, bare, 1, '2026-01-01T00:00:00Z').raw)['managed']
+    assert managed['entries']['claude'] == []

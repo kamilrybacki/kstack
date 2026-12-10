@@ -82,7 +82,9 @@
                       "paths": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 1024}},
                       "at": {"type": "string"}
                     }
-                  }
+                  },
+                  "last_contact": {"type": "string", "nullable": true},
+                  "first_seen": {"type": "string", "nullable": true}
                 }
               }
             }

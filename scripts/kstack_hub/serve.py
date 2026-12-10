@@ -12,7 +12,7 @@ import threading
 
 from . import HubError
 from .heartbeat import beat
-from .reconcile import OK_STATUSES, reconcile as run_reconcile
+from .reconcile import HEALTHY_STATUSES, reconcile as run_reconcile
 
 
 def _error(exc):
@@ -39,7 +39,7 @@ def _cycle(store, load_inventory, make_ctx, stop, emit, reconcile_fn):
         except Exception as exc:   # noqa: BLE001 - one host never stops the others
             results = [{'host': host_id, 'status': 'error', 'error': _error(exc)}]
         for result in results:
-            healthy = healthy and result['status'] in OK_STATUSES
+            healthy = healthy and result['status'] in HEALTHY_STATUSES
             emit(result)
     return healthy
 

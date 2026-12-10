@@ -64,6 +64,7 @@ def _error(error, at):
     return {'code': error['code'], 'message': message, 'at': at}
 
 
+STATUS_KEYS = ('target', 'applied', 'last_error', 'drift', 'last_contact', 'first_seen')
 MAX_DRIFT = 50
 MAX_PATH = 1024
 
@@ -73,13 +74,14 @@ def view(obj):
     status = obj.get('status') or {}
     return {'subscription': dict(obj['spec']), 'target': status.get('target'), 'applied': status.get('applied'),
             'last_error': status.get('last_error'), 'drift': status.get('drift'),
+            'last_contact': status.get('last_contact'), 'first_seen': status.get('first_seen'),
             'resource_version': obj['metadata']['resourceVersion']}
 
 
 def new_object(host):
     return {'apiVersion': API_VERSION, 'kind': KIND, 'metadata': {'name': host},
             'spec': {'harnesses': [], 'enabled': False, 'override_digest': None},
-            'status': {'target': None, 'applied': None, 'last_error': None, 'drift': None}}
+            'status': {key: None for key in STATUS_KEYS}}
 
 
 class SubscriptionStore:
@@ -171,11 +173,29 @@ class SubscriptionStore:
             _status(obj)['drift'] = {'paths': [path[:MAX_PATH] for path in paths[:MAX_DRIFT]], 'at': at}
         self._update(_host(host), change, 'status', expected)
 
+    def record_contact(self, host, reached, expected=None):
+        """Note one attempt to reach a host; returns the reference time for the offline threshold.
+
+        `first_seen` is set once, at the first attempt. `last_contact` moves forward only when the
+        host answered (`reached`). The reference is the last contact, else the first appearance."""
+        if not isinstance(reached, bool):
+            raise HubError('reached must be a boolean')
+        now = self.clock()
+
+        def change(obj):
+            status = _status(obj)
+            if status['first_seen'] is None:
+                status['first_seen'] = now
+            if reached:
+                status['last_contact'] = now
+            return status['last_contact'] or status['first_seen']
+        return self._update(_host(host), change, 'status', expected)
+
 
 def _status(obj):
     """obj's status with every field present (an API server omits status until the first write)."""
     status = obj.get('status') or {}
-    obj['status'] = {key: status.get(key) for key in ('target', 'applied', 'last_error', 'drift')}
+    obj['status'] = {key: status.get(key) for key in STATUS_KEYS}
     return obj['status']
 
 

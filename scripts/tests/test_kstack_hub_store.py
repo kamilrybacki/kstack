@@ -282,3 +282,40 @@ def test_record_drift_keeps_paths_only_and_applied_clears_it(store):
     generation = store.allocate('main-host', D1, SHA, 'apply', NOW)
     store.record_result('main-host', generation, {'status': 'applied', 'digest': D1})
     assert store.get('main-host')['drift'] is None
+
+
+# --- contact tracking (offline threshold) ---------------------------------------------------------
+
+def test_new_subscription_has_no_contact(store):
+    state = store.get('main-host')
+    assert state['last_contact'] is None and state['first_seen'] is None
+
+
+def test_unreached_host_counts_from_first_attempt(backend):
+    times = iter(['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', '2026-01-03T00:00:00Z'])
+    store = backend.make(clock=lambda: next(times))
+    store.set_subscription('main-host', ['claude'])
+    first = store.record_contact('main-host', reached=False)
+    assert store.record_contact('main-host', reached=False) == first
+    state = store.get('main-host')
+    assert state['first_seen'] == first and state['last_contact'] is None
+    assert_conforms(backend, 'main-host')
+
+
+def test_reached_host_records_last_contact(backend):
+    times = iter(['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', '2026-01-03T00:00:00Z',
+                  '2026-01-04T00:00:00Z', '2026-01-05T00:00:00Z'])
+    store = backend.make(clock=lambda: next(times))
+    store.set_subscription('main-host', ['claude'])
+    first = store.record_contact('main-host', reached=False)
+    reached = store.record_contact('main-host', reached=True)
+    assert reached != first
+    assert store.record_contact('main-host', reached=False) == reached
+    state = store.get('main-host')
+    assert state['last_contact'] == reached and state['first_seen'] == first
+    assert_conforms(backend, 'main-host')
+
+
+def test_record_contact_needs_a_subscription(store):
+    with pytest.raises(HubError):
+        store.record_contact('other-host', reached=True)

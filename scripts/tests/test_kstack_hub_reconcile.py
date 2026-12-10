@@ -59,6 +59,8 @@ modes = host['modes']
 mode = modes[calls] if calls < len(modes) else 'normal'
 if mode == 'unreachable':
     fail('connect to host port: Connection refused')
+if mode.startswith('fail:'):
+    fail(mode[5:])
 if mode == 'sleep':
     os.execvp('sleep', ['sleep', '30'])
 payload = sys.stdin.buffer.read()
@@ -363,8 +365,18 @@ def test_home_mismatch_blocks_apply(lab):
     assert lab.store.get('main-host')['target'] is None
 
 
-def test_one_failing_host_does_not_stop_another(lab):
+def test_one_offline_host_does_not_stop_another(lab):
     lab.add_host('broken-host', '10.0.0.11', modes=['unreachable'])
+    home = lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0
+    assert results['broken-host']['status'] == 'offline'
+    assert results['main-host']['status'] == 'applied'
+    assert (home / '.pi/agent/extensions/alpha.ts').exists()
+
+
+def test_one_failing_host_does_not_stop_another(lab):
+    lab.add_host('broken-host', '10.0.0.11', modes=['fail:Permission denied (publickey).'])
     home = lab.add_host('main-host', '10.0.0.10')
     proc, results = lab.reconcile()
     assert proc.returncode == 1

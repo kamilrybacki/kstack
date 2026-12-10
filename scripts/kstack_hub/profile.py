@@ -7,6 +7,7 @@ from . import HubError
 
 HARNESSES = ('claude', 'codex', 'agy', 'pi', 'opencode')
 KEYS = {'host', 'home', 'harnesses'}
+OPTIONAL_KEYS = {'kstack_root'}
 HOST = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$')
 # A hub host id is also a Kubernetes object name, so it must be a DNS-1123 label.
 HOST_ID = re.compile(r'^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
@@ -20,19 +21,28 @@ def check_host_id(host_id, what='host id'):
     return host_id
 
 
+def check_abs_path(value, what):
+    """Return value if it is an absolute path without .. or control characters."""
+    if (not isinstance(value, str) or not PurePosixPath(value).is_absolute()
+            or '..' in PurePosixPath(value).parts or any(ord(c) < 32 or c == '\x7f' for c in value)):
+        raise HubError(f'{what} must be an absolute path')
+    return value
+
+
 def validate_profile(profile):
-    if not isinstance(profile, dict) or set(profile) != KEYS:
-        raise HubError('profile must have exactly the keys host, home, harnesses')
+    if not isinstance(profile, dict) or not KEYS <= set(profile) or set(profile) - KEYS - OPTIONAL_KEYS:
+        raise HubError('profile must have the keys host, home, harnesses and optionally kstack_root')
     host, home, harnesses = profile['host'], profile['home'], profile['harnesses']
     if not isinstance(host, str) or not HOST.match(host):
         raise HubError('profile host must be a simple host identifier')
-    if (not isinstance(home, str) or not PurePosixPath(home).is_absolute() or '\x00' in home
-            or '..' in PurePosixPath(home).parts):
-        raise HubError('profile home must be an absolute path')
+    check_abs_path(home, 'profile home')
     if (not isinstance(harnesses, list) or len(set(map(str, harnesses))) != len(harnesses)
             or any(h not in HARNESSES for h in harnesses)):
         raise HubError('profile harnesses must be distinct names from ' + ', '.join(HARNESSES))
-    return {'host': host, 'home': home, 'harnesses': list(harnesses)}
+    clean = {'host': host, 'home': home, 'harnesses': list(harnesses)}
+    if 'kstack_root' in profile:
+        clean['kstack_root'] = check_abs_path(profile['kstack_root'], 'profile kstack_root')
+    return clean
 
 
 def load_profile(path):

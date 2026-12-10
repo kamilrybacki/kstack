@@ -164,7 +164,7 @@ def host_lines(stdout):
 
 
 def test_once_reports_each_host_and_never_key_material(lab):
-    lab.add_host('broken-host', '10.0.0.11', modes=['unreachable'])
+    lab.add_host('broken-host', '10.0.0.11', modes=['fail:Permission denied (publickey).'])
     home = lab.add_host('main-host', '10.0.0.10')
     proc = subprocess.run(serve_argv(lab, '--once'), capture_output=True, text=True, env=lab.env, timeout=60)
     assert proc.returncode == 1, proc.stderr

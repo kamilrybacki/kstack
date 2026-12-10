@@ -1,7 +1,7 @@
 """Hub inventory: the allowlist of hosts and the only source of their connection facts.
 
 Shape: {"version": 1, "hosts": {"<host-id>": {"address", "port", "user", "host_key", "home",
-"harnesses"}}}. Unknown keys are rejected. A subscription may narrow the harnesses of a host, never
+"harnesses"[, "kstack_root"]}}}. Unknown keys are rejected. A subscription may narrow the harnesses of a host, never
 its address, user, port, host key or home.
 """
 import base64
@@ -16,6 +16,7 @@ from . import HubError
 from .profile import HARNESSES, check_host_id, validate_profile
 
 ENTRY_KEYS = {'address', 'port', 'user', 'host_key', 'home', 'harnesses'}
+OPTIONAL_ENTRY_KEYS = {'kstack_root'}
 LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
 HOSTNAME = re.compile(rf'{LABEL}(?:\.{LABEL})*')
 USER = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,31}')
@@ -48,10 +49,10 @@ def _user(value):
     return value
 
 
-def _home(value):
+def _home(value, name='home'):
     if (not isinstance(value, str) or not PurePosixPath(value).is_absolute()
             or '..' in PurePosixPath(value).parts or any(ord(c) < 32 or c == '\x7f' for c in value)):
-        raise HubError('inventory home must be an absolute path')
+        raise HubError(f'inventory {name} must be an absolute path')
     return value
 
 
@@ -79,11 +80,15 @@ def _harnesses(value):
 
 def _entry(host_id, entry):
     check_host_id(host_id, 'inventory host id')
-    if not isinstance(entry, dict) or set(entry) != ENTRY_KEYS:
-        raise HubError(f'inventory host {host_id} must have exactly the keys ' + ', '.join(sorted(ENTRY_KEYS)))
-    return {'address': _address(entry['address']), 'port': _port(entry['port']), 'user': _user(entry['user']),
+    if not isinstance(entry, dict) or not ENTRY_KEYS <= set(entry) or set(entry) - ENTRY_KEYS - OPTIONAL_ENTRY_KEYS:
+        raise HubError(f'inventory host {host_id} must have the keys ' + ', '.join(sorted(ENTRY_KEYS))
+                       + ' and optionally ' + ', '.join(sorted(OPTIONAL_ENTRY_KEYS)))
+    clean = {'address': _address(entry['address']), 'port': _port(entry['port']), 'user': _user(entry['user']),
             'host_key': _host_key(entry['host_key']), 'home': _home(entry['home']),
             'harnesses': _harnesses(entry['harnesses'])}
+    if 'kstack_root' in entry:
+        clean['kstack_root'] = _home(entry['kstack_root'], 'kstack_root')
+    return clean
 
 
 def validate_inventory(data):
@@ -116,7 +121,10 @@ def profile_for(host_id, entry, harnesses=None):
         harnesses = entry['harnesses']
     if not isinstance(harnesses, list) or any(h not in entry['harnesses'] for h in harnesses):
         raise HubError(f'subscription harnesses for {host_id} must be a list within the inventory harnesses')
-    return validate_profile({'host': host_id, 'home': entry['home'], 'harnesses': list(harnesses)})
+    profile = {'host': host_id, 'home': entry['home'], 'harnesses': list(harnesses)}
+    if 'kstack_root' in entry:
+        profile['kstack_root'] = entry['kstack_root']
+    return validate_profile(profile)
 
 
 def known_hosts_lines(entry):
