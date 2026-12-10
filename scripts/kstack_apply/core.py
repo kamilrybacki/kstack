@@ -303,6 +303,40 @@ def exclusive_extras(root, keep, limit=10000):
     return [path for path in extras if str(path) not in keep]
 
 
+def drift(cfg, old, active, limit=10000):
+    """Owned paths that differ from the active manifest, plus extras in exclusive dirs. Read-only, bounded."""
+    if not active:
+        return []
+    name = storage.release_name(active)
+    manifest = storage.read_json(cfg.state / 'manifests' / (name + '.json'))
+    release = cfg.state / 'releases' / name
+    if not isinstance(manifest, dict) or not release.is_dir():
+        return []
+    found = []
+    for item in manifest.get('files', [])[:limit]:
+        path, source = Path(item['target']), release / item['source']
+        try:
+            if path.is_symlink() or not path.is_file():
+                found.append(str(path))
+                continue
+            if path.read_bytes() != source.read_bytes() or (path.stat().st_mode & 0o777) != (source.stat().st_mode & 0o777):
+                found.append(str(path))
+        except OSError:
+            found.append(str(path))
+    for item in manifest.get('symlinks', [])[:limit]:
+        path = Path(item['target'])
+        expected = str(release / item['source'])
+        if not path.is_symlink() or os.readlink(path) != expected:
+            found.append(str(path))
+    wanted = {item['target'] for kind in ('files', 'symlinks') for item in manifest.get(kind, [])}
+    for root in old.get('exclusive', []):
+        try:
+            found.extend(str(path) for path in exclusive_extras(Path(root), wanted, limit))
+        except ProtocolError:
+            found.append(root)
+    return sorted(set(found))[:limit]
+
+
 def candidates(cfg, owned):
     result = []
     directories = {cfg.home / '.local/bin', cfg.config_home / 'jev/fragments', cfg.config_home / 'systemd/user',
@@ -402,6 +436,7 @@ def execute(header, bundle, cfg, result):
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
+        result['drift'] = drift(cfg, old, active)
         return
     if op in ('apply', 'rollback') and header['generation'] <= current_generation:
         raise ProtocolError('generation must be strictly increasing')

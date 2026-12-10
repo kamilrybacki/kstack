@@ -133,3 +133,26 @@ def test_authoritative_settings_refuse_unsupported_harness_and_missing_source(cl
         desired = managed(client, [], settings={harness: {'mode': 'authoritative', 'source': source}})
         proc, result = client(bundle=archive([('a', 'file', b'{}')]), managed=desired)
         assert proc.returncode != 0 and not result['ok']
+
+
+def test_status_reports_drift_without_changing_anything(client):
+    root = client.home / '.local/share/alpha'
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    desired = managed(client, [('payload', '.local/share/alpha/keep')], exclusive=['.local/share/alpha'])
+    assert client(bundle=bundle, managed=desired, generation=1)[0].returncode == 0
+    proc, result = client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []})
+    assert proc.returncode == 0 and result['drift'] == []
+    (root / 'keep').write_bytes(b'edited')
+    (root / 'stray').write_bytes(b'stray')
+    proc, result = client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []})
+    assert result['drift'] == sorted([str(root / 'keep'), str(root / 'stray')])
+    assert (root / 'keep').read_bytes() == b'edited' and (root / 'stray').exists()
+
+
+def test_status_reports_mode_drift(client):
+    bundle = archive([('payload', 'file', b'x')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=bundle, managed=desired)[0].returncode == 0
+    (client.home / 'tool').chmod(0o777)
+    _, result = client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []})
+    assert result['drift'] == [str(client.home / 'tool')]
