@@ -48,7 +48,7 @@ if command -v pi >/dev/null || [ -d "$PI_DIR" ]; then
   echo "pi: rules + $(ls pi/extensions/*.ts | wc -l) extension(s) synced to $PI_DIR"
 fi
 
-# Claude Code home: settings.json merge (plugins, env, hooks), hooks, RTK.md,
+# Claude Code home: settings.json merge (plugins unless the hub writes them, env, hooks), hooks, RTK.md,
 # rules/ tree. Additive; never touches permissions or secrets.
 python3 scripts/claude-home.py sync
 
@@ -80,18 +80,24 @@ echo "opencode agents: synced $(ls opencode/agent/*.md | wc -l) to $OC_AGENT_DST
 
 # optimAIzr (token-spend analysis, rule 60-optimaizr.md): pinned CLI in ~/.local (the npm
 # global prefix /usr/local is root-owned) plus its Claude Code plugin (per-turn cost line,
-# retry-loop guard). Idempotent. The statusline is NOT touched (ccstatusline stays).
-OPTIMAIZR_VERSION="0.10.1"
-if [ "$(optimaizr --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" != "$OPTIMAIZR_VERSION" ]; then
-  npm install -g --prefix "$HOME/.local" --no-fund --no-audit "optimaizr@$OPTIMAIZR_VERSION" >/dev/null
-fi
-echo "optimaizr: $(optimaizr --version 2>/dev/null | head -1)"
-if command -v claude >/dev/null; then
-  claude plugin marketplace list 2>/dev/null | grep -q optimaizr \
-    || claude plugin marketplace add blendbunjaku/optimaizr >/dev/null
-  claude plugin list 2>/dev/null | grep -q 'optimaizr@optimaizr' \
-    || claude plugin install optimaizr@optimaizr >/dev/null
-  echo "optimaizr: Claude Code plugin present"
+# retry-loop guard). The pin comes from plugins/manifest.json. When the hub is the plugin
+# writer (KSTACK_PLUGINS_WRITER=hub) kstack-apply installs and updates both, so this only
+# reports. The statusline is NOT touched (ccstatusline stays).
+OPTIMAIZR_VERSION="$(python3 scripts/claude-home.py npm-pin optimaizr)"
+if [ "$(python3 scripts/claude-home.py plugins-writer)" = "hub" ]; then
+  echo "optimaizr: $(optimaizr --version 2>/dev/null | head -1) (plugins are hub-managed; pin $OPTIMAIZR_VERSION)"
+else
+  if [ "$(optimaizr --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)" != "$OPTIMAIZR_VERSION" ]; then
+    npm install -g --prefix "$HOME/.local" --no-fund --no-audit "optimaizr@$OPTIMAIZR_VERSION" >/dev/null
+  fi
+  echo "optimaizr: $(optimaizr --version 2>/dev/null | head -1)"
+  if command -v claude >/dev/null; then
+    claude plugin marketplace list 2>/dev/null | grep -q optimaizr \
+      || claude plugin marketplace add blendbunjaku/optimaizr >/dev/null
+    claude plugin list 2>/dev/null | grep -q 'optimaizr@optimaizr' \
+      || claude plugin install optimaizr@optimaizr >/dev/null
+    echo "optimaizr: Claude Code plugin present"
+  fi
 fi
 
 # Central hook registry (hooks/registry.json) → Claude Code, Codex, Pi, OpenCode.

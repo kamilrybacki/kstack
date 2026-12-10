@@ -5,6 +5,11 @@
                           copy hooks, RTK.md and the rules/ tree
   claude-home.py check    read-only drift report (exit 1 on drift)
   claude-home.py url      print the splicedock MCP URL this host uses
+  claude-home.py plugins-writer
+                          print `hub` when KSTACK_PLUGINS_WRITER=hub (the hub owns the
+                          plugin set via kstack-apply), else `local`
+  claude-home.py npm-pin <name>
+                          print the exact version pinned in plugins/manifest.json
   claude-home.py render-mcp <mcp.jsonc> <claudecode|codexcli>
                           fill ${KSTACK_SPLICEDOCK_URL} in a STAGED copy of
                           .rulesync/mcp.jsonc and pin the splicedock line for
@@ -46,6 +51,20 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def plugins_writer() -> str:
+    """`hub` when kstack-apply owns plugins and the settings plugin keys on this host."""
+    return "hub" if kstack_env.get("KSTACK_PLUGINS_WRITER", required=False) == "hub" else "local"
+
+
+def npm_pin(name: str) -> str:
+    """The exact npm version the plugin manifest pins for `name`."""
+    manifest = load_json(ROOT / "plugins" / "manifest.json")
+    entry = manifest.get("npm", {}).get(name)
+    if not isinstance(entry, dict) or not entry.get("version"):
+        sys.exit(f"claude-home: {name} is not pinned in plugins/manifest.json")
+    return entry["version"]
+
+
 def expand(cmd: str) -> str:
     return os.path.expanduser(cmd.replace("$HOME", str(HOME)))
 
@@ -74,8 +93,9 @@ def merged_settings(current: dict) -> dict:
     out = copy.deepcopy(current)
     for key, value in base["preferences"].items():
         out.setdefault(key, copy.deepcopy(value))
-    for key in ("enabledPlugins", "extraKnownMarketplaces"):
-        out[key] = {**out.get(key, {}), **base[key]}
+    if plugins_writer() == "local":  # with the hub as writer these keys are replaced, not merged
+        for key in ("enabledPlugins", "extraKnownMarketplaces"):
+            out[key] = {**out.get(key, {}), **base[key]}
     out["env"] = {**out.get("env", {}), **base["env"]}
     wanted = dict(base["hooks"])
     if shutil.which("jcodemunch-mcp"):
@@ -213,7 +233,10 @@ def render_mcp(path: str, target: str) -> int:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["render-mcp"] and len(sys.argv) == 4:
         sys.exit(render_mcp(sys.argv[2], sys.argv[3]))
-    commands = {"sync": sync, "check": check, "url": lambda: print(splicedock_url()) or 0}
+    if sys.argv[1:2] == ["npm-pin"] and len(sys.argv) == 3:
+        print(npm_pin(sys.argv[2]))
+        sys.exit(0)
+    commands = {"plugins-writer": lambda: print(plugins_writer()) or 0, "sync": sync, "check": check, "url": lambda: print(splicedock_url()) or 0}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        sys.exit(f"usage: {sys.argv[0]} {{sync|check|url|render-mcp <mcp.jsonc> <target>}}")
+        sys.exit(f"usage: {sys.argv[0]} {{sync|check|url|plugins-writer|npm-pin <name>|render-mcp <mcp.jsonc> <target>}}")
     sys.exit(commands[sys.argv[1]]())
