@@ -120,13 +120,15 @@ def test_apply_rejects_replayed_generation(client):
         assert proc.returncode != 0 and not result['ok']
 
 
-def test_refuses_to_overwrite_unmanaged_file(client):
+def test_overwrites_unmanaged_file_and_keeps_a_backup(client):
     target = client.home / 'custom'
     target.write_text('user data')
     desired = {'files': [{'source': 'payload', 'target': str(target)}], 'entries': {}, 'symlinks': []}
     proc, result = client(bundle=archive([('payload', 'file', b'bundle')]), managed=desired)
-    assert proc.returncode != 0 and not result['ok']
-    assert target.read_text() == 'user data'
+    assert proc.returncode == 0, result
+    assert target.read_bytes() == b'bundle'
+    backups = [path.read_bytes() for path in (client.tmp / 'apply' / 'backups').rglob('*') if path.is_file()]
+    assert b'user data' in backups
 
 
 def test_adopts_identical_unmanaged_file_then_prunes_it(client):

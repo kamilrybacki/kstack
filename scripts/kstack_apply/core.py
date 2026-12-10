@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -81,7 +82,7 @@ class Config:
 
 
 def inventory(cfg):
-    value = storage.read_json(cfg.state / 'inventory.json', {'files': [], 'symlinks': [], 'entries': {}})
+    value = storage.read_json(cfg.state / 'inventory.json', {'files': [], 'symlinks': [], 'entries': {}, 'exclusive': []})
     if not isinstance(value, dict):
         raise ProtocolError('invalid managed inventory')
     for key in ('files', 'symlinks'):
@@ -89,6 +90,10 @@ def inventory(cfg):
             raise ProtocolError('invalid managed inventory')
         for raw in value[key]:
             cfg.target(raw)
+    if not isinstance(value.get('exclusive', []), list):
+        raise ProtocolError('invalid managed inventory')
+    for raw in value.get('exclusive', []):
+        cfg.target(raw)
     if not isinstance(value.get('entries'), dict) or any(
             key not in SUPPORTED or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
             for key, commands in value['entries'].items()):
@@ -116,7 +121,8 @@ def legacy_commands(cfg):
 
 
 def check_managed(managed, cfg, members):
-    if set(managed) != {'files', 'entries', 'symlinks'}:
+    required = {'files', 'entries', 'symlinks'}
+    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings'}:
         raise ProtocolError('managed must contain files, entries and symlinks')
     if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
         raise ProtocolError('managed files and symlinks must be arrays')
@@ -139,6 +145,54 @@ def check_managed(managed, cfg, members):
                 raise ProtocolError('duplicate or overlapping managed targets')
             targets.append(target)
             result[kind].append({'source': source, 'target': str(target)})
+    exclusive = check_exclusive(managed.get('exclusive', []), cfg, targets)
+    if exclusive:
+        result['exclusive'] = exclusive
+    settings = check_settings(managed.get('settings', {}), members)
+    if settings:
+        result['settings'] = settings
+    return result
+
+
+BROAD_DIRECTORIES = {('.local', 'share'), ('.local', 'state'), ('.local', 'bin')}
+
+
+def check_exclusive(raw, cfg, targets):
+    if not isinstance(raw, list):
+        raise ProtocolError('exclusive must be an array')
+    result = []
+    for item in raw:
+        path = cfg.target(item)
+        for root in (cfg.home, cfg.config_home, cfg.state_home):
+            if root in path.parents:
+                parts = path.relative_to(root).parts
+                if len(parts) < 2 or (root == cfg.home and parts in BROAD_DIRECTORIES):
+                    raise ProtocolError('exclusive directory is too broad')
+        if any(path == old or path in old.parents or old in path.parents for old in map(Path, result)):
+            raise ProtocolError('overlapping exclusive directories')
+        if any(path == target or target in path.parents for target in targets):
+            raise ProtocolError('exclusive directory overlaps a managed target')
+        result.append(str(path))
+    return sorted(result)
+
+
+def check_settings(raw, members):
+    if not isinstance(raw, dict):
+        raise ProtocolError('settings must be an object')
+    result = {}
+    for harness, item in raw.items():
+        if not isinstance(item, dict) or item.get('mode') not in ('merge', 'authoritative'):
+            raise ProtocolError('invalid settings mode')
+        if item['mode'] == 'merge':
+            if set(item) != {'mode'}:
+                raise ProtocolError('invalid settings mode')
+            continue
+        if harness not in SUPPORTED or set(item) != {'mode', 'source'}:
+            raise ProtocolError('authoritative settings are not supported for this harness')
+        source = safe_name(item['source'])
+        if source not in members or not members[source].isfile() or members[source].size > 8 * 1024 * 1024:
+            raise ProtocolError('authoritative settings source is not a bounded regular file')
+        result[harness] = {'mode': 'authoritative', 'source': source}
     return result
 
 
@@ -158,7 +212,7 @@ def build_plan(managed, cfg, members, bundle, old):
     desired = check_managed(managed, cfg, members)
     previous = legacy_commands(cfg)
     operations, merged, pruned = [], [], []
-    next_inventory = {'files': [], 'symlinks': [], 'entries': {}}
+    next_inventory = {'files': [], 'symlinks': [], 'entries': {}, 'exclusive': desired.get('exclusive', [])}
     owned = set(old['files']) | set(old['symlinks'])
     for kind in ('files', 'symlinks'):
         for item in desired[kind]:
@@ -170,7 +224,11 @@ def build_plan(managed, cfg, members, bundle, old):
                 if kind == 'files' and not target.is_symlink() and target.is_file() and target.read_bytes() == data:
                     next_inventory[kind].append(str(target))
                     continue
-                raise ProtocolError('refusing to overwrite unmanaged target')
+                # Any other unowned file is overwritten; the journal snapshots it first.
+                if target.is_dir() and not target.is_symlink():
+                    raise ProtocolError('refusing to overwrite directory')
+                if kind == 'files' and target.is_symlink():
+                    raise ProtocolError('refusing to overwrite unmanaged target')
             if target.exists() and not target.is_file() and not target.is_symlink():
                 raise ProtocolError('refusing to overwrite directory')
             next_inventory[kind].append(str(target))
@@ -188,6 +246,12 @@ def build_plan(managed, cfg, members, bundle, old):
                 raise ProtocolError('refusing to prune directory')
             operations.append({'action': 'delete', 'path': path})
             pruned.append(str(path))
+    scheduled = {str(op['path']) for op in operations if op['action'] == 'delete'}
+    for root in next_inventory['exclusive']:
+        for path in exclusive_extras(Path(root), wanted | scheduled):
+            operations.append({'action': 'delete', 'path': path})
+            pruned.append(str(path))
+    authoritative = desired.get('settings', {})
     for harness in SUPPORTED:
         path = cfg.paths[harness]
         no_symlink_ancestors(path)
@@ -196,8 +260,11 @@ def build_plan(managed, cfg, members, bundle, old):
         source = path.read_bytes().decode('utf-8') if path.exists() else '{}'
         if len(source.encode()) > 8 * 1024 * 1024:
             raise ProtocolError('harness settings too large')
-        commands = previous[harness] | set(old['entries'].get(harness, []))
-        after, next_commands, removed = merge_settings(source, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
+        base, commands = source, previous[harness] | set(old['entries'].get(harness, []))
+        if harness in authoritative:
+            base = member_bytes(members, bundle, authoritative[harness]['source'])[0].decode('utf-8')
+            commands = set()
+        after, next_commands, removed = merge_settings(base, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
         next_inventory['entries'][harness] = next_commands
         if after != source:
             operations.append({'action': 'merge', 'path': path, 'content': after.encode(), 'mode': (path.stat().st_mode & 0o777) if path.exists() else 0o600})
@@ -205,6 +272,35 @@ def build_plan(managed, cfg, members, bundle, old):
         # Report stale commands; replacements remain merges rather than prunes.
         pruned.extend(harness + ':' + item['event'] for item in removed if item['command'] not in next_commands)
     return desired, next_inventory, operations, merged, pruned
+
+
+def exclusive_extras(root, keep, limit=10000):
+    """Regular files and links under root that are not in keep. Never follows links."""
+    if root.is_symlink():
+        raise ProtocolError('symlinked exclusive directory')
+    if not root.exists():
+        return []
+    if not root.is_dir():
+        raise ProtocolError('exclusive target is not a directory')
+    extras, stack, seen = [], [root], 0
+    while stack:
+        with os.scandir(stack.pop()) as entries:
+            for entry in sorted(entries, key=lambda item: item.name):
+                seen += 1
+                if seen > limit:
+                    raise ProtocolError('exclusive directory too large')
+                path, mode = Path(entry.path), os.lstat(entry.path).st_mode
+                if stat.S_ISDIR(mode):
+                    stack.append(path)
+                elif stat.S_ISLNK(mode):
+                    if path.is_dir():
+                        raise ProtocolError('refusing symlinked directory inside exclusive directory')
+                    extras.append(path)
+                elif stat.S_ISREG(mode):
+                    extras.append(path)
+                else:
+                    raise ProtocolError('refusing special file inside exclusive directory')
+    return [path for path in extras if str(path) not in keep]
 
 
 def candidates(cfg, owned):
