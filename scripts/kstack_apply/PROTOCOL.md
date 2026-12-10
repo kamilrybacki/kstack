@@ -181,7 +181,9 @@ moves the `current` pointer, and then appends its record to the journal. A failu
 before the append undoes the operations. Once the record is in the journal, nothing
 is undone: if the process dies before `pending.json` is removed, the next run
 settles it by dropping a pending file whose id is already journaled. A recover
-transaction carries a `recovers` marker naming the transaction it reversed.
+transaction carries a `recovers` marker naming the transaction it reversed. If an
+error follows the journal publication, the apply re-raises it but the commit stays
+visible: the record is in the journal and the next run settles the pending file.
 
 Each record also stores `identity`, the SHA-256 of the canonical digest plus managed
 set, and `before_identity` for the state it replaced. Manifests are keyed by that
@@ -210,7 +212,14 @@ After commit the receiver keeps the active, last-good and staged releases and
 manifests, plus every release and manifest referenced by a retained or pending
 transaction, so rollback to a retained transaction stays possible. A repair that
 re-applies the same digest does not move `last-good`. A cached release is verified
-against its digest and repaired from the bundle when it is damaged.
+against its digest and repaired from the bundle when it is damaged. A special file
+(FIFO, device, socket) inside the cache counts as damage and is never opened in
+blocking mode. A repaired cache is built beside the old one and swapped in with an
+atomic directory exchange (`renameat2`), so active links never dangle; an
+interrupted swap is cleaned up by the next run. Releases that a retained pointer
+(`active`, `last-good`, `staged`) or a retained transaction can still restore are
+pinned against garbage collection, and a legacy manifest keyed by the release name
+is kept while its release lives and is used as a rollback fallback.
 
 Backups: every apply snapshots the actual pre-state of each touched path, including
 paths that drifted from the last applied state. After each commit the receiver keeps
@@ -245,11 +254,14 @@ path-based operations.
 - **apply**: authenticated install; generation must exceed the local high-water
   mark. Merge managed hooks, write desired files/links and prune the old inventory.
 - **status**: authenticated, read-only; reports the local active digest, the `generation` high-water mark
-  and `committed_generation` (the last journaled transaction), preflight paths, subscription and candidates without creating state. It also
+  and `committed_generation` (the last journaled transaction) together with
+  `committed_identity`, both read from the live journal, so status and recover
+  report the same committed state even after a recover; preflight paths, subscription and candidates without creating state. It also
   reports a bounded `drift` list: owned files whose content differs from the last
   applied state, and files present in exclusive directories that the bundle does
-  not define. Paths only, never contents. Comparisons stream with one shared
-  file-count and byte budget; when the budget runs out the report sets
+  not define. Paths only, never contents. Comparisons, including the scan of exclusive
+  directories, stream entry by entry with one shared file-count and byte budget and
+  stop as soon as it runs out, without sorting whole directories; when the budget runs out the report sets
   `incomplete`. A missing active release or manifest is reported as unhealthy
   drift rather than skipped. The hub compares the committed digest and
   `committed_generation`, treats a host reporting drift as not in sync, and
@@ -264,7 +276,12 @@ path-based operations.
   hooks. Targets edited since the apply do not block the rollback: the rollback
   transaction snapshots their current state first, so nothing is lost. Rolling back
   into an exclusive root also deletes the extra files currently present in it,
-  each with a backup. Rollback itself is journaled.
+  each with a backup, but only under the exact policy of the target transaction:
+  the exclusive roots are revalidated, every delete is revalidated, and files that
+  existed before that apply (captured as `exclusive_before` in its record) are
+  spared. A root whose pre-apply scan failed records no list and nothing is deleted
+  there. Missing backup bytes are an `invalid_request` and change nothing. Rollback
+  itself is journaled.
 - **recover**: local unsigned envelope (zero-length signature is allowed), usually
   with an empty archive, its SHA-256 and empty managed set. Refused whenever
   `SSH_CONNECTION` or `SSH_ORIGINAL_COMMAND` is present, even if empty. Undo the
