@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kstack_apply import protocol  # noqa: E402
 from kstack_hub import push as hubpush  # noqa: E402
 from kstack_hub.store import FileStore  # noqa: E402
+from hub_fixtures import PI_ONLY_MANIFEST  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = 'b' * 40
@@ -117,7 +118,7 @@ class Lab:
         write(self.repo / 'pi/extensions/alpha.ts', b'alpha\n')
         write(self.repo / 'pi/extensions/beta.ts', b'beta\n')
         write(self.repo / 'pi/extensions/router.ts', b'export {}\n')
-        write(self.repo / 'hub/bundle.json', (ROOT / 'hub/bundle.json').read_bytes())
+        write(self.repo / 'hub/bundle.json', PI_ONLY_MANIFEST)
         write(self.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': []}).encode())
 
     def add_host(self, host_id, address, modes=(), home=None, subscribe=True):

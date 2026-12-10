@@ -4,6 +4,7 @@
 !hub/
 !hooks/registry.json
 !pi/extensions/
+!claude-home/
 scripts/tests/
 **/__pycache__/
 **/*.pyc

@@ -17,6 +17,7 @@ from kstack_hub.profile import load_profile, validate_profile
 from kstack_hub.tarball import build_tar
 from kstack_apply import protocol
 from kstack_apply.merge import validate_entries
+from hub_fixtures import PI_ONLY_MANIFEST
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = {'host': 'main-host', 'home': '/home/example', 'harnesses': ['claude', 'codex', 'pi']}
@@ -51,8 +52,7 @@ def repo(tmp_path):
     write(root / 'pi/extensions/nested/skip.ts', b'nested\n')
     write(root / 'pi/extensions/readme.md', b'not ts\n')
     write(root / 'hooks/registry.json', json.dumps(registry(hook('$HOME/.local/bin/tool --provider {harness}'))).encode())
-    manifest = json.loads((ROOT / 'hub/bundle.json').read_text())
-    write(root / 'hub/bundle.json', json.dumps(manifest).encode())
+    write(root / 'hub/bundle.json', PI_ONLY_MANIFEST)
     return root
 
 
@@ -269,6 +269,9 @@ def test_real_manifest_collects_from_this_repo():
     sources = {item.source for item in files}
     assert not any(s.startswith('skills/') for s in sources)
     assert 'pi/extensions/jev-router.ts' in sources
+    assert 'claude-home/RTK.md' in sources and 'claude-home/hooks/rtk-rewrite.sh' in sources
+    assert any(s.startswith('claude-home/rules/') for s in sources)
+    assert 'claude-home/settings.json' not in sources
     assert not any('__pycache__' in s or s.endswith('.pyc') for s in sources)
 
 
