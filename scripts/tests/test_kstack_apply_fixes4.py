@@ -192,3 +192,120 @@ def test_status_reports_a_pointer_that_disagrees_with_the_journal(client):
     assert reply['committed_digest'] == last['digest']
     assert reply['active_pointer_digest'] != last['digest']
     assert reply['publication_pending'] is True
+
+
+# --- C1: journal paths must be absolute and normalized ----------------------------------------------------
+
+@pytest.mark.parametrize('recorded', ['relative/tool', 'tool', '/home/example/../example/tool', '/home/example//tool'])
+def test_journal_validation_rejects_relative_and_unnormalized_paths(client, recorded):
+    from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
+    cfg = settled_apply(client)
+    record = {'generation': 1, 'ops': [{'path': recorded, 'before': {'kind': 'missing'}}]}
+    with pytest.raises(ProtocolError, match='absolute and normalized'):
+        core.validate_record(cfg, record)
+
+
+# --- C2: the source is contained before the first lookup ---------------------------------------------------
+
+def test_release_referent_checks_containment_before_any_lookup(tmp_path, monkeypatch):
+    from kstack_apply import core, safefs
+    release = tmp_path / 'release'
+    release.mkdir()
+    (tmp_path / 'outside').write_bytes(b'x')
+    (release / 'inside').write_bytes(b'y')
+    (release / 'hop').symlink_to('../outside')
+    looked = []
+    real = safefs.lstat
+    monkeypatch.setattr(safefs, 'lstat', lambda path: looked.append(Path(path)) or real(path))
+    assert core.release_referent(release, release / '..' / 'outside') is None
+    assert looked == []
+    assert core.release_referent(release, release / 'hop') is None
+    assert looked == [release / 'hop']
+    assert core.release_referent(release, release / 'inside') == release / 'inside'
+
+
+# --- C3: drift reads through handles and enforces the byte budget while reading ------------------------
+
+def test_compare_files_stops_inside_the_read_loop_when_the_budget_runs_out(tmp_path):
+    from kstack_apply import core
+    one, two = tmp_path / 'one', tmp_path / 'two'
+    one.write_bytes(b'a' * 100)
+    two.write_bytes(b'a' * 100)
+    verdict, used = core.compare_files(one, two, 10, chunk=4)
+    assert verdict == 'over' and used <= 12
+    assert core.compare_files(one, two, 1000, chunk=4) == ('same', 100)
+    two.write_bytes(b'a' * 99 + b'b')
+    assert core.compare_files(one, two, 1000, chunk=4)[0] == 'different'
+
+
+def test_compare_files_treats_a_mode_difference_as_different(tmp_path):
+    from kstack_apply import core
+    one, two = tmp_path / 'one', tmp_path / 'two'
+    one.write_bytes(b'same')
+    two.write_bytes(b'same')
+    one.chmod(0o600)
+    two.chmod(0o755)
+    assert core.compare_files(one, two, 100) == ('different', 0)
+
+
+def test_drift_reports_incomplete_when_the_byte_budget_is_spent(client):
+    from kstack_apply import core, storage
+    bundle = archive([('payload', 'file', b'z' * 4096)])
+    cfg = config(client)
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=bundle, managed=desired)[0].returncode == 0
+    old, active = core.inventory(cfg), storage.read_pointer(cfg.state / 'current')
+    assert core.drift(cfg, old, active) == ([], False)
+    found, incomplete = core.drift(cfg, old, active, byte_limit=100)
+    assert incomplete is True and found == []
+
+
+# --- T6: interruption at the commit boundary under KEEP=1 keeps exactly one backup -------------------------
+
+def test_interrupt_at_the_commit_boundary_under_keep_one_retains_one_backup(client, monkeypatch):
+    from kstack_apply import core, storage
+    env = client.tmp / 'config' / 'kstack' / 'env'
+    env.write_text(env.read_text() + 'KSTACK_BACKUP_KEEP=1\n')
+    desired = managed(client, [('payload', 'tool')])
+    for number in (1, 2):
+        bundle = archive([('payload', 'file', f'v{number}'.encode())])
+        assert client(bundle=bundle, managed=desired, generation=number)[0].returncode == 0
+    third = archive([('payload', 'file', b'v3')])
+    real = storage.atomic_write
+
+    def late_failure(path, data, **kwargs):
+        real(path, data, **kwargs)
+        if Path(path).name == 'journal.jsonl':
+            raise OSError(errno.EIO, 'directory fsync failed')
+
+    monkeypatch.setattr(storage, 'atomic_write', late_failure)
+    with pytest.raises(OSError):
+        core.execute(header_for(third, desired, 3), third, config(client), {})
+    monkeypatch.undo()
+    state = client.tmp / 'apply'
+    assert (state / 'pending.json').exists()
+    fourth = archive([('payload', 'file', b'v4')])
+    assert client(bundle=fourth, managed=desired, generation=4)[0].returncode == 0
+    last = json.loads((state / 'journal.jsonl').read_text().splitlines()[-1])
+    kept = sorted(p.name for p in (state / 'backups').iterdir())
+    assert kept == [last['id']]
+    assert not (state / 'pending.json').exists()
+
+
+# --- T7: rollback from a third managed set removes that set's owned target -----------------------------
+
+def test_rollback_from_a_third_managed_set_removes_its_owned_target(client):
+    one, two, three = (archive([('payload', 'file', c)]) for c in (b'one', b'two', b'three'))
+    first = managed(client, [('payload', 'tool')])
+    second = managed(client, [('payload', 'tool2')])
+    third = managed(client, [('payload', 'tool3')])
+    assert client(bundle=one, managed=first, generation=1)[0].returncode == 0
+    assert client(bundle=two, managed=second, generation=2)[0].returncode == 0
+    assert client(bundle=three, managed=third, generation=3)[0].returncode == 0
+    assert (client.home / 'tool3').read_bytes() == b'three'
+    proc, result = client('rollback', bundle=one, managed=first, generation=4)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'one'
+    assert not (client.home / 'tool2').exists()
+    assert not (client.home / 'tool3').exists()

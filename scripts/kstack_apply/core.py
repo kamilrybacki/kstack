@@ -474,18 +474,44 @@ def trees_equal(left, right):
 
 
 def release_referent(release, source, hops=16):
-    """Follow symlinks inside the release to the entry a file source really names, or None."""
-    release, current = Path(release), Path(source)
+    """Follow symlinks inside the release to the entry a file source really names, or None.
+
+    Every candidate, the initial source included, must sit inside the release before it is looked up.
+    """
+    release, current = Path(release), Path(os.path.normpath(source))
     for _ in range(hops):
+        if release != current and release not in current.parents:
+            return None
         info = safefs.lstat(current)
         if info is None:
             return None
         if not stat.S_ISLNK(info.st_mode):
             return current
         current = Path(os.path.normpath(current.parent / safefs.readlink(current)))
-        if release != current and release not in current.parents:
-            return None
     return None
+
+
+def compare_files(owned, expected, remaining, chunk=CHUNK):
+    """Compare two files through open handles. Return (verdict, bytes_used); verdict is same, different or over.
+
+    The kinds, modes and sizes come from fstat on the handles, and the byte budget is enforced while reading.
+    """
+    with open_regular(owned) as one, open_regular(expected) as two:
+        left, right = os.fstat(one.fileno()), os.fstat(two.fileno())
+        if not (stat.S_ISREG(left.st_mode) and stat.S_ISREG(right.st_mode)):
+            return 'different', 0
+        if (left.st_mode & 0o777) != (right.st_mode & 0o777):
+            return 'different', 0
+        used = 0
+        while True:
+            a, b = one.read(chunk), two.read(chunk)
+            used += max(len(a), len(b))
+            if used > remaining:
+                return 'over', used
+            if a != b:
+                return 'different', used
+            if not a:
+                return 'same', used
 
 
 def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
@@ -515,16 +541,14 @@ def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
         path = Path(item['target'])
         try:
             source = release_referent(release, release / item['source'])
-            info, expected = safefs.lstat(path), safefs.lstat(source) if source else None
-            if info is None or not stat.S_ISREG(info.st_mode) or expected is None:
+            if source is None:
                 found.append(str(path))
                 continue
-            size = max(info.st_size, expected.st_size)
-            if spent + size > byte_limit:
+            verdict, used = compare_files(path, source, byte_limit - spent)
+            spent += used
+            if verdict == 'over':
                 incomplete = True
-                continue
-            spent += size
-            if (info.st_mode & 0o777) != (expected.st_mode & 0o777) or not same_content(path, source):
+            elif verdict == 'different':
                 found.append(str(path))
         except (OSError, ProtocolError):
             found.append(str(path))
@@ -682,7 +706,12 @@ def validate_record(cfg, record):
     metadata = {cfg.state / name for name in ('inventory.json', 'active', 'last-good', 'staged')}
     metadata.update(cfg.paths[key] for key in SUPPORTED)
     for operation in record['ops']:
-        path = Path(operation['path'])
+        if not isinstance(operation, dict) or not isinstance(operation.get('path'), str):
+            raise ProtocolError('invalid recovery journal')
+        recorded = operation['path']
+        if not os.path.isabs(recorded) or os.path.normpath(recorded) != recorded:
+            raise ProtocolError('recovery journal path must be absolute and normalized')
+        path = Path(recorded)
         if path not in metadata and path.parent != cfg.state / 'manifests':
             cfg.target(str(path))
         no_symlink_ancestors(path)
