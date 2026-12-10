@@ -52,10 +52,11 @@ def _preflight(ctx, store, host_id, entry, profile):
             raise HostOffline('offline', message)
         # Any other failure is still an attempt: first_seen starts the offline clock here, so a host
         # that first fails on auth or a signature does not get a fresh grace period later.
-        _note_attempt(store, host_id)
         if result.reply is not None and result.reply['ok'] is False:
-            raise HostError('preflight_rejected', _error_message(result.reply))
-        raise HostError('unreachable', message)
+            code, message = 'preflight_rejected', _error_message(result.reply)
+        else:
+            code = 'unreachable'
+        raise HostError(code, _note_attempt(store, host_id, message))
     store.record_contact(host_id, reached=True)
     home = (result.reply.get('preflight') or {}).get('home')
     if home != entry['home']:
@@ -63,12 +64,17 @@ def _preflight(ctx, store, host_id, entry, profile):
     return result.reply
 
 
-def _note_attempt(store, host_id):
+def _note_attempt(store, host_id, message):
     """Record a failed attempt; written only until first_seen is set, so a failing host costs no
-    store write per cycle. last_contact is left alone: it moves only on success."""
-    state = store.get(host_id)
-    if state is None or state.get('first_seen') is None:
-        store.record_contact(host_id, reached=False)
+    store write per cycle. last_contact is left alone: it moves only on success. A store failure
+    here is folded into the host's own error message instead of replacing it."""
+    try:
+        state = store.get(host_id)
+        if state is None or state.get('first_seen') is None:
+            store.record_contact(host_id, reached=False)
+    except (HubError, OSError, ValueError) as err:
+        return f'{message}; recording contact failed ({type(err).__name__})'[:500]
+    return message
 
 
 def _drift(reply):

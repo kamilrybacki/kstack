@@ -178,6 +178,24 @@ def test_record_contact_failure_while_offline_stays_per_host(lab):
     assert by_host['main-host']['status'] == 'applied'
 
 
+
+def test_record_contact_failure_after_auth_failure_keeps_the_host_error(lab):
+    lab.add_host('broken-host', '10.0.0.11', modes=['fail:Permission denied (publickey).'])
+    lab.add_host('main-host', '10.0.0.10')
+    results, _ = run_all(lab, lambda: stamp(T0), store_class=ContactFailsStore)
+    by_host = {r['host']: r for r in results}
+    assert by_host['broken-host']['error']['code'] == 'unreachable'
+    assert 'recording contact failed' in by_host['broken-host']['error']['message']
+    assert by_host['main-host']['status'] == 'applied'
+
+
+def test_failure_after_preflight_still_records_the_contact(lab):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'fail:apply blew up'])
+    outcome, store = run(lab, lambda: stamp(T0))
+    assert outcome['status'] == 'rejected'
+    state = store.get('main-host')
+    assert state['first_seen'] == stamp(T0) and state['last_contact'] == stamp(T0)
+
 @pytest.mark.parametrize('message', [
     'No route to host', 'Could not resolve hostname x.example.invalid', 'Network is unreachable',
     'Connection timed out'])
