@@ -19,7 +19,7 @@ from kstack_apply import protocol
 from kstack_apply.merge import validate_entries
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE = {'host': 'main-host', 'home': '/home/example', 'harnesses': ['claude', 'codex']}
+PROFILE = {'host': 'main-host', 'home': '/home/example', 'harnesses': ['claude', 'codex', 'pi']}
 
 
 def hook(command, harnesses=('claude', 'codex'), **extra):
@@ -189,6 +189,47 @@ def test_manifest_supports_symlink_mappings(repo):
         {'root': 'skills/alpha', 'pattern': '*.md', 'recursive': False, 'target': '.local/share/alpha'}]}
     files, symlinks = collect(repo, validate_and_return(manifest))
     assert files == [] and [(s.source, s.target) for s in symlinks] == [('skills/alpha/SKILL.md', '.local/share/alpha/SKILL.md')]
+
+
+def test_harness_mapping_is_skipped_unless_subscribed(repo):
+    manifest = load_manifest(repo / 'hub/bundle.json')
+    files, _ = collect(repo, manifest, ['claude', 'codex'])
+    assert files == []
+    files, _ = collect(repo, manifest, ['claude', 'pi'])
+    assert len(files) == 2
+    assert len(collect(repo, manifest)[0]) == 2  # no profile: nothing filtered
+
+
+def test_shared_mapping_is_always_included(repo):
+    manifest = validate_and_return({'version': 1, 'symlinks': [], 'files': [
+        {'root': 'skills/alpha', 'pattern': '*.md', 'target': 'share'},
+        {'root': 'pi/extensions', 'pattern': '*.ts', 'target': 'pi', 'harness': 'pi'}]})
+    files, _ = collect(repo, manifest, ['claude'])
+    assert [item.target for item in files] == ['share/SKILL.md']
+
+
+def test_manifest_rejects_unknown_harness_and_mode(repo):
+    for extra in ({'harness': 'vim'}, {'harness': 3}, {'mode': 'wipe'}):
+        with pytest.raises(HubError):
+            validate_and_return({'version': 1, 'symlinks': [], 'files': [
+                dict({'root': 'skills', 'pattern': '*', 'target': 'x'}, **extra)]})
+
+
+def test_digest_and_managed_set_follow_harness_set(repo):
+    claude = build_bundle(repo, dict(PROFILE, harnesses=['claude', 'codex']), 1, '2026-01-01T00:00:00Z')
+    pi = build_bundle(repo, PROFILE, 1, '2026-01-01T00:00:00Z')
+    assert json.loads(claude.raw)['managed']['files'] == []
+    assert not any('.pi/' in item['target'] for item in json.loads(claude.raw)['managed']['files'])
+    assert claude.summary['digest'] != pi.summary['digest']
+    assert claude.summary['fingerprint'] != pi.summary['fingerprint']
+
+
+def test_exclusive_mapping_travels_in_managed_set(repo):
+    write(repo / 'hub/bundle.json', json.dumps({'version': 1, 'symlinks': [], 'files': [
+        {'root': 'skills/alpha', 'pattern': '*', 'target': '.local/share/alpha', 'mode': 'exclusive'}]}).encode())
+    managed = json.loads(build_bundle(repo, PROFILE, 1, '2026-01-01T00:00:00Z').raw)['managed']
+    assert managed['exclusive'] == ['.local/share/alpha']
+    assert all(set(item) == {'source', 'target'} for item in managed['files'])
 
 
 def validate_and_return(manifest):

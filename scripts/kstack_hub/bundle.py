@@ -7,7 +7,7 @@ import struct
 
 from . import HubError
 from .hooks import render_entries
-from .manifest import collect, load_manifest
+from .manifest import collect, exclusive_dirs, load_manifest
 from .tarball import build_tar
 from kstack_apply import protocol
 from kstack_apply.merge import validate_entries
@@ -45,12 +45,16 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
             raise HubError('cannot read hooks/registry.json') from exc
         entries, notes = render_entries(registry, profile['harnesses'], profile['home'])
         _check(validate_entries, entries)
-        files, symlinks = collect(repo, load_manifest(repo / 'hub/bundle.json'))
+        manifest = load_manifest(repo / 'hub/bundle.json')
+        files, symlinks = collect(repo, manifest, profile['harnesses'])
         tar = build_tar(repo, [m.source for m in files + symlinks])
         _check(protocol.validate_tar, tar)
         managed = {'entries': entries,
                    'files': [{'source': m.source, 'target': m.target} for m in files],
                    'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks]}
+        exclusive = exclusive_dirs(manifest, profile['harnesses'])
+        if exclusive:
+            managed['exclusive'] = exclusive
     digest = 'sha256:' + hashlib.sha256(tar).hexdigest()
     header = {'v': 1, 'op': op, 'host': profile['host'], 'digest': digest, 'generation': generation,
               'issued_at': issued_at, 'managed': managed}

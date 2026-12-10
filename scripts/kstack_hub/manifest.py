@@ -6,11 +6,13 @@ import os
 from pathlib import Path, PurePosixPath
 
 from . import HubError
+from .profile import HARNESSES
 
 TOP = {'version', 'files', 'symlinks'}
 TOP_OPTIONAL = {'exclude', 'todo'}
 MAPPING = {'root', 'pattern', 'target'}
-MAPPING_OPTIONAL = {'recursive'}
+MAPPING_OPTIONAL = {'recursive', 'harness', 'mode'}
+MODES = ('file', 'exclusive')
 
 
 @dataclass(frozen=True)
@@ -36,8 +38,15 @@ def _mapping(item):
     recursive = item.get('recursive', False)
     if not isinstance(recursive, bool):
         raise HubError('manifest recursive must be a boolean')
+    harness = item.get('harness')
+    if harness is not None and (not isinstance(harness, str) or harness not in HARNESSES):
+        raise HubError('manifest harness must be one of ' + ', '.join(HARNESSES))
+    mode = item.get('mode', 'file')
+    if mode not in MODES:
+        raise HubError('manifest mode must be one of ' + ', '.join(MODES))
     return {'root': _relative(item['root'], 'root'), 'pattern': item['pattern'],
-            'target': _relative(item['target'], 'target'), 'recursive': recursive}
+            'target': _relative(item['target'], 'target'), 'recursive': recursive,
+            'harness': harness, 'mode': mode}
 
 
 def validate_manifest(manifest):
@@ -100,12 +109,25 @@ def _walk(repo, mapping, exclude):
     return found
 
 
-def collect(repo, manifest):
+def _active(mapping, harnesses):
+    """A mapping without a harness is shared. With harnesses=None nothing is filtered."""
+    return mapping['harness'] is None or harnesses is None or mapping['harness'] in harnesses
+
+
+def exclusive_dirs(manifest, harnesses=None):
+    """Target directories the hub fully owns, for the mappings active under these harnesses."""
+    return sorted({m['target'] for kind in ('files', 'symlinks') for m in manifest[kind]
+                   if m['mode'] == 'exclusive' and _active(m, harnesses)})
+
+
+def collect(repo, manifest, harnesses=None):
     """Return (files, symlinks) as sorted Mapping lists; targets must be unique."""
     result, targets = {}, set()
     for kind in ('files', 'symlinks'):
         items = []
         for mapping in manifest[kind]:
+            if not _active(mapping, harnesses):
+                continue
             items.extend(_walk(repo, mapping, manifest['exclude']))
         for item in items:
             if item.target in targets:

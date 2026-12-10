@@ -2,7 +2,7 @@
   "version": 1,
   "exclude": ["__pycache__", "*.pyc", ".*"],
   "files": [
-    {"root": "pi/extensions", "pattern": "*.ts", "recursive": false, "target": ".pi/agent/extensions"}
+    {"root": "pi/extensions", "pattern": "*.ts", "recursive": false, "target": ".pi/agent/extensions", "harness": "pi"}
   ],
   "symlinks": [],
   "todo": [
