@@ -209,3 +209,44 @@ def test_current_pointer_cannot_name_an_external_location(isolated):
     pointer.symlink_to(isolated / ('sha256-' + '1' * 64))
     with pytest.raises(receiver.ProtocolError):
         read_pointer(pointer, windows=False)
+
+
+def _commit_then_crash(state, header, operations, monkeypatch):
+    """Run a transaction whose pending file cannot be removed: a crash after the journal append."""
+    from kstack_apply import storage
+    transaction = storage.Transaction(state, header, operations)
+
+    def crash(_state):
+        raise OSError('simulated crash after journal append')
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, 'clear_pending', crash)
+        with pytest.raises(OSError):
+            transaction.apply()
+    return transaction.record
+
+
+def test_crash_after_journal_append_keeps_the_commit(isolated, monkeypatch):
+    from kstack_apply import storage
+    state = isolated / 'apply'
+    target = isolated / 'home' / 'tool'
+    digest = 'sha256:' + 'a' * 64
+    header = {'op': 'apply', 'generation': 1, 'digest': digest}
+    operations = [{'path': target, 'action': 'write', 'content': b'new', 'mode': 0o600}]
+    record = _commit_then_crash(state, header, operations, monkeypatch)
+    assert target.read_bytes() == b'new'
+    assert (state / 'pending.json').exists()
+    assert record['id'] in storage.journal_ids(state)
+    storage.settle(state)
+    assert not (state / 'pending.json').exists()
+    assert target.read_bytes() == b'new'
+    assert storage.read_pointer(state / 'current') == digest
+    assert not (state / 'recovered.json').exists()
+
+
+def test_settle_leaves_an_uncommitted_pending_alone(isolated):
+    from kstack_apply import storage
+    state = isolated / 'apply'
+    header = {'op': 'apply', 'generation': 1, 'digest': 'sha256:' + 'b' * 64}
+    storage.Transaction(state, header, []).prepare()
+    storage.settle(state)
+    assert (state / 'pending.json').exists()

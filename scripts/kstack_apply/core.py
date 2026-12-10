@@ -408,6 +408,7 @@ def gc_releases(cfg):
 
 def prune_backups(cfg):
     """Keep the backups of the last N committed transactions and of any pending one."""
+    storage.settle(cfg.state)
     root = cfg.state / 'backups'
     if not root.is_dir():
         return
@@ -462,8 +463,9 @@ def journaled_restore(cfg, record, windows):
     operations = [restore_operation(cfg, Path(item['path']), item['before']) for item in reversed(record['ops'])]
     header = {'op': 'recover', 'generation': storage.generation(cfg.state), 'digest': record['before_current']}
     transaction = storage.Transaction(cfg.state, header, operations, windows=windows)
+    # The journal record of this transaction is the recovery marker: it commits atomically with it.
+    transaction.record['recovers'] = record['id']
     transaction.apply()
-    storage.write_json(cfg.state / 'recovered.json', {'id': transaction.record['id'], 'generation': storage.generation(cfg.state)})
 
 
 def execute(header, bundle, cfg, result):
@@ -493,11 +495,15 @@ def execute(header, bundle, cfg, result):
         if not cfg.state.exists():
             raise ProtocolError('no local state to recover')
         with storage.ApplyLock(cfg.state):
+            storage.settle(cfg.state)
             pending_path = cfg.state / 'pending.json'
             pending = storage.read_json(pending_path)
             recovered = storage.read_json(cfg.state / 'recovered.json', {})
-            if pending is not None or recovered.get('generation') != storage.generation(cfg.state):
-                record = pending if pending is not None else storage.last_record(cfg.state)
+            last = storage.last_record(cfg.state)
+            # A journaled recover transaction is its own durable marker: nothing left to do.
+            done = pending is None and last is not None and last['op'] == 'recover'
+            if not done and (pending is not None or recovered.get('generation') != storage.generation(cfg.state)):
+                record = pending if pending is not None else last
                 if not record:
                     raise ProtocolError('no transaction to recover')
                 if recovered.get('id') == record['id']:
@@ -511,6 +517,9 @@ def execute(header, bundle, cfg, result):
             gc_releases(cfg)
             result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows))
         return
+    if cfg.state.exists():
+        with storage.ApplyLock(cfg.state):
+            storage.settle(cfg.state)
     if (cfg.state / 'pending.json').exists():
         raise ProtocolError('unfinished transaction; run local recover')
     members = validate_tar(bundle)
@@ -578,7 +587,7 @@ def execute(header, bundle, cfg, result):
                         shutil.rmtree(temporary)
             transaction.apply()
         except Exception:
-            if (cfg.state / 'pending.json').exists():
+            if not storage.settle(cfg.state) and (cfg.state / 'pending.json').exists():
                 storage.undo_record(cfg.state, transaction.record, windows=windows)
             raise
         gc_releases(cfg)

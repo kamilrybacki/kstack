@@ -320,12 +320,27 @@ class Transaction:
             except FileNotFoundError:
                 previous = b''
             record = json.dumps(self.record, separators=(',', ':')).encode() + b'\n'
+            # The journal append is the one durable commit point (atomic replace).
             atomic_write(journal, previous + record)
-            (self.state / 'pending.json').unlink()
         except Exception:
             # Keep pending if restoration itself fails. Recovery can resume it.
             undo_record(self.state, self.record, windows=self.windows)
             raise
+        # Past the commit point nothing may be undone; settle() finishes this after a crash.
+        clear_pending(self.state)
+
+
+def clear_pending(state):
+    (Path(state) / 'pending.json').unlink(missing_ok=True)
+
+
+def settle(state):
+    """Drop a pending file whose transaction is already journaled (committed). True if dropped."""
+    pending = read_json(Path(state) / 'pending.json', None)
+    if pending is not None and pending.get('id') in journal_ids(state):
+        clear_pending(state)
+        return True
+    return False
 
 
 def undo_record(state, record, *, windows=None):
@@ -353,7 +368,10 @@ def undo_record(state, record, *, windows=None):
     set_pointer(Path(state) / 'current', record['before_current'], windows=windows)
     high = max(generation(state), record['generation'])
     atomic_write(Path(state) / 'generation', str(high).encode())
-    write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
+    if record['op'] != 'recover':
+        write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
+    else:
+        (Path(state) / 'recovered.json').unlink(missing_ok=True)
     (Path(state) / 'pending.json').unlink(missing_ok=True)
 
 

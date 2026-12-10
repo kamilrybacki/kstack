@@ -236,3 +236,34 @@ def test_backup_listing_reports_retained_transactions(client):
     newest = listing[0]
     assert newest['generation'] == 2 and newest['op'] == 'apply' and newest['digest'].startswith('sha256:')
     assert str(client.home / 'tool') in newest['paths'] and newest['time']
+
+
+def test_a_journaled_commit_with_a_surviving_pending_file_is_recovered_as_committed(client):
+    config = client.tmp / 'config' / 'kstack' / 'env'
+    config.write_text(config.read_text() + 'KSTACK_BACKUP_KEEP=2\n')
+    apply_versions(client, 2)
+    state = client.tmp / 'apply'
+    last = json.loads((state / 'journal.jsonl').read_text().splitlines()[-1])
+    # Crash image: the commit is journaled but the pending file survived.
+    (state / 'pending.json').write_text(json.dumps(last))
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    newest = json.loads((state / 'journal.jsonl').read_text().splitlines()[-1])
+    # Settled as committed, then restored by a journaled recover: not undone as an aborted tx.
+    assert newest['op'] == 'recover' and newest['recovers'] == last['id']
+    assert (client.home / 'tool').read_bytes() == b'version 1'
+    assert not (state / 'pending.json').exists()
+    assert last['id'] in tx_dirs(client)
+
+
+def test_a_crash_after_the_recover_commit_does_not_undo_the_restore(client):
+    apply_versions(client, 2)
+    assert client('recover', unsigned=True)[0].returncode == 0
+    state = client.tmp / 'apply'
+    ids = journal_ids(client)
+    # Crash image: the recover transaction is journaled, its pending file was never removed.
+    (state / 'pending.json').write_text((state / 'journal.jsonl').read_text().splitlines()[-1])
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 1'
+    assert journal_ids(client) == ids and not (state / 'pending.json').exists()
