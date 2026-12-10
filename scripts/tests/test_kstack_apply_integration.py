@@ -396,14 +396,14 @@ def test_rollback_remerges_live_user_hook_edits_after_last_apply(client):
     assert 'tool' in settings.read_text()
 
 
-def test_recover_conflict_preserves_later_user_edits(client):
+def test_recover_snapshots_later_user_edits_before_restoring(client):
     bundle, desired = managed_file(client)
     assert client(bundle=bundle, managed=desired)[0].returncode == 0
     (client.home / 'tool').write_bytes(b'user after')
     proc, result = client('recover', unsigned=True)
-    assert proc.returncode != 0 and not result['ok']
-    assert (client.home / 'tool').read_bytes() == b'user after'
-    assert (client.tmp / 'apply/current/payload').read_bytes() == b'first'
+    assert proc.returncode == 0, result
+    assert not (client.home / 'tool').exists()
+    assert any(path.read_bytes() == b'user after' for path in (client.tmp / 'apply/backups').rglob('*') if path.is_file())
 
 
 def test_unmanaged_crlf_bytes_are_unchanged(client):

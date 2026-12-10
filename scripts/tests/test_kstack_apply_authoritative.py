@@ -1,5 +1,8 @@
 """Authoritative ownership: overwrite drift, prune exclusive dirs, keep backups. Fixtures only."""
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -156,3 +159,80 @@ def test_status_reports_mode_drift(client):
     (client.home / 'tool').chmod(0o777)
     _, result = client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []})
     assert result['drift'] == [str(client.home / 'tool')]
+
+
+def tx_dirs(client):
+    root = client.tmp / 'apply' / 'backups'
+    return sorted(path.name for path in root.iterdir()) if root.exists() else []
+
+
+def journal_ids(client):
+    lines = (client.tmp / 'apply' / 'journal.jsonl').read_text().splitlines()
+    return [json.loads(line)['id'] for line in lines if line.strip()]
+
+
+def apply_versions(client, count, start=1, **options):
+    for number in range(start, start + count):
+        content = f'version {number}'.encode()
+        proc, result = client(bundle=archive([('payload', 'file', content)]), managed=managed(client, [('payload', 'tool')]),
+                              generation=number, **options)
+        assert proc.returncode == 0, result
+
+
+def test_retention_keeps_the_newest_five_transaction_backups_by_default(client):
+    apply_versions(client, 7)
+    ids = journal_ids(client)
+    assert len(ids) == 7
+    assert tx_dirs(client) == sorted(ids[-5:])
+
+
+def test_retention_is_configurable_and_never_drops_below_one(client):
+    config = client.tmp / 'config' / 'kstack' / 'env'
+    config.write_text(config.read_text() + 'KSTACK_BACKUP_KEEP=0\n')
+    apply_versions(client, 3)
+    assert tx_dirs(client) == sorted(journal_ids(client)[-1:])
+    config.write_text(config.read_text().replace('KSTACK_BACKUP_KEEP=0', 'KSTACK_BACKUP_KEEP=2'))
+    apply_versions(client, 1, start=4)
+    assert tx_dirs(client) == sorted(journal_ids(client)[-2:])
+
+
+def test_recover_restores_the_previous_state_and_journals_local_edits_first(client):
+    apply_versions(client, 2)
+    (client.home / 'tool').write_bytes(b'local edit')
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 1'
+    assert b'local edit' in backups(client)
+    ids = journal_ids(client)
+    last = json.loads((client.tmp / 'apply' / 'journal.jsonl').read_text().splitlines()[-1])
+    assert last['op'] == 'recover' and last['id'] == ids[-1]
+    # A second recover with nothing new is a no-op.
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 1'
+    assert journal_ids(client) == ids
+
+
+def test_rollback_with_a_local_edit_snapshots_it_instead_of_refusing(client):
+    first = archive([('payload', 'file', b'version 1')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=first, managed=desired, generation=1)[0].returncode == 0
+    second = archive([('payload', 'file', b'version 2')])
+    assert client(bundle=second, managed=desired, generation=2)[0].returncode == 0
+    (client.home / 'tool').write_bytes(b'local edit')
+    proc, result = client('rollback', bundle=first, managed=desired, generation=3)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'version 1'
+    assert b'local edit' in backups(client)
+
+
+def test_backup_listing_reports_retained_transactions(client):
+    apply_versions(client, 2)
+    env = dict(client.env, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    proc = subprocess.run([sys.executable, '-m', 'kstack_apply.backups'], capture_output=True, env=env, text=True)
+    assert proc.returncode == 0, proc.stderr
+    listing = json.loads(proc.stdout)['backups']
+    assert [item['id'] for item in listing] == journal_ids(client)[::-1]
+    newest = listing[0]
+    assert newest['generation'] == 2 and newest['op'] == 'apply' and newest['digest'].startswith('sha256:')
+    assert str(client.home / 'tool') in newest['paths'] and newest['time']

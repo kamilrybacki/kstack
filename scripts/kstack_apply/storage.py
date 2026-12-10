@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import hashlib
 import errno
 import json
@@ -275,7 +276,7 @@ class Transaction:
         self.state = Path(state)
         self.windows = windows
         self.record = {'id': uuid.uuid4().hex, 'op': header['op'], 'generation': header['generation'],
-                       'digest': header['digest'], 'ops': [],
+                       'digest': header['digest'], 'time': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'ops': [],
                        'before_current': read_pointer(self.state / 'current', windows=windows)}
         self.operations = operations
         self.prepared = False
@@ -354,6 +355,18 @@ def undo_record(state, record, *, windows=None):
     atomic_write(Path(state) / 'generation', str(high).encode())
     write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
     (Path(state) / 'pending.json').unlink(missing_ok=True)
+
+
+def journal_records(state):
+    path = Path(state) / 'journal.jsonl'
+    if not path.exists():
+        return []
+    with path.open(encoding='utf-8') as journal:
+        return [json.loads(line) for line in journal if line.strip()]
+
+
+def journal_ids(state):
+    return [record['id'] for record in journal_records(state)]
 
 
 def last_record(state):

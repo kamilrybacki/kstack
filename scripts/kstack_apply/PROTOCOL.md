@@ -120,12 +120,29 @@ whitespace, key order and escapes) survive merging. Malformed settings fail the
 whole plan. Inventory-owned files and links absent from the desired set are
 pruned, with before-state backups; unrelated items are never pruned.
 
-An existing target that is not in inventory is refused, with one exception: a
-desired file target that is already a regular file (not a symlink) whose bytes
-equal the bundle bytes is adopted into inventory without a write. Permission
-bits are not compared and are left as found. Any byte difference, a symlink, a
-directory or a desired link target still refuses the whole plan. Once adopted,
-the file is owned and is pruned like any other when a later generation drops it.
+## Authoritative ownership
+
+A synced install holds only what the hub defines. Each mapping carries an optional
+`mode` inside the signed managed set (older headers without it stay valid):
+
+- `file` (default): an existing target that is not in inventory and differs from the
+  bundle is snapshotted into `backups/<tx>` and then overwritten. An identical
+  regular file is adopted without a write. A directory at a file target still
+  refuses the plan; a symlink at a file target is snapshotted and replaced.
+- `exclusive`: the target directory is fully owned. Files in it that the bundle does
+  not define are pruned, each with a before-state backup. A nested symlinked
+  directory or a special file inside it refuses the plan, and broad directories
+  (such as a harness root) cannot be made exclusive.
+
+Each harness settings entry has `settings_mode`: `merge` (default; unmanaged JSON
+keys and hooks survive) or `authoritative` (the bundle's settings replace the file,
+so keys the bundle no longer defines disappear; the old file stays recoverable from
+the backup). Hook merging for managed commands is unchanged in both modes.
+
+Never touched under any mode: anything outside the explicit mapping targets and
+exclusive directories, including credentials, `auth.json`, sessions, history,
+caches and `.claude.json`. Settings-file and hook edits are not part of drift
+detection; they are simply replaced or re-merged on the next apply.
 
 Status reports candidates in `.local/bin`, `jev/fragments` and the user systemd
 directory under the HOME/config roots. Candidates are dangling links pointing
@@ -172,7 +189,24 @@ file replacement on Windows. The tests inject both pointer/lock modes on POSIX;
 actual Windows filesystem integration still needs a Windows runner.
 
 After commit only active, last-good and staged releases/manifests are kept
-(usually two while idle). Journal backups remain available for recovery. Automatic
+(usually two while idle).
+
+Backups: every apply snapshots the actual pre-state of each touched path, including
+paths that drifted from the last applied state. After each commit the receiver keeps
+the `backups/<tx>` directories of the last N committed transactions (default 5, set
+`KSTACK_BACKUP_KEEP` in `$HOME/.config/kstack/env`; values below 1 count as 1) plus
+the one referenced by `pending.json`, and removes the rest, including orphans of
+failed transactions. `last-good` keeps its meaning of the previous active digest, so
+two bad applies in a row leave `last-good` pointing at a bad release. The retained
+transaction backups are the deeper fallback.
+
+List the retained transactions locally and offline with
+`python -m kstack_apply.backups` (run from the scripts directory or with it on
+`PYTHONPATH`). It takes no arguments or remote input and prints JSON with, newest
+first, each transaction's id, op, generation, digest, time and paths. Do not add
+argument parsing to `kstack_apply.__main__`: arguments there are ignored, including
+from SSH forced commands.
+ Automatic
 failure undo restores before-state; a process death leaves pending recovery.
 All recovery paths and backups are preflighted before restoration, including
 checking for changed or symlinked ancestors.
@@ -182,23 +216,32 @@ checking for changed or symlinked ancestors.
 - **apply**: authenticated install; generation must exceed the local high-water
   mark. Merge managed hooks, write desired files/links and prune the old inventory.
 - **status**: authenticated, read-only; reports the local active digest/generation,
-  preflight paths, subscription and candidates without creating state.
+  preflight paths, subscription and candidates without creating state. It also
+  reports a bounded `drift` list: owned files whose content differs from the last
+  applied state, and files present in exclusive directories that the bundle does
+  not define. Paths only, never contents. The hub treats a host reporting drift as
+  not in sync and re-applies the same digest with a higher generation, recording
+  the drift paths in the store status and cycle log.
 - **rollback**: authenticated **new, higher generation**. Send the original tar
   and managed set for a release still retained locally. A missing release or
-  differing manifest is rejected. Restore transaction before-state where still
-  unchanged, including local file edits made before the rolled-back apply.
-  Hook settings edited since that apply are re-merged into the current config,
-  preserving live unmanaged hooks. A changed file or newly occupied unowned path
-  causes a conflict instead of overwriting user data. Rollback itself is journaled.
+  differing manifest is rejected. Restore the transaction before-state, including
+  local file edits made before the rolled-back apply. Hook settings edited since
+  that apply are re-merged into the current config, preserving live unmanaged
+  hooks. Targets edited since the apply do not block the rollback: the rollback
+  transaction snapshots their current state first, so nothing is lost. Rollback
+  itself is journaled.
 - **recover**: local unsigned envelope (zero-length signature is allowed), usually
   with an empty archive, its SHA-256 and empty managed set. Refused whenever
   `SSH_CONNECTION` or `SSH_ORIGINAL_COMMAND` is present, even if empty. Undo the
-  pending transaction, otherwise the last committed transaction, restore its prior
-  pointer and preserve the generation high-water mark. Repeated recovery is
-  idempotent for the recovered generation. All targets must still match a journaled before/after/intermediate
-  state; later user edits cause an error before any target is restored. Correct
-  the conflict locally before retrying. First-apply recovery removes the managed
-  additions and clears current. No CLI flag bypasses the stdin-only contract.
+  pending transaction with the original conflict checks (changed or symlinked
+  ancestors, targets matching no journaled state fail closed). Otherwise restore
+  the last committed transaction's before-state as a new journaled transaction:
+  the current state, including local edits, is snapshotted first and then restored,
+  so nothing is lost and later edits do not block the restore. The recover
+  transaction does not raise the generation high-water mark, and `recovered.json`
+  points at it, so repeating recovery is idempotent. First-apply recovery removes
+  the managed additions and clears current. No CLI flag bypasses the stdin-only
+  contract.
 
 Successful mutations and status emit exactly one JSON object and exit 0. Failure
 emits one object and exits nonzero:

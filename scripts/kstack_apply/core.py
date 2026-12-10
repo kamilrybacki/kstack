@@ -28,6 +28,9 @@ def no_symlink_ancestors(path, *, include_leaf=False):
             raise ProtocolError('non-directory install ancestor')
 
 
+DEFAULT_BACKUP_KEEP = 5
+
+
 class Config:
     def __init__(self, env):
         self.env = env
@@ -54,6 +57,10 @@ class Config:
             raise ProtocolError('state path must be absolute')
         no_symlink_ancestors(self.state, include_leaf=True)
         self.subscription = get('KSTACK_SUBSCRIPTION')
+        try:
+            self.backup_keep = max(1, int(get('KSTACK_BACKUP_KEEP', DEFAULT_BACKUP_KEEP)))
+        except ValueError:
+            self.backup_keep = DEFAULT_BACKUP_KEEP
         self.paths = {'claude': self.home / '.claude/settings.json', 'codex': self.home / '.codex/hooks.json',
                       'agy': self.home / '.gemini/config/hooks.json', 'pi': self.home / '.pi/agent/extensions/hooks-registry.ts',
                       'opencode': self.config_home / 'opencode/plugin/hooks-registry.js'}
@@ -396,6 +403,26 @@ def gc_releases(cfg):
         for path in manifests.iterdir():
             if path.stem not in kept:
                 path.unlink()
+    prune_backups(cfg)
+
+
+def prune_backups(cfg):
+    """Keep the backups of the last N committed transactions and of any pending one."""
+    root = cfg.state / 'backups'
+    if not root.is_dir():
+        return
+    committed = storage.journal_ids(cfg.state)
+    keep = set(committed[-cfg.backup_keep:])
+    pending = storage.read_json(cfg.state / 'pending.json')
+    if isinstance(pending, dict) and isinstance(pending.get('id'), str):
+        keep.add(pending['id'])
+    for path in root.iterdir():
+        if path.name in keep:
+            continue
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+        else:
+            shutil.rmtree(path)
 
 
 def validate_record(cfg, record):
@@ -417,6 +444,26 @@ def validate_record(cfg, record):
             no_symlink_ancestors(backup)
             if backup.is_symlink() or not backup.is_file():
                 raise ProtocolError('missing or unsafe recovery backup')
+
+
+def restore_operation(cfg, path, before):
+    if before['kind'] == 'missing':
+        return {'action': 'delete', 'path': path}
+    if before['kind'] == 'symlink':
+        return {'action': 'symlink', 'path': path, 'target': before['target']}
+    return {'action': 'write', 'path': path, 'content': (cfg.state / before['backup']).read_bytes(), 'mode': before['mode']}
+
+
+def journaled_restore(cfg, record, windows):
+    """Restore a committed record's before-state as a new transaction.
+
+    The transaction snapshots whatever is on disk first, so later local edits are kept in backups.
+    """
+    operations = [restore_operation(cfg, Path(item['path']), item['before']) for item in reversed(record['ops'])]
+    header = {'op': 'recover', 'generation': storage.generation(cfg.state), 'digest': record['before_current']}
+    transaction = storage.Transaction(cfg.state, header, operations, windows=windows)
+    transaction.apply()
+    storage.write_json(cfg.state / 'recovered.json', {'id': transaction.record['id'], 'generation': storage.generation(cfg.state)})
 
 
 def execute(header, bundle, cfg, result):
@@ -457,7 +504,10 @@ def execute(header, bundle, cfg, result):
                     pending_path.unlink(missing_ok=True)
                 else:
                     validate_record(cfg, record)
-                    storage.undo_record(cfg.state, record, windows=windows)
+                    if pending is not None:
+                        storage.undo_record(cfg.state, record, windows=windows)
+                    else:
+                        journaled_restore(cfg, record, windows)
             gc_releases(cfg)
             result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows))
         return
@@ -493,13 +543,8 @@ def execute(header, bundle, cfg, result):
                         if fresh_merge is not None:
                             operations.append(fresh_merge)
                         continue
-                    raise ProtocolError('rollback conflict: target changed since last apply')
-                if before['kind'] == 'missing':
-                    operations.append({'action': 'delete', 'path': path})
-                elif before['kind'] == 'symlink':
-                    operations.append({'action': 'symlink', 'path': path, 'target': before['target']})
-                else:
-                    operations.append({'action': 'write', 'path': path, 'content': (cfg.state / before['backup']).read_bytes(), 'mode': before['mode']})
+                    # A later local edit is snapshotted by the transaction below, then replaced.
+                operations.append(restore_operation(cfg, path, before))
             operations.extend(fresh_merges.values())
             # Inventory must describe restored ownership, including adopted legacy hooks.
             inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)
