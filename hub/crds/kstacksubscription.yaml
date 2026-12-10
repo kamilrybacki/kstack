@@ -73,6 +73,15 @@
                       "message": {"type": "string"},
                       "at": {"type": "string"}
                     }
+                  },
+                  "drift": {
+                    "type": "object",
+                    "nullable": true,
+                    "required": ["paths", "at"],
+                    "properties": {
+                      "paths": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 1024}},
+                      "at": {"type": "string"}
+                    }
                   }
                 }
               }

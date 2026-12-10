@@ -140,15 +140,16 @@ def test_recover_finishes_pending_cleanup_after_interruption(isolated, monkeypat
     header = {'op': 'apply', 'generation': 1, 'digest': 'sha256:' + '1' * 64}
     storage.Transaction(cfg.state, header, []).prepare()
     pending = cfg.state / 'pending.json'
-    original_unlink = Path.unlink
+    from kstack_apply import safefs
+    original_remove = safefs.remove_tree
 
     def interrupt_cleanup(path, *args, **kwargs):
-        if path == pending:
+        if Path(path) == pending:
             raise KeyboardInterrupt('simulated interruption after recovery marker')
-        return original_unlink(path, *args, **kwargs)
+        return original_remove(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, 'unlink', interrupt_cleanup)
+        patch.setattr(safefs, 'remove_tree', interrupt_cleanup)
         with pytest.raises(KeyboardInterrupt):
             core.execute({'op': 'recover'}, b'', cfg, {})
 
@@ -167,10 +168,10 @@ def test_journal_commit_replaces_records_atomically(isolated, monkeypatch):
     transaction = storage.Transaction(isolated, header, [])
     original_replace = os.replace
 
-    def interrupt_commit(source, target):
-        if target == journal:
+    def interrupt_commit(source, target, **kwargs):
+        if target in (journal, journal.name):
             raise KeyboardInterrupt('simulated interruption before journal replacement')
-        return original_replace(source, target)
+        return original_replace(source, target, **kwargs)
 
     monkeypatch.setattr(os, 'replace', interrupt_commit)
     with pytest.raises(KeyboardInterrupt):
@@ -209,3 +210,69 @@ def test_current_pointer_cannot_name_an_external_location(isolated):
     pointer.symlink_to(isolated / ('sha256-' + '1' * 64))
     with pytest.raises(receiver.ProtocolError):
         read_pointer(pointer, windows=False)
+
+
+def _commit_then_crash(state, header, operations, monkeypatch):
+    """Run a transaction whose pending file cannot be removed: a crash after the journal append."""
+    from kstack_apply import storage
+    transaction = storage.Transaction(state, header, operations)
+
+    def crash(_state):
+        raise OSError('simulated crash after journal append')
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, 'clear_pending', crash)
+        with pytest.raises(OSError):
+            transaction.apply()
+    return transaction.record
+
+
+def test_crash_after_journal_append_keeps_the_commit(isolated, monkeypatch):
+    from kstack_apply import storage
+    state = isolated / 'apply'
+    target = isolated / 'home' / 'tool'
+    digest = 'sha256:' + 'a' * 64
+    header = {'op': 'apply', 'generation': 1, 'digest': digest}
+    operations = [{'path': target, 'action': 'write', 'content': b'new', 'mode': 0o600}]
+    record = _commit_then_crash(state, header, operations, monkeypatch)
+    assert target.read_bytes() == b'new'
+    assert (state / 'pending.json').exists()
+    assert record['id'] in storage.journal_ids(state)
+    storage.settle(state)
+    assert not (state / 'pending.json').exists()
+    assert target.read_bytes() == b'new'
+    assert storage.read_pointer(state / 'current') == digest
+    assert not (state / 'recovered.json').exists()
+
+
+def test_settle_leaves_an_uncommitted_pending_alone(isolated):
+    from kstack_apply import storage
+    state = isolated / 'apply'
+    header = {'op': 'apply', 'generation': 1, 'digest': 'sha256:' + 'b' * 64}
+    storage.Transaction(state, header, []).prepare()
+    storage.settle(state)
+    assert (state / 'pending.json').exists()
+
+
+def test_error_after_journal_publication_keeps_the_commit(isolated, monkeypatch):
+    from kstack_apply import storage
+    state = isolated / 'apply'
+    target = isolated / 'home' / 'tool'
+    digest = 'sha256:' + 'b' * 64
+    header = {'op': 'apply', 'generation': 1, 'digest': digest}
+    operations = [{'path': target, 'action': 'write', 'content': b'new', 'mode': 0o600}]
+    real = storage.atomic_write
+
+    def publish_then_fail(path, content, **kwargs):
+        real(path, content, **kwargs)
+        if Path(path).name == 'journal.jsonl':
+            raise OSError('directory fsync failed after replace')
+    monkeypatch.setattr(storage, 'atomic_write', publish_then_fail)
+    transaction = storage.Transaction(state, header, operations)
+    with pytest.raises(OSError):
+        transaction.apply()
+    assert transaction.record['id'] in storage.journal_ids(state)
+    assert target.read_bytes() == b'new'
+    assert (state / 'pending.json').exists()
+    assert not (state / 'recovered.json').exists()
+    assert storage.settle(state)
+    assert storage.read_pointer(state / 'current') == digest

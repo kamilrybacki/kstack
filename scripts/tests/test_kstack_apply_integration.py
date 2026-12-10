@@ -29,7 +29,7 @@ def client(tmp_path):
     config = Path(env['XDG_CONFIG_HOME']) / 'kstack' / 'env'
     config.parent.mkdir(parents=True)
     config.write_text(f'KSTACK_HOST_ID=main-host\nKSTACK_APPLY_ALLOWED_SIGNERS={allowed}\nKSTACK_APPLY_STATE_DIR={tmp_path / "apply"}\n')
-    def run(op='apply', generation=1, bundle=b'', managed=None, host='main-host', namespace='kstack-bundle', mutate=None, raw=None, extra_env=None, overrides=None, unsigned=False):
+    def run(op='apply', generation=1, bundle=b'', managed=None, host='main-host', namespace='kstack-bundle', mutate=None, raw=None, extra_env=None, overrides=None, unsigned=False, timeout=None):
         header = {'v': 1, 'op': op, 'host': host, 'digest': 'sha256:' + hashlib.sha256(bundle).hexdigest(), 'generation': generation, 'issued_at': '2026-01-01T00:00:00Z', 'managed': managed or {'files': [], 'entries': {}, 'symlinks': []}}
         header.update(overrides or {})
         signed_sig = (tmp_path / 'signed').with_suffix('.sig')
@@ -46,7 +46,7 @@ def client(tmp_path):
         envelope = struct.pack('>I', len(data)) + data + struct.pack('>I', len(signature)) + signature + bundle
         child_env = dict(env, PYTHONPATH=str(ROOT / 'scripts'))
         child_env.update(extra_env or {})
-        proc = subprocess.run([sys.executable, '-m', 'kstack_apply'], input=envelope if raw is None else raw, capture_output=True, env=child_env)
+        proc = subprocess.run([sys.executable, '-m', 'kstack_apply'], input=envelope if raw is None else raw, capture_output=True, env=child_env, timeout=timeout)
         return proc, json.loads(proc.stdout)
     run.home, run.env, run.tmp = home, env, tmp_path
     return run
@@ -120,13 +120,15 @@ def test_apply_rejects_replayed_generation(client):
         assert proc.returncode != 0 and not result['ok']
 
 
-def test_refuses_to_overwrite_unmanaged_file(client):
+def test_overwrites_unmanaged_file_and_keeps_a_backup(client):
     target = client.home / 'custom'
     target.write_text('user data')
     desired = {'files': [{'source': 'payload', 'target': str(target)}], 'entries': {}, 'symlinks': []}
     proc, result = client(bundle=archive([('payload', 'file', b'bundle')]), managed=desired)
-    assert proc.returncode != 0 and not result['ok']
-    assert target.read_text() == 'user data'
+    assert proc.returncode == 0, result
+    assert target.read_bytes() == b'bundle'
+    backups = [path.read_bytes() for path in (client.tmp / 'apply' / 'backups').rglob('*') if path.is_file()]
+    assert b'user data' in backups
 
 
 def test_adopts_identical_unmanaged_file_then_prunes_it(client):
@@ -265,8 +267,8 @@ def test_release_retention_symlink_and_candidates(client):
     assert (state / 'current').is_symlink()
     assert (state / 'current/payload').read_bytes() == b'4'
     releases = set(p.name.replace('sha256-', 'sha256:', 1) for p in (state / 'releases').iterdir())
-    assert digests[-1] in releases and digests[-2] in releases and digests[0] not in releases
-    assert len(releases) <= 3
+    # Default retention keeps five transactions, and each one pins the releases it can restore.
+    assert set(digests) <= releases
     assert any(c['path'] == str(candidate) and c['reason'] for c in result['candidates'])
     assert not any(c['path'] == str(unknown) for c in result['candidates'])
     assert candidate.is_symlink() and unknown.is_symlink()
@@ -394,14 +396,14 @@ def test_rollback_remerges_live_user_hook_edits_after_last_apply(client):
     assert 'tool' in settings.read_text()
 
 
-def test_recover_conflict_preserves_later_user_edits(client):
+def test_recover_snapshots_later_user_edits_before_restoring(client):
     bundle, desired = managed_file(client)
     assert client(bundle=bundle, managed=desired)[0].returncode == 0
     (client.home / 'tool').write_bytes(b'user after')
     proc, result = client('recover', unsigned=True)
-    assert proc.returncode != 0 and not result['ok']
-    assert (client.home / 'tool').read_bytes() == b'user after'
-    assert (client.tmp / 'apply/current/payload').read_bytes() == b'first'
+    assert proc.returncode == 0, result
+    assert not (client.home / 'tool').exists()
+    assert any(path.read_bytes() == b'user after' for path in (client.tmp / 'apply/backups').rglob('*') if path.is_file())
 
 
 def test_unmanaged_crlf_bytes_are_unchanged(client):

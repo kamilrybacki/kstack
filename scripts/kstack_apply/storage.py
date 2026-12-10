@@ -2,20 +2,40 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import hashlib
 import errno
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import uuid
 
 from .protocol import ProtocolError
+# Directory-descriptor primitives live in safefs and are shared with core; re-exported here.
+from .safefs import (NOFOLLOW, _DIRECTORY, ancestor_error, lstat_leaf, open_child, parent_fd, read_leaf)  # noqa: E402,F401
+from . import safefs  # noqa: E402
+
+
+def remove(path):
+    """Unlink a leaf (no-follow); a missing leaf or missing ancestor is not an error."""
+    if not NOFOLLOW:
+        Path(path).unlink(missing_ok=True)
+        return
+    try:
+        with parent_fd(path) as (fd, name):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=fd)
+    except FileNotFoundError:
+        pass
 
 
 def atomic_write(path, content, *, mode=0o600):
     path = Path(path)
+    if NOFOLLOW:
+        return atomic_write_fd(path, content, mode)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '.tmp-', dir=str(path.parent))
     try:
@@ -25,15 +45,27 @@ def atomic_write(path, content, *, mode=0o600):
             os.fsync(output.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
-        if os.name == 'posix':
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temporary)
+
+
+def atomic_write_fd(path, content, mode):
+    with parent_fd(path, create=True) as (directory, name):
+        temporary = '.' + name + '.tmp-' + uuid.uuid4().hex
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0),
+                         0o600, dir_fd=directory)
+        try:
+            with os.fdopen(handle, 'wb') as output:
+                output.write(content)
+                output.flush()
+                os.fsync(output.fileno())
+                os.fchmod(output.fileno(), mode)
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory)
 
 
 def write_json(path, value):
@@ -42,7 +74,7 @@ def write_json(path, value):
 
 def read_json(path, default=None):
     try:
-        return json.loads(Path(path).read_text(encoding='utf-8'))
+        return json.loads(safefs.read_text(path))
     except FileNotFoundError:
         return default
 
@@ -58,17 +90,11 @@ def set_pointer(path, digest, *, windows=None):
     if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
         raise ProtocolError('invalid current pointer digest')
     if digest is None:
-        path.unlink(missing_ok=True)
+        safefs.remove_tree(path)
     elif windows:
         atomic_write(path, (digest + '\n').encode())
     else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
-        try:
-            os.symlink('releases/' + release_name(digest), temporary)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        replace_symlink(path, 'releases/' + release_name(digest))
 
 
 def read_pointer(path, *, windows=None):
@@ -77,11 +103,11 @@ def read_pointer(path, *, windows=None):
         if windows:
             if Path(path).is_symlink():
                 raise ProtocolError('invalid Windows current pointer')
-            digest = Path(path).read_text(encoding='utf-8').strip()
+            digest = safefs.read_text(path).strip()
             if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
                 raise ProtocolError('invalid current pointer digest')
             return digest
-        destination = os.readlink(path)
+        destination = safefs.readlink(path)
         match = re.fullmatch(r'releases/sha256-([0-9a-f]{64})', destination)
         if match is None:
             raise ProtocolError('current pointer must name a local release')
@@ -204,6 +230,20 @@ def claim_lock(state):
 
 def fingerprint(path):
     path = Path(path)
+    if NOFOLLOW:
+        try:
+            with parent_fd(path) as (fd, name):
+                info = lstat_leaf(fd, name)
+                if info is None:
+                    return {'kind': 'missing'}
+                if stat.S_ISLNK(info.st_mode):
+                    return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
+                if not stat.S_ISREG(info.st_mode):
+                    raise ProtocolError('refusing non-file target')
+                data, mode = read_leaf(fd, name)
+                return {'kind': 'file', 'digest': hashlib.sha256(data).hexdigest(), 'mode': mode}
+        except FileNotFoundError:
+            return {'kind': 'missing'}
     if path.is_symlink():
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
@@ -221,12 +261,28 @@ def matches(path, expected):
 def before_fingerprint(before, state):
     if before['kind'] != 'file':
         return before
-    content = (Path(state) / before['backup']).read_bytes()
+    content = safefs.read_bytes(Path(state) / before['backup'])
     return {'kind': 'file', 'digest': hashlib.sha256(content).hexdigest(), 'mode': before['mode']}
 
 
 def snapshot(path, state, backup_dir, index):
     path = Path(path)
+    if NOFOLLOW:
+        try:
+            with parent_fd(path) as (fd, name):
+                info = lstat_leaf(fd, name)
+                if info is None:
+                    return {'kind': 'missing'}
+                if stat.S_ISLNK(info.st_mode):
+                    return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
+                if not stat.S_ISREG(info.st_mode):
+                    raise ProtocolError('refusing to replace non-file target')
+                data, mode = read_leaf(fd, name)
+        except FileNotFoundError:
+            return {'kind': 'missing'}
+        backup = backup_dir / str(index)
+        atomic_write(backup, data, mode=0o600)
+        return {'kind': 'file', 'backup': str(backup.relative_to(state)), 'mode': mode}
     if path.is_symlink():
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
@@ -241,15 +297,27 @@ def snapshot(path, state, backup_dir, index):
 def restore(path, before, state):
     path = Path(path)
     if before['kind'] == 'missing':
-        path.unlink(missing_ok=True)
+        remove(path)
     elif before['kind'] == 'symlink':
         replace_symlink(path, before['target'])
     else:
-        atomic_write(path, (Path(state) / before['backup']).read_bytes(), mode=before['mode'])
+        data = safefs.read_bytes(Path(state) / before['backup'])
+        atomic_write(path, data, mode=before['mode'])
 
 
 def replace_symlink(path, target):
     path = Path(path)
+    if NOFOLLOW:
+        with parent_fd(path, create=True) as (fd, name):
+            temporary = '.' + name + '.tmp-' + uuid.uuid4().hex
+            try:
+                os.symlink(target, temporary, dir_fd=fd)
+                os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+                os.fsync(fd)
+            finally:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(temporary, dir_fd=fd)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
     try:
@@ -261,7 +329,7 @@ def replace_symlink(path, target):
 
 def generation(state):
     try:
-        value = int((Path(state) / 'generation').read_text(encoding='utf-8'))
+        value = int(safefs.read_text(Path(state) / 'generation'))
         if value < 0:
             raise ValueError()
         return value
@@ -275,7 +343,7 @@ class Transaction:
         self.state = Path(state)
         self.windows = windows
         self.record = {'id': uuid.uuid4().hex, 'op': header['op'], 'generation': header['generation'],
-                       'digest': header['digest'], 'ops': [],
+                       'digest': header['digest'], 'time': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'ops': [],
                        'before_current': read_pointer(self.state / 'current', windows=windows)}
         self.operations = operations
         self.prepared = False
@@ -306,7 +374,7 @@ class Transaction:
             for operation in self.operations:
                 path = Path(operation['path'])
                 if operation['action'] == 'delete':
-                    path.unlink(missing_ok=True)
+                    remove(path)
                 elif operation['action'] == 'symlink':
                     replace_symlink(path, operation['target'])
                 else:
@@ -315,16 +383,68 @@ class Transaction:
             self.record['status'] = 'committed'
             journal = self.state / 'journal.jsonl'
             try:
-                previous = journal.read_bytes()
+                previous = safefs.read_bytes(journal)
             except FileNotFoundError:
                 previous = b''
             record = json.dumps(self.record, separators=(',', ':')).encode() + b'\n'
+            # The journal append is the one durable commit point (atomic replace).
             atomic_write(journal, previous + record)
-            (self.state / 'pending.json').unlink()
         except Exception:
+            # An error after the journal replace (for example the directory fsync)
+            # leaves the commit visible. Keep pending for settlement; never undo it.
+            if self.record['id'] in journal_ids(self.state):
+                raise
             # Keep pending if restoration itself fails. Recovery can resume it.
             undo_record(self.state, self.record, windows=self.windows)
             raise
+        # Past the commit point nothing may be undone; settle() finishes this after a crash.
+        clear_pending(self.state)
+
+
+def clear_pending(state):
+    safefs.remove_tree(Path(state) / 'pending.json')
+
+
+def _journal_ids_in(fd):
+    try:
+        text = safefs.read_leaf(fd, 'journal.jsonl')[0].decode()
+    except FileNotFoundError:
+        return []
+    return [json.loads(line)['id'] for line in text.splitlines() if line.strip()]
+
+
+def settle(state):
+    """Drop a pending file whose transaction is already journaled (committed). True if dropped.
+
+    The state directory is opened once with O_DIRECTORY|O_NOFOLLOW; the reads, the sync and the unlink
+    all run relative to that descriptor, so a state path swapped for a symlink mid-settle is never followed.
+    """
+    if not NOFOLLOW:
+        pending = read_json(Path(state) / 'pending.json', None)
+        if pending is None or pending.get('id') not in journal_ids(state):
+            return False
+        try:
+            safefs.fsync_dir(Path(state))
+        except OSError:
+            return False
+        clear_pending(state)
+        return True
+    try:
+        with safefs.open_dir(state) as fd:
+            try:
+                pending = json.loads(safefs.read_leaf(fd, 'pending.json')[0].decode())
+            except FileNotFoundError:
+                return False
+            if pending.get('id') not in _journal_ids_in(fd):
+                return False
+            try:
+                os.fsync(fd)
+            except OSError:
+                return False
+            safefs.remove_at(fd, 'pending.json')
+            return True
+    except FileNotFoundError:
+        return False
 
 
 def undo_record(state, record, *, windows=None):
@@ -352,17 +472,56 @@ def undo_record(state, record, *, windows=None):
     set_pointer(Path(state) / 'current', record['before_current'], windows=windows)
     high = max(generation(state), record['generation'])
     atomic_write(Path(state) / 'generation', str(high).encode())
-    write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
-    (Path(state) / 'pending.json').unlink(missing_ok=True)
+    if record['op'] != 'recover':
+        write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
+    else:
+        safefs.remove_tree(Path(state) / 'recovered.json')
+    safefs.remove_tree(Path(state) / 'pending.json')
+
+
+def journal_records(state):
+    try:
+        text = safefs.read_text(Path(state) / 'journal.jsonl')
+    except FileNotFoundError:
+        return []
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def journal_ids(state):
+    return [record['id'] for record in journal_records(state)]
+
+
+def committed_record(state):
+    """The journal record that describes the live state: the last one not reverted by a later recover record."""
+    live = []
+    for record in journal_records(state):
+        if record.get('recovers'):
+            live = [item for item in live if item['id'] != record['recovers']]
+        else:
+            live.append(record)
+    return live[-1] if live else None
+
+
+def live_before(state, record_id):
+    """The live record that a recover of `record_id` brings back: the live one just before it, or None."""
+    live = []
+    for record in journal_records(state):
+        if record.get('recovers'):
+            live = [item for item in live if item['id'] != record['recovers']]
+        else:
+            if record['id'] == record_id:
+                return live[-1] if live else None
+            live.append(record)
+    return live[-1] if live else None
 
 
 def last_record(state):
-    path = Path(state) / 'journal.jsonl'
-    if not path.exists():
+    try:
+        text = safefs.read_text(Path(state) / 'journal.jsonl')
+    except FileNotFoundError:
         return None
     last = None
-    with path.open(encoding='utf-8') as journal:
-        for line in journal:
-            if line.strip():
-                last = json.loads(line)
+    for line in text.splitlines():
+        if line.strip():
+            last = json.loads(line)
     return last

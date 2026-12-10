@@ -418,3 +418,179 @@ def test_state_command(lab):
                            '--host', 'main-host'], capture_output=True, text=True, env=lab.env)
     assert proc.returncode == 0
     assert json.loads(proc.stdout)['applied']['generation'] == 1
+
+
+def test_drift_is_reapplied_with_a_new_generation_and_the_same_digest(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    first = results['main-host']
+    assert first['status'] == 'applied' and first['generation'] == 1
+    edited = home / '.pi/agent/extensions/alpha.ts'
+    edited.write_bytes(b'local edit\n')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    second = results['main-host']
+    assert second['status'] == 'applied' and second['generation'] == 2
+    assert second['digest'] == first['digest']
+    assert second['drift'] == [str(edited)]
+    assert edited.read_bytes() == b'alpha\n'
+    backups = list((lab.tmp / 'main-host' / 'apply' / 'backups').rglob('*'))
+    assert any(p.is_file() and p.read_bytes() == b'local edit\n' for p in backups)
+    state = lab.store.get('main-host')
+    assert state['drift'] is None and state['applied']['generation'] == 2
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync' and results['main-host']['generation'] == 2
+    assert 'drift' not in results['main-host']
+
+
+def test_failed_drift_repair_keeps_the_drift_paths_in_the_store(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    edited = home / '.pi/agent/extensions/alpha.ts'
+    edited.write_bytes(b'local edit\n')
+    lab.set_modes('main-host', ['normal', 'reject'])
+    proc, results = lab.reconcile()
+    state = lab.store.get('main-host')
+    assert state['drift']['paths'] == [str(edited)]
+    assert 'local edit' not in json.dumps(state)
+    # The cycle result carries the paths too, for a rejected repair.
+    assert results['main-host']['status'] == 'rejected'
+    assert results['main-host']['drift'] == [str(edited)]
+
+
+def test_an_unknown_drift_repair_keeps_the_drift_paths(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    edited = home / '.pi/agent/extensions/alpha.ts'
+    edited.write_bytes(b'local edit\n')
+    lab.set_modes('main-host', ['normal', 'garbage', 'garbage'])
+    proc, results = lab.reconcile()
+    state = lab.store.get('main-host')
+    assert results['main-host']['status'] == 'unknown'
+    assert state['drift']['paths'] == [str(edited)]
+    assert results['main-host']['drift'] == [str(edited)]
+    assert 'local edit' not in json.dumps(state)
+
+
+def test_an_uncommitted_reserved_generation_is_not_recorded_as_applied(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    _, results = lab.reconcile()
+    digest = results['main-host']['digest']
+    # An interrupted same-digest repair reserved generation 2 on the host without committing it.
+    assert lab.store.allocate('main-host', digest, SHA, 'apply', ISSUED) == 2
+    (lab.tmp / 'main-host' / 'apply' / 'generation').write_text('2')
+    _, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync' and results['main-host']['generation'] == 1
+    assert lab.store.get('main-host')['applied']['generation'] == 1
+
+
+# --- committed identity ----------------------------------------------------------------------
+
+def _ctx(lab):
+    return {'repo': lab.repo, 'issued_at': ISSUED, 'source_sha': SHA, 'signing_key': lab.signing_key,
+            'ssh_key': lab.ssh_key, 'env': lab.env, 'timeout': 20}
+
+
+def _run_host(lab, monkeypatch, identity=None, from_call=0):
+    """reconcile_host in process, with replies rewritten to carry a different committed identity."""
+    from kstack_hub import reconcile as hubreconcile
+    from kstack_hub.inventory import load_inventory
+    real, seen = hubreconcile.push, []
+
+    def tampered(*args, **kwargs):
+        result = real(*args, **kwargs)
+        seen.append(result)
+        if identity is not None and len(seen) > from_call and result.reply and 'committed_identity' in result.reply:
+            result.reply['committed_identity'] = identity
+        return result
+    monkeypatch.setattr(hubreconcile, 'push', tampered)
+    entry_ = load_inventory(lab.inventory)['main-host']
+    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])
+
+
+def test_matching_identity_is_in_sync(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10')
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    assert _run_host(lab, monkeypatch)['status'] == 'in_sync'
+
+
+def test_a_different_committed_identity_is_not_in_sync(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10')
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    outcome = _run_host(lab, monkeypatch, identity='f' * 64)
+    assert outcome['status'] == 'applied' and outcome['generation'] == 2
+
+
+def test_lost_ack_with_a_different_committed_identity_is_not_applied(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'lost_ack', 'normal'])
+    outcome = _run_host(lab, monkeypatch, identity='f' * 64, from_call=1)
+    assert outcome['status'] == 'rejected' and outcome['error']['code'] == 'not_applied'
+    assert lab.store.get('main-host')['applied'] is None
+
+
+def test_lost_ack_with_the_matching_identity_is_applied(lab, monkeypatch):
+    lab.add_host('main-host', '10.0.0.10', modes=['normal', 'lost_ack', 'normal'])
+    outcome = _run_host(lab, monkeypatch)
+    assert outcome['status'] == 'applied' and outcome['generation'] == 1
+
+
+# --- reserved target identity ----------------------------------------------------------------
+
+def _restart_with_target(lab, **allocate_kwargs):
+    """Apply once, lose the store, then reserve a target for generation 1 as a restarted hub would."""
+    lab.add_host('main-host', '10.0.0.10')
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    persisted = lab.store.get('main-host')['target']
+    for path in lab.store_dir.iterdir():
+        path.unlink()
+    lab.store.set_subscription('main-host', ['claude', 'pi'])
+    assert lab.store.allocate('main-host', persisted['digest'], SHA, 'apply', ISSUED, **allocate_kwargs) == 1
+    return persisted
+
+
+def test_the_reserved_target_persists_its_identity(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    assert len(lab.store.get('main-host')['target']['identity']) == 64
+
+
+def test_a_restarted_hub_catches_up_only_with_a_matching_identity(lab):
+    persisted = _restart_with_target(lab)
+    first = lab.store.get('main-host')
+    assert 'identity' not in first['target']
+    outcome = lab.reconcile()[1]['main-host']
+    # No identity reserved: never caught up, so a new generation is pushed.
+    assert outcome['status'] == 'applied' and outcome['generation'] == 2
+    assert persisted['digest'] == outcome['digest']
+
+
+def test_a_restarted_hub_with_a_mismatched_identity_does_not_record_applied(lab):
+    _restart_with_target(lab, identity='f' * 64)
+    recorded = []
+    real = lab.store.record_result
+    lab.store.record_result = lambda host, generation, result, *a, **k: (recorded.append(generation), real(host, generation, result, *a, **k))[1]
+    outcome = lab.reconcile()[1]['main-host']
+    assert outcome['status'] == 'applied' and outcome['generation'] == 2
+    assert 1 not in recorded, recorded
+
+
+def test_a_restarted_hub_with_the_matching_identity_catches_up(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    persisted = lab.store.get('main-host')['target']
+    for path in lab.store_dir.iterdir():
+        path.unlink()
+    lab.store.set_subscription('main-host', ['claude', 'pi'])
+    lab.store.allocate('main-host', persisted['digest'], SHA, 'apply', ISSUED, identity=persisted['identity'])
+    recorded = []
+    real = lab.store.record_result
+    lab.store.record_result = lambda host, generation, result, *a, **k: (recorded.append(generation), real(host, generation, result, *a, **k))[1]
+    in_process = _run_host_plain(lab)
+    assert recorded and recorded[0] == 1, (recorded, in_process)
+
+
+def _run_host_plain(lab):
+    from kstack_hub import reconcile as hubreconcile
+    from kstack_hub.inventory import load_inventory
+    entry_ = load_inventory(lab.inventory)['main-host']
+    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])

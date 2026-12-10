@@ -9,7 +9,7 @@ from .inventory import profile_for
 from .push import DEFAULT_TIMEOUT, classify, push
 from .sign import sign
 from . import HubError
-from .store import ERROR_CODE
+from .store import ERROR_CODE, MAX_DRIFT
 
 OK_STATUSES = ('applied', 'in_sync')
 
@@ -47,6 +47,17 @@ def _preflight(ctx, host_id, entry, profile):
     return result.reply
 
 
+def _drift(reply):
+    drift = reply.get('drift')
+    if not isinstance(drift, list):
+        return []
+    return [path for path in drift if isinstance(path, str) and path][:MAX_DRIFT]
+
+
+def _with_drift(outcome, drift):
+    return {**outcome, 'drift': drift} if drift else outcome
+
+
 def _error_message(reply):
     error = reply.get('error') if isinstance(reply.get('error'), dict) else {}
     return str(error.get('message', 'rejected'))[:500]
@@ -63,46 +74,56 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
     pre = _preflight(ctx, host_id, entry, profile)
     rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at']).summary
     digest, fingerprint = rendered['digest'], rendered['fingerprint']
+    identity = rendered['identity']
     state = store.get(host_id)
     target = state['target']
     # Catch up a push whose result was never recorded (the hub stopped after the host applied it).
-    if (target and target['generation'] == pre['generation'] and target['digest'] == pre.get('digest')
+    if (target and target['generation'] == pre.get('committed_generation') and target['digest'] == pre.get('committed_digest')
+            and target.get('identity') is not None and target.get('identity') == pre.get('committed_identity')
             and (state['applied'] or {}).get('generation') != target['generation']):
         store.record_result(host_id, target['generation'], {'status': 'applied', 'digest': target['digest']})
         state = store.get(host_id)
     applied = state['applied']
+    drift = _drift(pre)
     if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
-            and pre.get('digest') == digest):
+            and pre.get('committed_digest') == digest and pre.get('committed_generation') == applied['generation']
+            and pre.get('committed_identity') == identity
+            and not drift and not pre.get('incomplete')):
         return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
     override = state['subscription'].get('override_digest')
     if override and override != digest:
         raise HostError('pinned', 'an override digest pins this host to a different bundle')
+    if drift:
+        store.record_drift(host_id, drift)
     generation = store.allocate(host_id, digest, ctx['source_sha'], 'apply', ctx['issued_at'],
-                                minimum=pre['generation'])
+                                minimum=pre['generation'], identity=identity)
     bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'])
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
     verdict = classify(result, host_id, generation, digest)
     if verdict == 'applied':
         store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
-        return {'status': 'applied', 'generation': generation, 'digest': digest, 'fingerprint': fingerprint}
+        return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
+                            'fingerprint': fingerprint}, drift)
     if verdict == 'rejected':
         code = _error_code(result.reply)
-        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply))
+        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply), drift)
     probe = _status(ctx, host_id, entry, profile)
     if _valid_status(probe, host_id):
-        if probe.reply['generation'] == generation and probe.reply.get('digest') == digest:
+        if (probe.reply.get('committed_generation') == generation and probe.reply.get('committed_digest') == digest
+                and probe.reply.get('committed_identity') == identity):
             store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
-            return {'status': 'applied', 'generation': generation, 'digest': digest, 'fingerprint': fingerprint}
+            return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
+                                'fingerprint': fingerprint}, drift)
         message = f'push outcome {result.transport or "unclear"}; the host did not apply it'
-        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message)
+        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message, drift)
     message = f'push outcome {result.transport or "unclear"}; status probe failed'
-    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message)
+    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message, drift)
 
 
-def _fail(store, host_id, generation, digest, status, code, message):
+def _fail(store, host_id, generation, digest, status, code, message, drift=None):
     store.record_result(host_id, generation, {'status': status, 'error': {'code': code, 'message': message}})
-    return {'status': status, 'generation': generation, 'digest': digest,
-            'error': {'code': code, 'message': message}}
+    return _with_drift({'status': status, 'generation': generation, 'digest': digest,
+                        'error': {'code': code, 'message': message}}, drift or [])
 
 
 def reconcile(store, inventory, ctx, only=None):

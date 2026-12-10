@@ -64,17 +64,22 @@ def _error(error, at):
     return {'code': error['code'], 'message': message, 'at': at}
 
 
+MAX_DRIFT = 50
+MAX_PATH = 1024
+
+
 def view(obj):
     """The store-independent view of a KstackSubscription object. A missing status reads as empty."""
     status = obj.get('status') or {}
     return {'subscription': dict(obj['spec']), 'target': status.get('target'), 'applied': status.get('applied'),
-            'last_error': status.get('last_error'), 'resource_version': obj['metadata']['resourceVersion']}
+            'last_error': status.get('last_error'), 'drift': status.get('drift'),
+            'resource_version': obj['metadata']['resourceVersion']}
 
 
 def new_object(host):
     return {'apiVersion': API_VERSION, 'kind': KIND, 'metadata': {'name': host},
             'spec': {'harnesses': [], 'enabled': False, 'override_digest': None},
-            'status': {'target': None, 'applied': None, 'last_error': None}}
+            'status': {'target': None, 'applied': None, 'last_error': None, 'drift': None}}
 
 
 class SubscriptionStore:
@@ -109,7 +114,7 @@ class SubscriptionStore:
             obj['spec']['override_digest'] = digest
         self._update(_host(host), change, 'spec', expected)
 
-    def allocate(self, host, digest, source_sha, op, issued_at, minimum=0, expected=None):
+    def allocate(self, host, digest, source_sha, op, issued_at, minimum=0, expected=None, identity=None):
         """Persist a new target and return its generation: above every earlier one and `minimum`."""
         _digest(digest)
         if not isinstance(source_sha, str) or not SOURCE_SHA.fullmatch(source_sha):
@@ -127,6 +132,8 @@ class SubscriptionStore:
             generation = max(seen) + 1
             status['target'] = {'generation': generation, 'digest': digest, 'source_sha': source_sha,
                                 'op': op, 'issued_at': issued_at}
+            if identity is not None:
+                status['target']['identity'] = identity
             return generation
         return self._update(_host(host), change, 'status', expected)
 
@@ -148,15 +155,27 @@ class SubscriptionStore:
                 if result.get('fingerprint') is not None:
                     status['applied']['fingerprint'] = _digest(result['fingerprint'])
                 status['last_error'] = None
+                status['drift'] = None
             else:
                 status['last_error'] = _error(result.get('error'), at)
+        self._update(_host(host), change, 'status', expected)
+
+    def record_drift(self, host, paths, expected=None):
+        """Record the paths (never contents) a host reported as drifted; capped at MAX_DRIFT."""
+        if (not isinstance(paths, list) or not paths
+                or not all(isinstance(path, str) and path for path in paths)):
+            raise HubError('drift must be a non-empty list of paths')
+        at = self.clock()
+
+        def change(obj):
+            _status(obj)['drift'] = {'paths': [path[:MAX_PATH] for path in paths[:MAX_DRIFT]], 'at': at}
         self._update(_host(host), change, 'status', expected)
 
 
 def _status(obj):
     """obj's status with every field present (an API server omits status until the first write)."""
     status = obj.get('status') or {}
-    obj['status'] = {key: status.get(key) for key in ('target', 'applied', 'last_error')}
+    obj['status'] = {key: status.get(key) for key in ('target', 'applied', 'last_error', 'drift')}
     return obj['status']
 
 

@@ -1,16 +1,18 @@
 """Validate complete plans, adopt legacy hooks, and execute journaled changes."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 
-from . import storage
+from . import safefs, storage
 from .merge import SUPPORTED, MARKER, merge_settings, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
@@ -25,6 +27,30 @@ def no_symlink_ancestors(path, *, include_leaf=False):
             raise ProtocolError('symlinked install or state ancestor')
         if component.exists() and not component.is_dir() and component != path:
             raise ProtocolError('non-directory install ancestor')
+
+
+DEFAULT_BACKUP_KEEP = 5
+
+# Credentials, trust stores, sessions and history. No mapping may write, delete or own these.
+SKILLS_DIR = '.claude/skills'
+PROTECTED_HOME_PATHS = (
+    '.ssh', '.gnupg', '.aws', '.kube', '.netrc', '.claude.json',
+    '.claude/.credentials.json', '.claude/projects', '.claude/history.jsonl', '.claude/sessions',
+    '.claude/todos', '.claude/shell-snapshots', '.claude/statsig',
+    '.codex/auth.json', '.codex/sessions', '.codex/history.jsonl',
+    '.gemini/oauth_creds.json', '.gemini/google_accounts.json', '.gemini/tmp', '.gemini/history',
+    '.pi/agent/auth.json', '.pi/agent/sessions',
+    '.local/share/opencode/auth.json', '.local/share/opencode/storage',
+)
+
+# Exclusive roots are fully owned and pruned, so they must sit at or below one of these install roots.
+EXCLUSIVE_ALLOWED_HOME_ROOTS = (
+    '.claude/agents', '.claude/commands', '.claude/rules', '.claude/hooks',
+    '.codex/skills', '.codex/prompts', '.codex/rules', '.codex/agents',
+    '.gemini/skills', '.gemini/commands', '.gemini/agents',
+    '.pi/agent/skills', '.pi/agent/prompts', '.pi/agent/extensions',
+    '.agents/skills', '.local/share/kstack',
+)
 
 
 class Config:
@@ -53,6 +79,10 @@ class Config:
             raise ProtocolError('state path must be absolute')
         no_symlink_ancestors(self.state, include_leaf=True)
         self.subscription = get('KSTACK_SUBSCRIPTION')
+        try:
+            self.backup_keep = max(1, int(get('KSTACK_BACKUP_KEEP', DEFAULT_BACKUP_KEEP)))
+        except ValueError:
+            self.backup_keep = DEFAULT_BACKUP_KEEP
         self.paths = {'claude': self.home / '.claude/settings.json', 'codex': self.home / '.codex/hooks.json',
                       'agy': self.home / '.gemini/config/hooks.json', 'pi': self.home / '.pi/agent/extensions/hooks-registry.ts',
                       'opencode': self.config_home / 'opencode/plugin/hooks-registry.js'}
@@ -76,19 +106,50 @@ class Config:
         opencode = self.config_home / 'opencode'
         if path == opencode or opencode in path.parents:
             raise ProtocolError('opencode changes are not supported')
+        for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
+            if path == protected or protected in path.parents:
+                raise ProtocolError('target is a protected credential, session or trust path')
+        if self.in_skills(path):
+            raise ProtocolError('target is inside .claude/skills, which splicedock owns')
         no_symlink_ancestors(path)
         return path
 
+    def in_skills(self, path):
+        skills = self.home / SKILLS_DIR
+        return path == skills or skills in path.parents
+
+    def exclusive_root(self, raw):
+        path = self.target(raw)
+        if path in (self.home / SKILLS_DIR).parents:
+            raise ProtocolError('exclusive directory contains .claude/skills, which splicedock owns')
+        for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
+            if path in protected.parents:
+                raise ProtocolError('exclusive directory contains a protected path')
+        if not any(path == allowed or allowed in path.parents for allowed in map(self.home.joinpath, EXCLUSIVE_ALLOWED_HOME_ROOTS)):
+            raise ProtocolError('exclusive directory is not an approved install root')
+        return path
+
+
+def legacy_skills_entry(cfg, raw):
+    return isinstance(raw, str) and cfg.in_skills(Path(os.path.abspath(raw)))
+
 
 def inventory(cfg):
-    value = storage.read_json(cfg.state / 'inventory.json', {'files': [], 'symlinks': [], 'entries': {}})
+    value = storage.read_json(cfg.state / 'inventory.json', {'files': [], 'symlinks': [], 'entries': {}, 'exclusive': []})
     if not isinstance(value, dict):
         raise ProtocolError('invalid managed inventory')
     for key in ('files', 'symlinks'):
         if not isinstance(value.get(key), list):
             raise ProtocolError('invalid managed inventory')
+        # Entries a legacy hub recorded under .claude/skills are dropped, never pruned.
+        value[key] = [raw for raw in value[key] if not legacy_skills_entry(cfg, raw)]
         for raw in value[key]:
             cfg.target(raw)
+    if not isinstance(value.get('exclusive', []), list):
+        raise ProtocolError('invalid managed inventory')
+    value['exclusive'] = [raw for raw in value.get('exclusive', []) if not legacy_skills_entry(cfg, raw)]
+    for raw in value['exclusive']:
+        cfg.target(raw)
     if not isinstance(value.get('entries'), dict) or any(
             key not in SUPPORTED or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
             for key, commands in value['entries'].items()):
@@ -116,10 +177,14 @@ def legacy_commands(cfg):
 
 
 def check_managed(managed, cfg, members):
-    if set(managed) != {'files', 'entries', 'symlinks'}:
+    required = {'files', 'entries', 'symlinks'}
+    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings', 'harnesses'}:
         raise ProtocolError('managed must contain files, entries and symlinks')
     if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
         raise ProtocolError('managed files and symlinks must be arrays')
+    harnesses = managed.get('harnesses', [])
+    if not isinstance(harnesses, list) or not all(isinstance(h, str) and h for h in harnesses):
+        raise ProtocolError('managed harnesses must be an array of names')
     validate_entries(managed['entries'])
     targets = []
     result = {'files': [], 'symlinks': [], 'entries': managed['entries']}
@@ -139,6 +204,54 @@ def check_managed(managed, cfg, members):
                 raise ProtocolError('duplicate or overlapping managed targets')
             targets.append(target)
             result[kind].append({'source': source, 'target': str(target)})
+    exclusive = check_exclusive(managed.get('exclusive', []), cfg, targets)
+    if exclusive:
+        result['exclusive'] = exclusive
+    settings = check_settings(managed.get('settings', {}), members)
+    if settings:
+        result['settings'] = settings
+    return result
+
+
+BROAD_DIRECTORIES = {('.local', 'share'), ('.local', 'state'), ('.local', 'bin')}
+
+
+def check_exclusive(raw, cfg, targets):
+    if not isinstance(raw, list):
+        raise ProtocolError('exclusive must be an array')
+    result = []
+    for item in raw:
+        path = cfg.exclusive_root(item)
+        for root in (cfg.home, cfg.config_home, cfg.state_home):
+            if root in path.parents:
+                parts = path.relative_to(root).parts
+                if len(parts) < 2 or (root == cfg.home and parts in BROAD_DIRECTORIES):
+                    raise ProtocolError('exclusive directory is too broad')
+        if any(path == old or path in old.parents or old in path.parents for old in map(Path, result)):
+            raise ProtocolError('overlapping exclusive directories')
+        if any(path == target or target in path.parents for target in targets):
+            raise ProtocolError('exclusive directory overlaps a managed target')
+        result.append(str(path))
+    return sorted(result)
+
+
+def check_settings(raw, members):
+    if not isinstance(raw, dict):
+        raise ProtocolError('settings must be an object')
+    result = {}
+    for harness, item in raw.items():
+        if not isinstance(item, dict) or item.get('mode') not in ('merge', 'authoritative'):
+            raise ProtocolError('invalid settings mode')
+        if item['mode'] == 'merge':
+            if set(item) != {'mode'}:
+                raise ProtocolError('invalid settings mode')
+            continue
+        if harness not in SUPPORTED or set(item) != {'mode', 'source'}:
+            raise ProtocolError('authoritative settings are not supported for this harness')
+        source = safe_name(item['source'])
+        if source not in members or not members[source].isfile() or members[source].size > 8 * 1024 * 1024:
+            raise ProtocolError('authoritative settings source is not a bounded regular file')
+        result[harness] = {'mode': 'authoritative', 'source': source}
     return result
 
 
@@ -158,20 +271,29 @@ def build_plan(managed, cfg, members, bundle, old):
     desired = check_managed(managed, cfg, members)
     previous = legacy_commands(cfg)
     operations, merged, pruned = [], [], []
-    next_inventory = {'files': [], 'symlinks': [], 'entries': {}}
+    next_inventory = {'files': [], 'symlinks': [], 'entries': {}, 'exclusive': desired.get('exclusive', [])}
     owned = set(old['files']) | set(old['symlinks'])
     for kind in ('files', 'symlinks'):
         for item in desired[kind]:
             target = Path(item['target'])
             if kind == 'files':
                 data, mode = member_bytes(members, bundle, item['source'])
-            if (target.exists() or target.is_symlink()) and str(target) not in owned:
+            elif any(Path(root) in target.parents for root in next_inventory['exclusive']):
+                resolved = members.targets.get(item['source'], item['source'])
+                if members[resolved].isdir():
+                    raise ProtocolError('a directory symlink cannot be installed inside an exclusive directory')
+            present = safefs.kind(target)
+            if present != 'missing' and str(target) not in owned:
                 # Adopt an unowned regular file whose bytes already match: no write.
-                if kind == 'files' and not target.is_symlink() and target.is_file() and target.read_bytes() == data:
+                if kind == 'files' and present == 'file' and safefs.read_bytes(target) == data:
                     next_inventory[kind].append(str(target))
                     continue
-                raise ProtocolError('refusing to overwrite unmanaged target')
-            if target.exists() and not target.is_file() and not target.is_symlink():
+                # Any other unowned file is overwritten; the journal snapshots it first.
+                if present == 'dir':
+                    raise ProtocolError('refusing to overwrite directory')
+                if present == 'link':
+                    raise ProtocolError('refusing to overwrite unmanaged target')
+            if present in ('dir', 'special'):
                 raise ProtocolError('refusing to overwrite directory')
             next_inventory[kind].append(str(target))
             if kind == 'files':
@@ -183,28 +305,306 @@ def build_plan(managed, cfg, members, bundle, old):
     wanted = set(next_inventory['files']) | set(next_inventory['symlinks'])
     for target in sorted(owned - wanted):
         path = cfg.target(target)
-        if path.exists() or path.is_symlink():
-            if path.exists() and not path.is_file() and not path.is_symlink():
+        present = safefs.kind(path)
+        if present != 'missing':
+            if present in ('dir', 'special'):
                 raise ProtocolError('refusing to prune directory')
             operations.append({'action': 'delete', 'path': path})
             pruned.append(str(path))
+    scheduled = {str(op['path']) for op in operations if op['action'] == 'delete'}
+    for root in next_inventory['exclusive']:
+        for path in exclusive_extras(Path(root), wanted | scheduled):
+            operations.append({'action': 'delete', 'path': path})
+            pruned.append(str(path))
+    authoritative = desired.get('settings', {})
     for harness in SUPPORTED:
         path = cfg.paths[harness]
         no_symlink_ancestors(path)
-        if path.is_symlink():
+        if safefs.kind(path) == 'link':
             raise ProtocolError('symlinked harness settings')
-        source = path.read_bytes().decode('utf-8') if path.exists() else '{}'
+        try:
+            raw, current_mode = safefs.read_file(path)
+            source = raw.decode('utf-8')
+        except FileNotFoundError:
+            source, current_mode = '{}', 0o600
         if len(source.encode()) > 8 * 1024 * 1024:
             raise ProtocolError('harness settings too large')
-        commands = previous[harness] | set(old['entries'].get(harness, []))
-        after, next_commands, removed = merge_settings(source, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
+        base, commands = source, previous[harness] | set(old['entries'].get(harness, []))
+        if harness in authoritative:
+            base = member_bytes(members, bundle, authoritative[harness]['source'])[0].decode('utf-8')
+            commands = set()
+        after, next_commands, removed = merge_settings(base, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
         next_inventory['entries'][harness] = next_commands
         if after != source:
-            operations.append({'action': 'merge', 'path': path, 'content': after.encode(), 'mode': (path.stat().st_mode & 0o777) if path.exists() else 0o600})
+            operations.append({'action': 'merge', 'path': path, 'content': after.encode(), 'mode': current_mode})
             merged.append(harness)
         # Report stale commands; replacements remain merges rather than prunes.
         pruned.extend(harness + ':' + item['event'] for item in removed if item['command'] not in next_commands)
     return desired, next_inventory, operations, merged, pruned
+
+
+class BudgetExceeded(ProtocolError):
+    """A bounded scan ran out of its shared entry or byte budget."""
+
+
+def exclusive_extras(root, keep, limit=10000, budget=None):
+    """Regular files and links under root that are not in keep. Never follows links.
+
+    `budget` is a shared one-element list holding the entries still allowed, so several roots draw on one limit.
+    """
+    info = safefs.lstat(root)
+    if info is None:
+        return []
+    if stat.S_ISLNK(info.st_mode):
+        raise ProtocolError('symlinked exclusive directory')
+    if not stat.S_ISDIR(info.st_mode):
+        raise ProtocolError('exclusive target is not a directory')
+    remaining = budget if budget is not None else [limit]
+    extras = []
+    for entry in safefs.walk(root):
+        remaining[0] -= 1
+        if remaining[0] < 0:
+            if budget is not None:
+                raise BudgetExceeded('exclusive directory scan budget exhausted')
+            raise ProtocolError('exclusive directory too large')
+        if entry.is_dir():
+            continue
+        if entry.is_link():
+            if entry.link_is_dir():
+                raise ProtocolError('refusing symlinked directory inside exclusive directory')
+            extras.append(entry.path)
+        elif entry.is_file():
+            extras.append(entry.path)
+        else:
+            raise ProtocolError('refusing special file inside exclusive directory')
+    return sorted(path for path in extras if str(path) not in keep)
+
+
+def exclusive_membership(current):
+    """Files under each exclusive root before an apply, so a rollback removes only what appeared afterwards.
+
+    A root that cannot be listed within the limits maps to None, which makes a rollback leave that root alone.
+    """
+    membership = {}
+    for root in current.get('exclusive', []):
+        try:
+            membership[root] = [str(path) for path in exclusive_extras(Path(root), set())]
+        except (ProtocolError, BudgetExceeded, OSError):
+            membership[root] = None
+    return membership
+
+
+CHUNK = 1 << 20
+DRIFT_BYTE_LIMIT = 256 << 20
+
+
+def open_regular(path):
+    """Open a regular file without following links or blocking on a FIFO; anything else is an OSError."""
+    return safefs.open_regular(path)
+
+
+def same_content(left, right, chunk=CHUNK):
+    """Compare two regular files in chunks without loading either whole."""
+    with open_regular(left) as one, open_regular(right) as two:
+        while True:
+            a, b = one.read(chunk), two.read(chunk)
+            if a != b:
+                return False
+            if not a:
+                return True
+
+
+def tree_signature(root):
+    """Relative path -> (kind, mode, content digest or link target) for a release tree. Never follows links."""
+    result = {}
+    for entry in safefs.walk(root):
+        key, mode = entry.relative, entry.mode
+        if entry.is_link():
+            result[key] = ('link', 0, entry.readlink())
+        elif entry.is_dir():
+            result[key] = ('dir', mode & 0o777, '')
+        elif not entry.is_file():
+            # A FIFO, socket or device is cache damage; never open it.
+            result[key] = ('special', mode & 0o777, '')
+        else:
+            digest = hashlib.sha256()
+            with entry.open() as handle:
+                for block in iter(lambda: handle.read(CHUNK), b''):
+                    digest.update(block)
+            result[key] = ('file', mode & 0o777, digest.hexdigest())
+    return result
+
+
+STALE_PREFIX = '.stale-'
+
+
+def exchange_directories(first, second):
+    """Atomically swap two directories (Linux renameat2 RENAME_EXCHANGE). OSError when unsupported."""
+    import ctypes
+    import ctypes.util
+    libc = ctypes.CDLL(ctypes.util.find_library('c') or None, use_errno=True)
+    call = getattr(libc, 'renameat2', None)
+    if call is None or not sys.platform.startswith('linux'):
+        raise OSError(errno.ENOSYS, 'renameat2 unavailable')
+    at_fdcwd, rename_exchange = -100, 2
+    if call(at_fdcwd, os.fsencode(first), at_fdcwd, os.fsencode(second), rename_exchange) != 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+
+
+UNSUPPORTED_EXCHANGE = (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP)
+
+
+def replace_release(release, temporary, releases):
+    """Publish `temporary` as `release` with one atomic exchange; the release path never disappears.
+
+    There is no non-atomic fallback. When the exchange is unsupported or fails, the repair is refused
+    and the old release stays in place.
+    """
+    try:
+        exchange_directories(Path(temporary), Path(release))
+    except OSError as exc:
+        if exc.errno in UNSUPPORTED_EXCHANGE:
+            raise ProtocolError('atomic release exchange (renameat2 RENAME_EXCHANGE) is required; repair refused') from exc
+        raise
+
+
+def recover_releases(releases):
+    """Restore a release that an older receiver's interrupted swap parked, and drop finished leftovers."""
+    releases = Path(releases)
+    if safefs.kind(releases) != 'dir':
+        return
+    for entry in safefs.listdir(releases):
+        stale = releases / entry
+        if not entry.startswith(STALE_PREFIX) or safefs.kind(stale) != 'dir':
+            continue
+        name = entry[len(STALE_PREFIX):]
+        if not name or safefs.kind(releases / name) != 'missing':
+            safefs.remove_tree(stale)
+        else:
+            safefs.rename_at(stale, releases / name)
+
+
+def trees_equal(left, right):
+    return tree_signature(left) == tree_signature(right)
+
+
+def release_referent(release, source, hops=16):
+    """Follow symlinks inside the release to the entry a file source really names, or None.
+
+    Every candidate, the initial source included, must sit inside the release before it is looked up.
+    """
+    release, current = Path(release), Path(os.path.normpath(source))
+    for _ in range(hops):
+        if release != current and release not in current.parents:
+            return None
+        info = safefs.lstat(current)
+        if info is None:
+            return None
+        if not stat.S_ISLNK(info.st_mode):
+            return current
+        current = Path(os.path.normpath(current.parent / safefs.readlink(current)))
+    return None
+
+
+def compare_files(owned, expected, remaining, chunk=CHUNK):
+    """Compare two files through open handles. Return (verdict, bytes_used); verdict is same, different or over.
+
+    The kinds, modes and sizes come from fstat on the handles, and the byte budget is enforced while reading.
+    """
+    with open_regular(owned) as one, open_regular(expected) as two:
+        left, right = os.fstat(one.fileno()), os.fstat(two.fileno())
+        if not (stat.S_ISREG(left.st_mode) and stat.S_ISREG(right.st_mode)):
+            return 'different', 0
+        if (left.st_mode & 0o777) != (right.st_mode & 0o777):
+            return 'different', 0
+        if left.st_size != right.st_size:
+            return 'different', 0
+        if left.st_size > remaining:
+            return 'over', 0
+        used = 0
+        while used < left.st_size:
+            a, b = one.read(min(chunk, left.st_size - used)), two.read(min(chunk, left.st_size - used))
+            if a != b:
+                return 'different', used + max(len(a), len(b))
+            if not a:
+                return 'different', used
+            used += len(a)
+        return 'same', used
+
+
+def drift(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
+    """Return (paths, incomplete); see drift_scan for the files left unchecked."""
+    found, incomplete, _ = drift_scan(cfg, old, active, limit, byte_limit)
+    return found, incomplete
+
+
+def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
+    """Return (paths, incomplete, unchecked): owned paths that differ from the active manifest plus extras in exclusive dirs.
+
+    Read-only. Entries and compared bytes draw on one shared budget; running out sets incomplete, stops all
+    reading, and lists every path not examined in unchecked.
+    """
+    if not active:
+        return [], False, []
+    name = storage.release_name(active)
+    committed = storage.last_record(cfg.state)
+    identity = committed.get('identity') if committed and committed.get('digest') == active else None
+    manifest_path = cfg.state / 'manifests' / ((identity or name) + '.json')
+    manifest = storage.read_json(manifest_path)
+    release = cfg.state / 'releases' / name
+    if not isinstance(manifest, dict):
+        return [str(manifest_path)], False, []
+    if safefs.kind(release) != 'dir':
+        return [str(release)], False, []
+    found, incomplete, unchecked, exhausted = [], False, [], False
+    entries, spent = [limit], 0
+    for item in manifest.get('files', []):
+        entries[0] -= 1
+        if entries[0] < 0 or exhausted:
+            incomplete = True
+            unchecked.append(item['target'])
+            continue
+        path = Path(item['target'])
+        try:
+            source = release_referent(release, release / item['source'])
+            if source is None:
+                found.append(str(path))
+                continue
+            verdict, used = compare_files(path, source, byte_limit - spent)
+            spent += used
+            if verdict == 'over':
+                incomplete = exhausted = True
+                unchecked.append(str(path))
+            elif verdict == 'different':
+                found.append(str(path))
+        except (OSError, ProtocolError):
+            found.append(str(path))
+    for item in manifest.get('symlinks', []):
+        entries[0] -= 1
+        if entries[0] < 0:
+            incomplete = True
+            unchecked.append(item['target'])
+            continue
+        path = Path(item['target'])
+        try:
+            if safefs.readlink(path) != str(release / item['source']):
+                found.append(str(path))
+        except (OSError, ProtocolError):
+            found.append(str(path))
+    wanted = {item['target'] for kind in ('files', 'symlinks') for item in manifest.get(kind, [])}
+    for root in old.get('exclusive', []):
+        if incomplete and entries[0] < 0:
+            unchecked.append(root)
+            continue
+        try:
+            found.extend(str(path) for path in exclusive_extras(Path(root), wanted, budget=entries))
+        except BudgetExceeded:
+            incomplete = True
+            unchecked.append(root)
+        except ProtocolError:
+            found.append(root)
+    return sorted(set(found)), incomplete, sorted(set(unchecked))
 
 
 def candidates(cfg, owned):
@@ -213,23 +613,19 @@ def candidates(cfg, owned):
                    cfg.home / '.config/jev/fragments', cfg.home / '.config/systemd/user'}
     for directory in sorted(directories):
         no_symlink_ancestors(directory, include_leaf=True)
-        if not directory.exists():
-            continue
-        for path in sorted(directory.iterdir()):
+        for name, entry_kind, detail in safefs.survey(directory, 1024 * 1024, 2048):
+            path = directory / name
             if str(path) in owned:
                 continue
-            if path.is_symlink():
-                target = Path(os.readlink(path))
+            if entry_kind == 'link':
+                target, dangling = Path(detail[0]), detail[1]
                 if not target.is_absolute():
                     target = path.parent / target
-                if not path.exists() and any(part in ('kstack', 'cellarette', 'dotfiles') for part in target.parts):
+                if dangling and any(part in ('kstack', 'cellarette', 'dotfiles') for part in target.parts):
                     result.append({'path': str(path), 'reason': 'dangling checkout symlink outside managed inventory'})
-            elif path.is_file() and path.stat().st_size <= 1024 * 1024:
+            elif b'dotfiles-hooks-registry' in detail or (b'AUTO-GENERATED' in detail and b'kstack' in detail):
                 # Conservative, bounded generated-file identification; no contents leave this function.
-                with path.open('rb') as source:
-                    prefix = source.read(2048)
-                if b'dotfiles-hooks-registry' in prefix or (b'AUTO-GENERATED' in prefix and b'kstack' in prefix):
-                    result.append({'path': str(path), 'reason': 'managed-looking file outside managed inventory'})
+                result.append({'path': str(path), 'reason': 'managed-looking file outside managed inventory'})
     return result
 
 
@@ -242,30 +638,102 @@ def metadata_operations(cfg, next_inventory, active, last_good):
     ]
 
 
+def managed_identity(digest, managed):
+    """Identity of one signed (archive, policy) pair: the same archive can ship under different policies."""
+    canonical = json.dumps({'digest': digest, 'managed': managed}, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def read_digest(path):
+    try:
+        value = safefs.read_text(path).strip()
+    except FileNotFoundError:
+        return None
+    return value or None
+
+
+def pinned_by_transactions(cfg):
+    """Release names and manifest identities that retained or pending transactions still need."""
+    records = storage.journal_records(cfg.state)[-cfg.backup_keep:]
+    pending = storage.read_json(cfg.state / 'pending.json')
+    if isinstance(pending, dict):
+        records.append(pending)
+    releases, identities = set(), set()
+    for record in records:
+        for key in ('digest', 'before_current'):
+            value = record.get(key)
+            if isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value):
+                releases.add(storage.release_name(value))
+        identities.update(value for value in (record.get('identity'), record.get('before_identity')) if isinstance(value, str))
+        releases |= restorable_pointer_releases(cfg, record)
+    return releases, identities
+
+
+def restorable_pointer_releases(cfg, record):
+    """Release names that restoring this record would put back as active or last-good."""
+    names = set()
+    for operation in record.get('ops') or []:
+        try:
+            leaf = Path(operation['path']).name
+            saved = operation['before']
+            if Path(operation['path']).parent != cfg.state or leaf not in ('active', 'last-good') or saved['kind'] != 'file':
+                continue
+            backup = Path(saved['backup'])
+            if backup.is_absolute() or '..' in backup.parts or backup.parts[:1] != ('backups',):
+                continue
+            digest = safefs.read_text(cfg.state / backup).strip()
+        except (KeyError, TypeError, OSError, ValueError, ProtocolError):
+            continue
+        if re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            names.add(storage.release_name(digest))
+    return names
+
+
 def gc_releases(cfg):
     kept = set()
     for name in ('active', 'last-good', 'staged'):
         try:
-            digest = (cfg.state / name).read_text(encoding='utf-8').strip()
+            digest = safefs.read_text(cfg.state / name).strip()
             if digest:
                 if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
                     raise ProtocolError('invalid local release digest')
                 kept.add(storage.release_name(digest))
         except FileNotFoundError:
             pass
+    pinned_releases, pinned_identities = pinned_by_transactions(cfg)
+    kept |= pinned_releases
     root = cfg.state / 'releases'
-    if root.exists():
-        for path in root.iterdir():
-            if path.name not in kept:
-                if path.is_symlink():
-                    path.unlink()
-                elif path.is_dir():
-                    shutil.rmtree(path)
+    if safefs.kind(root) == 'dir':
+        for name in safefs.listdir(root):
+            if name not in kept:
+                safefs.remove_tree(root / name)
+    skipped = []
     manifests = cfg.state / 'manifests'
-    if manifests.exists():
-        for path in manifests.iterdir():
-            if path.stem not in kept:
-                path.unlink()
+    if safefs.kind(manifests) == 'dir':
+        for name in safefs.listdir(manifests):
+            # A legacy manifest is keyed by release name and lives as long as its release.
+            if Path(name).stem not in pinned_identities and Path(name).stem not in kept:
+                # Manifests are plain files: a directory here is foreign, so it is reported and kept.
+                if not safefs.unlink_leaf(manifests / name):
+                    skipped.append(str(manifests / name))
+    prune_backups(cfg)
+    return skipped
+
+
+def prune_backups(cfg):
+    """Keep the backups of the last N committed transactions and of any pending one."""
+    storage.settle(cfg.state)
+    root = cfg.state / 'backups'
+    if safefs.kind(root) != 'dir':
+        return
+    committed = storage.journal_ids(cfg.state)
+    keep = set(committed[-cfg.backup_keep:])
+    pending = storage.read_json(cfg.state / 'pending.json')
+    if isinstance(pending, dict) and isinstance(pending.get('id'), str):
+        keep.add(pending['id'])
+    for name in safefs.listdir(root):
+        if name not in keep:
+            safefs.remove_tree(root / name)
 
 
 def validate_record(cfg, record):
@@ -274,7 +742,12 @@ def validate_record(cfg, record):
     metadata = {cfg.state / name for name in ('inventory.json', 'active', 'last-good', 'staged')}
     metadata.update(cfg.paths[key] for key in SUPPORTED)
     for operation in record['ops']:
-        path = Path(operation['path'])
+        if not isinstance(operation, dict) or not isinstance(operation.get('path'), str):
+            raise ProtocolError('invalid recovery journal')
+        recorded = operation['path']
+        if not os.path.isabs(recorded) or os.path.normpath(recorded) != recorded:
+            raise ProtocolError('recovery journal path must be absolute and normalized')
+        path = Path(recorded)
         if path not in metadata and path.parent != cfg.state / 'manifests':
             cfg.target(str(path))
         no_symlink_ancestors(path)
@@ -285,8 +758,44 @@ def validate_record(cfg, record):
                 raise ProtocolError('invalid recovery backup path')
             backup = cfg.state / backup
             no_symlink_ancestors(backup)
-            if backup.is_symlink() or not backup.is_file():
+            if safefs.kind(backup) != 'file':
                 raise ProtocolError('missing or unsafe recovery backup')
+
+
+def restore_operation(cfg, path, before):
+    if before['kind'] == 'missing':
+        return {'action': 'delete', 'path': path}
+    if before['kind'] == 'symlink':
+        return {'action': 'symlink', 'path': path, 'target': before['target']}
+    return {'action': 'write', 'path': path, 'content': safefs.read_bytes(cfg.state / before['backup']), 'mode': before['mode']}
+
+
+def journaled_restore(cfg, record, windows):
+    """Restore a committed record's before-state as a new transaction.
+
+    The transaction snapshots whatever is on disk first, so later local edits are kept in backups.
+    """
+    operations = [restore_operation(cfg, Path(item['path']), item['before']) for item in reversed(record['ops'])]
+    header = {'op': 'recover', 'generation': storage.generation(cfg.state), 'digest': record['before_current']}
+    transaction = storage.Transaction(cfg.state, header, operations, windows=windows)
+    # The journal record of this transaction is the recovery marker: it commits atomically with it.
+    transaction.record['recovers'] = record['id']
+    transaction.record['identity'] = record.get('before_identity')
+    # The record carries the restored generation, so the journal tail and the status agree after a recover.
+    restored = storage.live_before(cfg.state, record['id'])
+    transaction.record['generation'] = restored['generation'] if restored else 0
+    transaction.apply()
+
+
+def committed_fields(cfg, committed, pointer):
+    """Committed state comes from the journal tail only. The pointer is reported apart, with a pending flag."""
+    digest = committed.get('digest') if committed else None
+    pending = (cfg.state / 'pending.json').exists()
+    return {'committed_generation': committed['generation'] if committed else 0,
+            'committed_identity': committed.get('identity') if committed else None,
+            'committed_digest': digest,
+            'active_pointer_digest': pointer,
+            'publication_pending': bool(pending or pointer != digest)}
 
 
 def execute(header, bundle, cfg, result):
@@ -302,10 +811,15 @@ def execute(header, bundle, cfg, result):
     old = inventory(cfg)
     current_generation = storage.generation(cfg.state)
     active = storage.read_pointer(cfg.state / 'current', windows=windows)
-    result.update(generation=current_generation, digest=active)
+    last_committed = storage.last_record(cfg.state)
+    # `generation` is the reserved high-water mark. The committed fields come from the last journal record, a
+    # recover record included, so they always agree with the digest the pointer was reverted to.
+    result.update(generation=current_generation, digest=active, **committed_fields(cfg, last_committed, active))
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
+        result['drift'], result['incomplete'], unchecked = drift_scan(cfg, old, active)
+        result['drift_complete'], result['drift_unchecked'] = not result['incomplete'], unchecked
         return
     if op in ('apply', 'rollback') and header['generation'] <= current_generation:
         raise ProtocolError('generation must be strictly increasing')
@@ -315,21 +829,43 @@ def execute(header, bundle, cfg, result):
         if not cfg.state.exists():
             raise ProtocolError('no local state to recover')
         with storage.ApplyLock(cfg.state):
+            leftover = storage.read_json(cfg.state / 'pending.json', None)
+            settled = False
+            if leftover is not None and leftover.get('id') in storage.journal_ids(cfg.state):
+                # A journaled record is committed. Recovery never undoes it; the next run retries the settle.
+                if not storage.settle(cfg.state):
+                    raise ProtocolError('journaled transaction could not be settled; pending kept')
+                settled = True
+            recover_releases(cfg.state / 'releases')
             pending_path = cfg.state / 'pending.json'
             pending = storage.read_json(pending_path)
             recovered = storage.read_json(cfg.state / 'recovered.json', {})
-            if pending is not None or recovered.get('generation') != storage.generation(cfg.state):
-                record = pending if pending is not None else storage.last_record(cfg.state)
+            last = storage.last_record(cfg.state)
+            # A journaled recover transaction is its own durable marker: nothing left to do.
+            done = settled or (pending is None and last is not None and last['op'] == 'recover')
+            if not done and (pending is not None or recovered.get('generation') != storage.generation(cfg.state)):
+                record = pending if pending is not None else last
                 if not record:
                     raise ProtocolError('no transaction to recover')
                 if recovered.get('id') == record['id']:
-                    pending_path.unlink(missing_ok=True)
+                    safefs.remove_tree(pending_path)
                 else:
                     validate_record(cfg, record)
-                    storage.undo_record(cfg.state, record, windows=windows)
-            gc_releases(cfg)
-            result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows))
+                    if pending is not None:
+                        storage.undo_record(cfg.state, record, windows=windows)
+                    else:
+                        journaled_restore(cfg, record, windows)
+            skipped = gc_releases(cfg)
+            if skipped:
+                result['unexpected_manifest_dirs'] = skipped
+            live = storage.last_record(cfg.state)
+            pointer = storage.read_pointer(cfg.state / 'current', windows=windows)
+            result.update(generation=storage.generation(cfg.state), digest=pointer,
+                          **committed_fields(cfg, live, pointer))
         return
+    if cfg.state.exists():
+        with storage.ApplyLock(cfg.state):
+            storage.settle(cfg.state)
     if (cfg.state / 'pending.json').exists():
         raise ProtocolError('unfinished transaction; run local recover')
     members = validate_tar(bundle)
@@ -340,14 +876,20 @@ def execute(header, bundle, cfg, result):
         raise ProtocolError('symlinked release')
     # Rollback reuses locally retained content and the original signed managed manifest.
     if op == 'rollback':
-        manifest = storage.read_json(cfg.state / 'manifests' / (storage.release_name(digest) + '.json'))
+        identity = managed_identity(digest, header['managed'])
+        manifest = storage.read_json(cfg.state / 'manifests' / (identity + '.json'))
+        if manifest is None:
+            # Records written before identity keyed manifests used the release name.
+            manifest = storage.read_json(cfg.state / 'manifests' / (storage.release_name(digest) + '.json'))
         if not release.is_dir() or manifest != desired:
             raise ProtocolError('rollback release is not retained or manifest differs')
         record = storage.last_record(cfg.state)
         recovered = storage.read_json(cfg.state / 'recovered.json', {})
         if record:
             validate_record(cfg, record)
-        if record and record['before_current'] == digest and recovered.get('id') != record['id']:
+        # The digest alone is not enough: several retained policies can share one digest.
+        if (record and record['before_current'] == digest and record.get('before_identity') == identity
+                and recovered.get('id') != record['id']):
             # Restore the actual before-state, including user edits preceding that apply.
             fresh_merges = {str(item['path']): item for item in operations if item['action'] == 'merge'}
             operations, pruned = [], []
@@ -362,18 +904,28 @@ def execute(header, bundle, cfg, result):
                         if fresh_merge is not None:
                             operations.append(fresh_merge)
                         continue
-                    raise ProtocolError('rollback conflict: target changed since last apply')
-                if before['kind'] == 'missing':
-                    operations.append({'action': 'delete', 'path': path})
-                elif before['kind'] == 'symlink':
-                    operations.append({'action': 'symlink', 'path': path, 'target': before['target']})
-                else:
-                    operations.append({'action': 'write', 'path': path, 'content': (cfg.state / before['backup']).read_bytes(), 'mode': before['mode']})
+                    # A later local edit is snapshotted by the transaction below, then replaced.
+                operations.append(restore_operation(cfg, path, before))
             operations.extend(fresh_merges.values())
             # Inventory must describe restored ownership, including adopted legacy hooks.
             inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)
             if inv_op and inv_op['before']['kind'] == 'file':
-                next_inventory = json.loads((cfg.state / inv_op['before']['backup']).read_text())
+                next_inventory = json.loads(safefs.read_text(cfg.state / inv_op['before']['backup']))
+            # Files added under a restored exclusive root since that apply are not in the before-state: remove them.
+            restored = set(next_inventory.get('files', [])) | set(next_inventory.get('symlinks', []))
+            scheduled = {str(item['path']) for item in operations}
+            existing = record.get('exclusive_before') or {}
+            for root in next_inventory.get('exclusive', []):
+                # The saved inventory is data on disk: revalidate the root and every generated delete before any mutation.
+                root_path = cfg.exclusive_root(root)
+                if not isinstance(existing.get(root), list):
+                    # Unknown before-membership: delete nothing rather than guess.
+                    continue
+                keep = restored | scheduled | set(existing[root])
+                for found in exclusive_extras(root_path, keep):
+                    path = cfg.target(str(found))
+                    operations.append({'action': 'delete', 'path': path})
+                    pruned.append(str(path))
     # Acquiring creates only state/lock, after all request and plan validation above.
     with storage.ApplyLock(cfg.state):
         if storage.generation(cfg.state) != current_generation or storage.read_pointer(cfg.state / 'current', windows=windows) != active:
@@ -385,28 +937,43 @@ def execute(header, bundle, cfg, result):
             desired, next_inventory, operations, merged, pruned = build_plan(header['managed'], cfg, members, bundle, inventory(cfg))
         cfg.state.chmod(0o700)
         (cfg.state / 'releases').mkdir(exist_ok=True, mode=0o700)
-        manifest_op = {'action': 'write', 'path': cfg.state / 'manifests' / (storage.release_name(digest) + '.json'),
+        recover_releases(cfg.state / 'releases')
+        identity = managed_identity(digest, header['managed'])
+        manifest_op = {'action': 'write', 'path': cfg.state / 'manifests' / (identity + '.json'),
                        'content': json.dumps(desired).encode()}
+        # A repair of the active digest must not turn last-good into the active release.
+        last_good = active if active != digest else read_digest(cfg.state / 'last-good')
         transaction = storage.Transaction(cfg.state, header,
-            operations + metadata_operations(cfg, next_inventory, digest, active) + [manifest_op], windows=windows)
+            operations + metadata_operations(cfg, next_inventory, digest, last_good) + [manifest_op], windows=windows)
+        previous = storage.last_record(cfg.state)
+        transaction.record['exclusive_before'] = exclusive_membership(inventory(cfg))
+        transaction.record['identity'] = identity
+        transaction.record['before_identity'] = previous.get('identity') if previous and previous.get('digest') == active else None
         transaction.prepare()
         try:
             storage.atomic_write(cfg.state / 'staged', (digest + '\n').encode())
-            if not release.exists():
-                temporary = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(cfg.state / 'releases')))
-                try:
-                    extract_tar(bundle, temporary, members)
+            # Always extract the signed bundle; a cached release that differs from it is replaced.
+            temporary = Path(tempfile.mkdtemp(prefix='.extract-', dir=str(cfg.state / 'releases')))
+            try:
+                extract_tar(bundle, temporary, members)
+                if not release.exists():
                     os.replace(temporary, release)
-                finally:
-                    if temporary.exists():
-                        shutil.rmtree(temporary)
+                elif not trees_equal(release, temporary):
+                    replace_release(release, temporary, cfg.state / 'releases')
+            finally:
+                if temporary.exists():
+                    shutil.rmtree(temporary)
             transaction.apply()
         except Exception:
-            if (cfg.state / 'pending.json').exists():
+            # A journaled record may not be durable yet (the directory fsync can fail after the
+            # rename became visible): keep pending.json so the next run settles it after an fsync.
+            journaled = transaction.record['id'] in storage.journal_ids(cfg.state)
+            if not journaled and (cfg.state / 'pending.json').exists():
                 storage.undo_record(cfg.state, transaction.record, windows=windows)
             raise
         gc_releases(cfg)
         result['applied'] = {'written': [str(item['path']) for item in operations if item['action'] in ('write', 'symlink')],
                              'merged': merged, 'pruned': pruned}
-        result.update(generation=header['generation'], digest=digest)
+        result.update(generation=header['generation'], digest=digest,
+                      **committed_fields(cfg, transaction.record, storage.read_pointer(cfg.state / 'current', windows=windows)))
         result['candidates'] = candidates(cfg, set(next_inventory['files']) | set(next_inventory['symlinks']))
