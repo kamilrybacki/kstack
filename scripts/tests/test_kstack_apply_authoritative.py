@@ -517,3 +517,21 @@ def test_missing_backup_bytes_give_a_protocol_error_without_mutation(client):
     assert (client.home / 'tool').read_bytes() == b'local edit'
     assert (client.tmp / 'apply' / 'journal.jsonl').read_bytes() == journal
     assert not (client.tmp / 'apply' / 'pending.json').exists()
+
+
+def test_a_fifo_in_the_cached_release_is_damage_and_never_stalls(client):
+    import os
+    import shutil
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    desired = managed(client, [('payload', 'tool')])
+    assert client(bundle=bundle, managed=desired, generation=1)[0].returncode == 0
+    release = next((client.tmp / 'apply' / 'releases').iterdir())
+    (release / 'payload').unlink()
+    os.mkfifo(release / 'payload')
+    os.mkfifo(release / 'extra')
+    proc, result = client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []}, timeout=20)
+    assert proc.returncode == 0 and result['drift'] != []
+    proc, result = client(bundle=bundle, managed=desired, generation=2, timeout=20)
+    assert proc.returncode == 0, result
+    assert (release / 'payload').read_bytes() == b'hub bytes' and not (release / 'extra').exists()
+    shutil.rmtree(client.tmp / 'apply' / 'releases', ignore_errors=True)

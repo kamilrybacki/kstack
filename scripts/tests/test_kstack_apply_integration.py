@@ -29,7 +29,7 @@ def client(tmp_path):
     config = Path(env['XDG_CONFIG_HOME']) / 'kstack' / 'env'
     config.parent.mkdir(parents=True)
     config.write_text(f'KSTACK_HOST_ID=main-host\nKSTACK_APPLY_ALLOWED_SIGNERS={allowed}\nKSTACK_APPLY_STATE_DIR={tmp_path / "apply"}\n')
-    def run(op='apply', generation=1, bundle=b'', managed=None, host='main-host', namespace='kstack-bundle', mutate=None, raw=None, extra_env=None, overrides=None, unsigned=False):
+    def run(op='apply', generation=1, bundle=b'', managed=None, host='main-host', namespace='kstack-bundle', mutate=None, raw=None, extra_env=None, overrides=None, unsigned=False, timeout=None):
         header = {'v': 1, 'op': op, 'host': host, 'digest': 'sha256:' + hashlib.sha256(bundle).hexdigest(), 'generation': generation, 'issued_at': '2026-01-01T00:00:00Z', 'managed': managed or {'files': [], 'entries': {}, 'symlinks': []}}
         header.update(overrides or {})
         signed_sig = (tmp_path / 'signed').with_suffix('.sig')
@@ -46,7 +46,7 @@ def client(tmp_path):
         envelope = struct.pack('>I', len(data)) + data + struct.pack('>I', len(signature)) + signature + bundle
         child_env = dict(env, PYTHONPATH=str(ROOT / 'scripts'))
         child_env.update(extra_env or {})
-        proc = subprocess.run([sys.executable, '-m', 'kstack_apply'], input=envelope if raw is None else raw, capture_output=True, env=child_env)
+        proc = subprocess.run([sys.executable, '-m', 'kstack_apply'], input=envelope if raw is None else raw, capture_output=True, env=child_env, timeout=timeout)
         return proc, json.loads(proc.stdout)
     run.home, run.env, run.tmp = home, env, tmp_path
     return run

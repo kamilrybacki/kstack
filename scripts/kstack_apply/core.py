@@ -1,6 +1,7 @@
 """Validate complete plans, adopt legacy hooks, and execute journaled changes."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -363,9 +364,22 @@ CHUNK = 1 << 20
 DRIFT_BYTE_LIMIT = 256 << 20
 
 
+def open_regular(path):
+    """Open a regular file without following links or blocking on a FIFO; anything else is an OSError."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0)
+    descriptor = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file', str(path))
+        return os.fdopen(descriptor, 'rb')
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def same_content(left, right, chunk=CHUNK):
     """Compare two regular files in chunks without loading either whole."""
-    with open(left, 'rb') as one, open(right, 'rb') as two:
+    with open_regular(left) as one, open_regular(right) as two:
         while True:
             a, b = one.read(chunk), two.read(chunk)
             if a != b:
@@ -386,9 +400,12 @@ def tree_signature(root):
                 result[key] = ('link', 0, os.readlink(path))
             elif stat.S_ISDIR(mode):
                 result[key] = ('dir', mode & 0o777, '')
+            elif not stat.S_ISREG(mode):
+                # A FIFO, socket or device is cache damage; never open it.
+                result[key] = ('special', mode & 0o777, '')
             else:
                 digest = hashlib.sha256()
-                with open(path, 'rb') as handle:
+                with open_regular(path) as handle:
                     for block in iter(lambda: handle.read(CHUNK), b''):
                         digest.update(block)
                 result[key] = ('file', mode & 0o777, digest.hexdigest())
