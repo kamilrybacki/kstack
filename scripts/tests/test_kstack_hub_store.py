@@ -270,3 +270,15 @@ def test_checker_rejects_bad_state():
         check(status, {'target': None, 'applied': None, 'last_error': None, 'bogus': 1})
     with pytest.raises(AssertionError):
         check(status, {'target': {'generation': 'one'}, 'applied': None, 'last_error': None})
+
+
+def test_record_drift_keeps_paths_only_and_applied_clears_it(store):
+    path = '/home/example/.pi/agent/extensions/alpha.ts'
+    store.record_drift('main-host', [path])
+    drift = store.get('main-host')['drift']
+    assert drift['paths'] == [path] and isinstance(drift['at'], str)
+    with pytest.raises(HubError):
+        store.record_drift('main-host', [])
+    generation = store.allocate('main-host', D1, SHA, 'apply', NOW)
+    store.record_result('main-host', generation, {'status': 'applied', 'digest': D1})
+    assert store.get('main-host')['drift'] is None

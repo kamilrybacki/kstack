@@ -418,3 +418,38 @@ def test_state_command(lab):
                            '--host', 'main-host'], capture_output=True, text=True, env=lab.env)
     assert proc.returncode == 0
     assert json.loads(proc.stdout)['applied']['generation'] == 1
+
+
+def test_drift_is_reapplied_with_a_new_generation_and_the_same_digest(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    first = results['main-host']
+    assert first['status'] == 'applied' and first['generation'] == 1
+    edited = home / '.pi/agent/extensions/alpha.ts'
+    edited.write_bytes(b'local edit\n')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    second = results['main-host']
+    assert second['status'] == 'applied' and second['generation'] == 2
+    assert second['digest'] == first['digest']
+    assert second['drift'] == [str(edited)]
+    assert edited.read_bytes() == b'alpha\n'
+    backups = list((lab.tmp / 'main-host' / 'apply' / 'backups').rglob('*'))
+    assert any(p.is_file() and p.read_bytes() == b'local edit\n' for p in backups)
+    state = lab.store.get('main-host')
+    assert state['drift'] is None and state['applied']['generation'] == 2
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync' and results['main-host']['generation'] == 2
+    assert 'drift' not in results['main-host']
+
+
+def test_failed_drift_repair_keeps_the_drift_paths_in_the_store(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    edited = home / '.pi/agent/extensions/alpha.ts'
+    edited.write_bytes(b'local edit\n')
+    lab.set_modes('main-host', ['normal', 'reject'])
+    proc, results = lab.reconcile()
+    state = lab.store.get('main-host')
+    assert state['drift']['paths'] == [str(edited)]
+    assert 'local edit' not in json.dumps(state)

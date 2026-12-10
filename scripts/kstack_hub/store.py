@@ -64,17 +64,22 @@ def _error(error, at):
     return {'code': error['code'], 'message': message, 'at': at}
 
 
+MAX_DRIFT = 50
+MAX_PATH = 1024
+
+
 def view(obj):
     """The store-independent view of a KstackSubscription object. A missing status reads as empty."""
     status = obj.get('status') or {}
     return {'subscription': dict(obj['spec']), 'target': status.get('target'), 'applied': status.get('applied'),
-            'last_error': status.get('last_error'), 'resource_version': obj['metadata']['resourceVersion']}
+            'last_error': status.get('last_error'), 'drift': status.get('drift'),
+            'resource_version': obj['metadata']['resourceVersion']}
 
 
 def new_object(host):
     return {'apiVersion': API_VERSION, 'kind': KIND, 'metadata': {'name': host},
             'spec': {'harnesses': [], 'enabled': False, 'override_digest': None},
-            'status': {'target': None, 'applied': None, 'last_error': None}}
+            'status': {'target': None, 'applied': None, 'last_error': None, 'drift': None}}
 
 
 class SubscriptionStore:
@@ -148,15 +153,27 @@ class SubscriptionStore:
                 if result.get('fingerprint') is not None:
                     status['applied']['fingerprint'] = _digest(result['fingerprint'])
                 status['last_error'] = None
+                status['drift'] = None
             else:
                 status['last_error'] = _error(result.get('error'), at)
+        self._update(_host(host), change, 'status', expected)
+
+    def record_drift(self, host, paths, expected=None):
+        """Record the paths (never contents) a host reported as drifted; capped at MAX_DRIFT."""
+        if (not isinstance(paths, list) or not paths
+                or not all(isinstance(path, str) and path for path in paths)):
+            raise HubError('drift must be a non-empty list of paths')
+        at = self.clock()
+
+        def change(obj):
+            _status(obj)['drift'] = {'paths': [path[:MAX_PATH] for path in paths[:MAX_DRIFT]], 'at': at}
         self._update(_host(host), change, 'status', expected)
 
 
 def _status(obj):
     """obj's status with every field present (an API server omits status until the first write)."""
     status = obj.get('status') or {}
-    obj['status'] = {key: status.get(key) for key in ('target', 'applied', 'last_error')}
+    obj['status'] = {key: status.get(key) for key in ('target', 'applied', 'last_error', 'drift')}
     return obj['status']
 
 
