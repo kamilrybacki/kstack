@@ -412,6 +412,58 @@ def tree_signature(root):
     return result
 
 
+STALE_PREFIX = '.stale-'
+
+
+def exchange_directories(first, second):
+    """Atomically swap two directories (Linux renameat2 RENAME_EXCHANGE). OSError when unsupported."""
+    import ctypes
+    import ctypes.util
+    libc = ctypes.CDLL(ctypes.util.find_library('c') or None, use_errno=True)
+    call = getattr(libc, 'renameat2', None)
+    if call is None or not sys.platform.startswith('linux'):
+        raise OSError(errno.ENOSYS, 'renameat2 unavailable')
+    at_fdcwd, rename_exchange = -100, 2
+    if call(at_fdcwd, os.fsencode(first), at_fdcwd, os.fsencode(second), rename_exchange) != 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+
+
+def replace_release(release, temporary, releases):
+    """Publish `temporary` as `release` so the release path never disappears.
+
+    Preferred: one atomic exchange. Fallback: park the old tree under a name that
+    records the release, so recover_releases() can put it back after an interruption.
+    """
+    release, temporary, releases = Path(release), Path(temporary), Path(releases)
+    try:
+        exchange_directories(temporary, release)
+        return
+    except OSError:
+        pass
+    stale = releases / (STALE_PREFIX + release.name)
+    if stale.exists():
+        shutil.rmtree(stale)
+    os.replace(release, stale)
+    os.replace(temporary, release)
+    shutil.rmtree(stale)
+
+
+def recover_releases(releases):
+    """Restore a release that an interrupted fallback swap parked, and drop finished leftovers."""
+    releases = Path(releases)
+    if not releases.is_dir():
+        return
+    for stale in releases.iterdir():
+        if not stale.name.startswith(STALE_PREFIX) or stale.is_symlink() or not stale.is_dir():
+            continue
+        name = stale.name[len(STALE_PREFIX):]
+        if (releases / name).exists() or not name:
+            shutil.rmtree(stale)
+        else:
+            os.replace(stale, releases / name)
+
+
 def trees_equal(left, right):
     return tree_signature(left) == tree_signature(right)
 
@@ -662,6 +714,7 @@ def execute(header, bundle, cfg, result):
             raise ProtocolError('no local state to recover')
         with storage.ApplyLock(cfg.state):
             storage.settle(cfg.state)
+            recover_releases(cfg.state / 'releases')
             pending_path = cfg.state / 'pending.json'
             pending = storage.read_json(pending_path)
             recovered = storage.read_json(cfg.state / 'recovered.json', {})
@@ -744,6 +797,7 @@ def execute(header, bundle, cfg, result):
             desired, next_inventory, operations, merged, pruned = build_plan(header['managed'], cfg, members, bundle, inventory(cfg))
         cfg.state.chmod(0o700)
         (cfg.state / 'releases').mkdir(exist_ok=True, mode=0o700)
+        recover_releases(cfg.state / 'releases')
         identity = managed_identity(digest, header['managed'])
         manifest_op = {'action': 'write', 'path': cfg.state / 'manifests' / (identity + '.json'),
                        'content': json.dumps(desired).encode()}
@@ -764,10 +818,7 @@ def execute(header, bundle, cfg, result):
                 if not release.exists():
                     os.replace(temporary, release)
                 elif not trees_equal(release, temporary):
-                    stale = Path(tempfile.mkdtemp(prefix='.stale-', dir=str(cfg.state / 'releases')))
-                    os.replace(release, stale / 'old')
-                    os.replace(temporary, release)
-                    shutil.rmtree(stale)
+                    replace_release(release, temporary, cfg.state / 'releases')
             finally:
                 if temporary.exists():
                     shutil.rmtree(temporary)

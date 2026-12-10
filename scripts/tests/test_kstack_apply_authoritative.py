@@ -535,3 +535,55 @@ def test_a_fifo_in_the_cached_release_is_damage_and_never_stalls(client):
     assert proc.returncode == 0, result
     assert (release / 'payload').read_bytes() == b'hub bytes' and not (release / 'extra').exists()
     shutil.rmtree(client.tmp / 'apply' / 'releases', ignore_errors=True)
+
+
+def _release_pair(tmp_path):
+    releases = tmp_path / 'releases'
+    (releases / 'sha256-aa').mkdir(parents=True)
+    (releases / 'sha256-aa' / 'payload').write_bytes(b'old')
+    temporary = releases / '.extract-new'
+    temporary.mkdir()
+    (temporary / 'payload').write_bytes(b'new')
+    return releases, releases / 'sha256-aa', temporary
+
+
+def test_cache_repair_exchanges_atomically_and_survives_an_interruption(tmp_path, monkeypatch):
+    import shutil
+    from kstack_apply import core
+    releases, release, temporary = _release_pair(tmp_path)
+    seen = []
+    real = core.exchange_directories
+
+    def exchange(first, second):
+        real(first, second)
+        seen.append((release / 'payload').read_bytes())
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(core, 'exchange_directories', exchange)
+    with pytest.raises(KeyboardInterrupt):
+        core.replace_release(release, temporary, releases)
+    assert (release / 'payload').read_bytes() == b'new' and seen == [b'new']
+    shutil.rmtree(temporary)
+
+
+def test_cache_repair_fallback_is_restored_after_an_interruption(tmp_path, monkeypatch):
+    from kstack_apply import core
+    releases, release, temporary = _release_pair(tmp_path)
+
+    def unsupported(first, second):
+        raise OSError('no renameat2')
+    monkeypatch.setattr(core, 'exchange_directories', unsupported)
+    real, calls = core.os.replace, []
+
+    def replace(source, target, *args, **kwargs):
+        calls.append(source)
+        if len(calls) == 2:
+            raise KeyboardInterrupt()
+        return real(source, target, *args, **kwargs)
+    monkeypatch.setattr(core.os, 'replace', replace)
+    with pytest.raises(KeyboardInterrupt):
+        core.replace_release(release, temporary, releases)
+    monkeypatch.setattr(core.os, 'replace', real)
+    assert not release.exists()
+    core.recover_releases(releases)
+    assert (release / 'payload').read_bytes() == b'old'
+    assert not [path for path in releases.iterdir() if path.name.startswith('.stale-')]
