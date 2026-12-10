@@ -361,10 +361,16 @@ Integration fixtures generate disposable ed25519 keys and skip with a reason if
 `ssh-keygen` is unavailable. Never run this receiver against a live home to test
 it, and never run any npm sync script as part of receiver validation.
 
-## Known limitations
+## Operator decisions
 
-- Settle reopens the state path at each step, and the swap tests exercise it directly rather than through the receiver.
-- After recover, the committed fields come from the earlier live record, not literally from the journal tail.
-- The lexical containment walker does not resolve symlinks in path components through the archive resolver.
-- Drift reads one chunk per file after the aggregate read budget is exhausted.
-- The interrupt test injects its fault after the journal fsync and does not go through the receiver.
+- D1: Files written at runtime are never hub-owned. For example, the project trust that codex writes to its config.toml belongs to the tool, not to the hub.
+- D2: A hub reconcile overrides a local `recover` on the next cycle. This is by design.
+- D3: Splicedock owns `~/.claude/skills`. The hub never touches it. Manifest and bundle validation refuse any target equal to `.claude/skills` or inside it, in every mode, and refuse `.claude` itself as an exclusive target, on both the hub side and the kstack-apply side. A legacy inventory entry under `.claude/skills` is ignored: it is never pruned and never fatal.
+
+## Behaviours closed in round six
+
+- Settle opens the state directory once with `O_DIRECTORY|O_NOFOLLOW` and runs every step relative to that descriptor, so a state path swapped for a symlink mid-settle is never followed. This holds with and without the renameat2 exchange.
+- `committed_generation`, `committed_identity` and `committed_digest` in status come from the last journal record, also after `recover` and `rollback`. A recover record carries the generation of the live record it restored; the generation high-water mark is not lowered.
+- A bundle is rejected when a member's parent path component is a symlink member of the same archive, and when a parent component resolves through a symlink on disk under the target root.
+- Drift stops reading when the aggregate byte budget is spent. A file larger than the remaining budget is skipped from its fstat size without reading. Status reports `drift_complete` and lists every path it did not examine in `drift_unchecked`, next to `incomplete`.
+- An interrupt before the journal fsync completes is recovered by `recover`: if the commit record is not visible the previous release is restored, and if it is visible the apply is kept.
