@@ -443,3 +443,67 @@ def update_state(state, desired, plan, results, live_after):
     else:
         new.pop('converged', None)
     return new
+
+
+# --- orchestration --------------------------------------------------------------------------
+
+STEP_TIMEOUT = 300
+
+
+def step_timeout(env) -> int:
+    """Per-step timeout; ``KSTACK_APPLY_PLUGIN_TIMEOUT`` overrides it within 1..3600 seconds."""
+    raw = env.get('KSTACK_APPLY_PLUGIN_TIMEOUT')
+    if raw is not None and raw.isdigit() and 1 <= int(raw) <= 3600:
+        return int(raw)
+    return STEP_TIMEOUT
+
+
+def tool_env(env, home, *, prefix, windows):
+    """Copy of ``env`` whose PATH also holds the user tool dirs; sshd forced commands get a minimal PATH."""
+    join = ntpath.join if windows else posixpath.join
+    extra = [prefix if windows else join(prefix, 'bin')]
+    if not windows:
+        extra.insert(0, join(str(home), '.local', 'bin'))
+    separator = ';' if windows else ':'
+    current = [part for part in env.get('PATH', '').split(separator) if part]
+    merged = list(current)
+    for part in extra:
+        if part not in merged:
+            merged.append(part)
+    new = dict(env)
+    new['PATH'] = separator.join(merged)
+    return new
+
+
+def make_plan(desired, home, *, env, windows, which=None, state_dir):
+    """Diff ``desired`` against the host without running anything; returns ``(plan, tool environment, live state, npm prefix)``."""
+    prefix = npm_prefix(str(home), windows=windows, environ=env)
+    tools = tool_env(env, home, prefix=prefix, windows=windows)
+    which = which or _default_which(tools)
+    live = read_live(home, windows=windows, which=which, prefix=prefix)
+    return build_plan(desired, live, load_state(state_dir), prefix=prefix), tools, live, prefix
+
+
+def summarize(plan, *, argv=False):
+    keys = ('harness', 'action', 'target') + (('argv',) if argv else ())
+    return [{key: step[key] for key in keys} for step in plan['steps']]
+
+
+def reconcile(desired, home, state_dir, *, env, windows, run=subprocess.run, which=None):
+    """Plan, then (when ``desired['execute']``) run the steps; returns a report free of command output."""
+    plan, tools, live, prefix = make_plan(desired, home, env=env, windows=windows, which=which, state_dir=state_dir)
+    report = {'execute': desired['execute'], 'plan': summarize(plan), 'results': [],
+              'drift': [], 'version_ahead': list(plan['version_ahead'])}
+    if desired['execute'] and plan['steps']:
+        results = execute_plan(plan, env=tools, timeout=step_timeout(env), windows=windows,
+                               which=which or _default_which(tools), run=run)
+        after = read_live(home, windows=windows, which=which or _default_which(tools), prefix=prefix)
+        state = load_state(state_dir)
+        new_state = update_state(state, desired, plan, results, after)
+        if new_state != state:
+            save_state(state_dir, new_state)
+        report['results'] = results
+        report['drift'] = final_drift(plan, results)
+    else:
+        report['drift'] = pending_drift(plan) if not desired['execute'] else list(plan['drift'])
+    return report

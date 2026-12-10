@@ -104,3 +104,18 @@ def test_protected_paths_cannot_be_file_targets(client, target):
     assert proc.returncode != 0 and not result['ok'], result
     assert_untouched(client.home, inodes)
     assert not (client.home / '.codex/sessions/new').exists()
+
+
+def test_plugin_sync_leaves_credentials_history_and_plugin_data_intact(client):
+    from test_kstack_apply_plugins_integration import desired as plugin_desired, plugins as plugin_value, stubs
+    inodes = seed(client.home)
+    data = client.home / '.claude/plugins/data/a-mkt/keep.txt'
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b'plugin data')
+    env, log = stubs(client)
+    proc, result = client(bundle=archive([]), managed=plugin_desired(plugin_value()), extra_env=env)
+    assert proc.returncode == 0, result
+    assert_untouched(client.home, inodes)
+    assert data.read_bytes() == b'plugin data'
+    for line in log.read_text().splitlines():
+        assert 'configure' not in line and 'uninstall' not in line or '--keep-data' in line

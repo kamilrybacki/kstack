@@ -462,3 +462,54 @@ def test_pending_drift_lists_unexecuted_steps_and_plan_drift():
     pending = plugins.pending_drift(plan)
     assert len(pending) == len(plan['steps']) and {item['kind'] for item in pending} == {'pending_step'}
     assert plugins.pending_drift(plugins.build_plan(desired(), matching_live(), {}, prefix='/p')) == []
+
+
+# ---- orchestration helpers: tool_env, step_timeout, summarize, resolve_executable ----
+
+def test_tool_env_posix_appends_user_tool_dirs_once():
+    env = {'PATH': '/usr/bin:/bin'}
+    new = plugins.tool_env(env, '/home/example', prefix='/home/example/.local', windows=False)
+    assert new['PATH'] == '/usr/bin:/bin:/home/example/.local/bin'
+    again = plugins.tool_env(new, '/home/example', prefix='/home/example/.local', windows=False)
+    assert again['PATH'] == new['PATH']
+    assert env == {'PATH': '/usr/bin:/bin'}  # input is not mutated
+
+
+def test_tool_env_windows_uses_semicolons_and_npm_prefix():
+    env = {'PATH': r'C:\Windows\System32'}
+    new = plugins.tool_env(env, r'C:\Users\example', prefix=r'C:\Users\example\AppData\Roaming\npm', windows=True)
+    assert new['PATH'] == r'C:\Windows\System32;C:\Users\example\AppData\Roaming\npm'
+
+
+def test_step_timeout_default_override_and_bounds():
+    assert plugins.step_timeout({}) == plugins.STEP_TIMEOUT
+    assert plugins.step_timeout({'KSTACK_APPLY_PLUGIN_TIMEOUT': '45'}) == 45
+    for bad in ('0', '3601', '-5', 'abc', '', '1.5'):
+        assert plugins.step_timeout({'KSTACK_APPLY_PLUGIN_TIMEOUT': bad}) == plugins.STEP_TIMEOUT
+
+
+def test_summarize_hides_argv_unless_asked():
+    plan = {'steps': [{'harness': 'claude', 'action': 'install', 'target': 'a@m',
+                       'argv': ['claude', 'plugin', 'install', 'a@m'], 'data': {}}],
+            'drift': [], 'version_ahead': []}
+    assert plugins.summarize(plan) == [{'harness': 'claude', 'action': 'install', 'target': 'a@m'}]
+    assert plugins.summarize(plan, argv=True)[0]['argv'] == ['claude', 'plugin', 'install', 'a@m']
+
+
+def test_windows_cmd_shim_is_resolved_through_injected_which(tmp_path):
+    seen = []
+
+    def which(name):
+        return {'claude': r'C:\Users\example\AppData\Roaming\npm\claude.cmd'}.get(name)
+
+    def run(argv, **kwargs):
+        seen.append((argv, kwargs))
+        return type('R', (), {'returncode': 0})()
+
+    plan = {'steps': [{'harness': 'claude', 'action': 'install', 'target': 'a@m',
+                       'argv': ['claude', 'plugin', 'install', 'a@m', '--scope', 'user'], 'data': {}}],
+            'drift': [], 'version_ahead': []}
+    results = plugins.execute_plan(plan, env={'PATH': ''}, timeout=5, windows=True, which=which, run=run)
+    assert results[0]['ok'] is True
+    assert seen[0][0][0].endswith('claude.cmd')
+    assert seen[0][1].get('shell', False) is False

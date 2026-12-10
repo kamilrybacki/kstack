@@ -13,7 +13,8 @@ import sys
 import tempfile
 
 from . import fsretry, safefs, storage
-from .merge import SUPPORTED, MARKER, merge_settings, validate_entries
+from . import plugins as plugin_sync
+from .merge import SUPPORTED, MARKER, merge_settings, object_update, parse_json, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -184,7 +185,7 @@ def legacy_commands(cfg):
 
 def check_managed(managed, cfg, members):
     required = {'files', 'entries', 'symlinks'}
-    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings', 'harnesses'}:
+    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings', 'harnesses', 'plugins'}:
         raise ProtocolError('managed must contain files, entries and symlinks')
     if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
         raise ProtocolError('managed files and symlinks must be arrays')
@@ -218,6 +219,8 @@ def check_managed(managed, cfg, members):
     settings = check_settings(managed.get('settings', {}), members)
     if settings:
         result['settings'] = settings
+    if 'plugins' in managed:
+        result['plugins'] = plugin_sync.check_plugins(managed['plugins'])
     return result
 
 
@@ -243,13 +246,61 @@ def check_exclusive(raw, cfg, targets):
     return sorted(result)
 
 
+SETTINGS_KEYS = ('hooks', 'enabledPlugins', 'extraKnownMarketplaces')
+SETTINGS_KEYS_LIMIT = 1024 * 1024
+
+
+def check_settings_keys(harness, item):
+    """Hub-supplied replacement values for an allowlisted set of top-level settings.json keys."""
+    keys = item.get('keys')
+    if harness != 'claude' or set(item) != {'mode', 'keys'} or not isinstance(keys, dict) or not keys:
+        raise ProtocolError('invalid settings keys')
+    if not set(keys) <= set(SETTINGS_KEYS) or not all(isinstance(value, dict) for value in keys.values()):
+        raise ProtocolError('invalid settings keys')
+    if len(json.dumps(keys)) > SETTINGS_KEYS_LIMIT:
+        raise ProtocolError('settings keys are too large')
+    return {'mode': 'keys', 'keys': keys}
+
+
+def hook_commands(value):
+    """Every ``command`` string found anywhere inside a hooks value."""
+    if isinstance(value, dict):
+        found = [value['command']] if isinstance(value.get('command'), str) else []
+        return found + [c for item in value.values() for c in hook_commands(item)]
+    if isinstance(value, list):
+        return [c for item in value for c in hook_commands(item)]
+    return []
+
+
+def apply_keys(source, keys):
+    """Replace whole top-level keys in settings JSON; returns ``(text, replaced, removed hook commands)``."""
+    root = parse_json(source)
+    if not isinstance(root.value, dict):
+        raise ProtocolError('settings must be an object')
+    changes, replaced, removed = {}, [], []
+    for key in sorted(keys):
+        node = root.get(key)
+        if node is not None and node.value == keys[key]:
+            continue
+        replaced.append(key)
+        changes[key] = json.dumps(keys[key], separators=(',', ':'))
+        if key == 'hooks' and node is not None:
+            removed = sorted(set(hook_commands(node.value)) - set(hook_commands(keys[key])))
+    if not changes:
+        return source, replaced, removed
+    return source[:root.start] + object_update(root, changes) + source[root.end:], replaced, removed
+
+
 def check_settings(raw, members):
     if not isinstance(raw, dict):
         raise ProtocolError('settings must be an object')
     result = {}
     for harness, item in raw.items():
-        if not isinstance(item, dict) or item.get('mode') not in ('merge', 'authoritative'):
+        if not isinstance(item, dict) or item.get('mode') not in ('merge', 'authoritative', 'keys'):
             raise ProtocolError('invalid settings mode')
+        if item['mode'] == 'keys':
+            result[harness] = check_settings_keys(harness, item)
+            continue
         if item['mode'] == 'merge':
             if set(item) != {'mode'}:
                 raise ProtocolError('invalid settings mode')
@@ -343,7 +394,12 @@ def build_plan(managed, cfg, members, bundle, old):
         if len(source.encode()) > 8 * 1024 * 1024:
             raise ProtocolError('harness settings too large')
         base, commands = source, previous[harness] | set(old['entries'].get(harness, []))
-        if harness in authoritative:
+        if harness in authoritative and authoritative[harness]['mode'] == 'keys':
+            keys = authoritative[harness]['keys']
+            base = apply_keys(source, keys)[0]
+            if 'hooks' in keys:
+                commands = set()
+        elif harness in authoritative:
             base = member_bytes(members, bundle, authoritative[harness]['source'])[0].decode('utf-8')
             commands = set()
         after, next_commands, removed = merge_settings(base, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')
@@ -855,6 +911,44 @@ def committed_fields(cfg, committed, pointer):
             'publication_pending': bool(pending or pointer != digest)}
 
 
+def run_plugins(cfg, plugins, windows):
+    """Post-commit plugin reconcile. A crash here is reported as drift: the file commit already happened."""
+    try:
+        return plugin_sync.reconcile(plugins, cfg.home, cfg.state, env=cfg.env, windows=windows)
+    except Exception as error:  # noqa: BLE001 - never turn a committed apply into an error
+        return {'execute': plugins['execute'], 'plan': [], 'results': [], 'version_ahead': [],
+                'drift': [{'harness': 'all', 'kind': 'step_failed', 'target': 'reconcile',
+                           'detail': type(error).__name__}]}
+
+
+def keys_report(cfg, settings):
+    """Which allowlisted settings keys an apply would replace, and which hook commands it would drop."""
+    report = {}
+    for harness, item in settings.items():
+        if item['mode'] != 'keys':
+            continue
+        try:
+            source = safefs.read_bytes(cfg.paths[harness]).decode('utf-8')
+        except FileNotFoundError:
+            source = '{}'
+        _, replaced, removed = apply_keys(source, item['keys'])
+        report[harness] = {'replaced_keys': replaced, 'hooks_removed': removed}
+    return report
+
+
+def plan_report(cfg, desired, operations, merged, pruned):
+    """The read-only ``plan`` result: plugin steps with argv, settings keys, and file operations."""
+    report = {'settings': keys_report(cfg, desired.get('settings', {})),
+              'files': {'written': sorted(str(item['path']) for item in operations if item['action'] in ('write', 'symlink')),
+                        'merged': merged, 'pruned': pruned}}
+    plugins = desired.get('plugins')
+    if plugins is not None:
+        plan, _, _, _ = plugin_sync.make_plan(plugins, cfg.home, env=cfg.env, windows=os.name == 'nt', state_dir=cfg.state)
+        report['plugins'] = {'execute': plugins['execute'], 'plan': plugin_sync.summarize(plan, argv=True),
+                             'drift': plugin_sync.pending_drift(plan), 'version_ahead': list(plan['version_ahead'])}
+    return report
+
+
 def execute(header, bundle, cfg, result):
     op = header['op']
     if bundle and op in ('status', 'recover'):
@@ -927,6 +1021,10 @@ def execute(header, bundle, cfg, result):
         raise ProtocolError('unfinished transaction; run local recover')
     members = validate_tar(bundle)
     desired, next_inventory, operations, merged, pruned = build_plan(header['managed'], cfg, members, bundle, old)
+    if op == 'plan':
+        # Read-only: no lock, no transaction, no generation check; reports what an apply would do.
+        result['plan'] = plan_report(cfg, desired, operations, merged, pruned)
+        return
     digest = header['digest']
     release = cfg.state / 'releases' / storage.release_name(digest)
     if release.is_symlink():
@@ -1034,3 +1132,7 @@ def execute(header, bundle, cfg, result):
         result.update(generation=header['generation'], digest=digest,
                       **committed_fields(cfg, transaction.record, storage.read_pointer(cfg.state / 'current', windows=windows)))
         result['candidates'] = candidates(cfg, set(next_inventory['files']) | set(next_inventory['symlinks']))
+        # CLI steps run after the file commit, still under the lock but outside the transaction (it cannot
+        # undo them); a rollback runs them too, converging plugins on the restored generation's manifest.
+        if desired.get('plugins') is not None:
+            result['applied']['plugins'] = run_plugins(cfg, desired['plugins'], windows)
