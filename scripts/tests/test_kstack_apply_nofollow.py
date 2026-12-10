@@ -10,8 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kstack_apply import storage  # noqa: E402
 from kstack_apply.protocol import ProtocolError  # noqa: E402
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
-
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='dir-fd traversal is POSIX only')
 
 

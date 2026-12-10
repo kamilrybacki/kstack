@@ -8,6 +8,8 @@ import subprocess
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'install-kstack-receiver.ps1'
+WORKFLOW = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'kstack-hub.yml'
+PUSH_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePushExamplePushExamplePushExamplePu'
 
 
 @pytest.fixture(scope='module')
@@ -40,6 +42,62 @@ def test_hub_key_and_host_are_parameters(text):
     assert re.search(r'\$HostId\b', text)
 
 
+def test_push_key_is_a_mandatory_parameter(text):
+    assert re.search(r'\[Parameter\(Mandatory[^\]]*\]\s*\[string\]\s*\$PushPublicKey', text)
+
+
+def test_push_key_is_validated_like_hub_key(text):
+    # The same OpenSSH public-key regex must guard both keys.
+    assert len(re.findall(r"-notmatch '\^\(ssh-ed25519", text)) == 2
+
+
+def test_hub_key_to_allowed_signers_and_push_key_to_authorized_keys(text):
+    # allowed_signers keeps the hub signing key ...
+    assert "namespaces=\"kstack-bundle\" ' + $keyOnly" in text
+    # ... while the printed authorized_keys line uses the push key and its comment.
+    assert "' + $pushOnly + ' kstack-hub-push'" in text
+
+
+def test_authorized_keys_command_escapes_double_quotes(text):
+    assert '.Replace(\'"\', \'\\"\')' in text
+
+
+def test_authorized_keys_command_quotes_launcher_path(text):
+    # command="\"C:\...\kstack-apply.cmd\"" so a path with spaces stays one argv[0].
+    assert "'command=\"\\\"' + $launcherEscaped + '\\\"\",restrict '" in text
+
+
+def test_launcher_does_not_pass_extra_arguments(text):
+    assert '%*' not in text
+
+
+def test_assert_plain_path_rejects_cmd_metacharacters(text):
+    body = re.search(r'function Assert-PlainPath[^{]*\{(.*?)\n\}', text, re.S).group(1)
+    for ch in '%"^&|<>!();,=`':
+        assert ch in body, ch
+    assert r'\r\n' in body
+
+
+def test_find_python_uses_application_commandtype(text):
+    assert text.count('-CommandType Application') >= 2
+
+
+def test_windowsapps_stub_rejected_case_insensitively(text):
+    m = re.search(r"\$c -match '([^']*WindowsApps[^']*)'", text)
+    assert m, 'WindowsApps match not found'
+    pattern = re.compile(m.group(1))  # .NET and Python agree on this subset
+    assert pattern.search('C:\\Users\\example\\AppData\\Local\\Microsoft\\windowsapps\\python.exe')
+    assert not pattern.search('C:\\Python312\\python.exe')
+    assert not pattern.search('C:\\Tools\\MyWindowsAppsKit\\python.exe')
+
+
+def test_workflow_installer_steps_pass_push_key_for_both_shells():
+    text = WORKFLOW.read_text(encoding='utf-8')
+    assert text.count('-PushPublicKey') >= 2
+    assert 'shell: pwsh' in text
+    assert 'shell: powershell' in text
+
+
 def test_no_powershell_7_only_syntax(text):
     code = re.sub(r'(?m)^\s*#.*$', '', text)
     for banned in ('??', '?.', '&&', '||', 'ForEach-Object -Parallel', '-Parallel', 'Join-String'):
@@ -67,7 +125,7 @@ def test_whatif_run_changes_nothing(tmp_path):
     env = dict(os.environ, HOME=str(tmp_path)) if os.name == 'nt' else {'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path)}
     proc = subprocess.run(
         ['pwsh', '-NoProfile', '-NonInteractive', '-File', str(SCRIPT), '-HubPublicKey', key,
-         '-HostId', 'main-host', '-InstallRoot', str(local / 'kstack'), '-WhatIf'],
+         '-PushPublicKey', PUSH_KEY, '-HostId', 'main-host', '-InstallRoot', str(local / 'kstack'), '-WhatIf'],
         capture_output=True, text=True, timeout=120, env=env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not (local / 'kstack').exists()

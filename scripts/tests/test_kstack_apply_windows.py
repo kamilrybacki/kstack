@@ -30,7 +30,7 @@ def test_safe_name_rejects_windows_hazards(name):
 
 @pytest.mark.parametrize('name', SAFE_NAMES)
 def test_safe_name_accepts_ordinary_names(name):
-    assert safe_name(name, windows=True) == (name if name != 'a.b/c' else name)
+    assert safe_name(name, windows=True) == name
 
 
 @pytest.mark.parametrize('name', ['a\\b', 'C:x', 'dir/file:stream', '/abs', '../x'])
