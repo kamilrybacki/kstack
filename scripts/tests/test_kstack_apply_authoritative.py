@@ -676,3 +676,22 @@ def test_rollback_keeps_untouched_files_that_existed_before_the_apply(client):
     assert proc.returncode == 0, result
     assert (root / 'preexisting').read_bytes() == b'mine'
     assert not (root / 'created-after').exists()
+
+
+def test_status_after_a_same_digest_recover_reports_the_restored_generation_and_identity(client):
+    shared = archive([('payload', 'file', b'shared bytes')])
+    first = managed(client, [('payload', 'tool')])
+    second = managed(client, [('payload', 'tool2')])
+    assert client(bundle=shared, managed=first, generation=1)[0].returncode == 0
+    before = status(client)[1]
+    assert client(bundle=shared, managed=second, generation=2)[0].returncode == 0
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    assert result['committed_generation'] == 1
+    after = status(client)[1]
+    # Generation 2 was reverted: reporting it next to the unchanged digest would fake an in-sync host.
+    assert after['committed_generation'] == 1
+    assert after['digest'] == before['digest']
+    assert after['committed_identity'] == before['committed_identity']
+    assert (client.home / 'tool').read_bytes() == b'shared bytes'
+    assert not (client.home / 'tool2').exists()

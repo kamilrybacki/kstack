@@ -732,10 +732,12 @@ def execute(header, bundle, cfg, result):
     old = inventory(cfg)
     current_generation = storage.generation(cfg.state)
     active = storage.read_pointer(cfg.state / 'current', windows=windows)
-    last_committed = storage.last_record(cfg.state)
-    # `generation` is the reserved high-water mark; the committed one comes from the journal.
+    last_committed = storage.committed_record(cfg.state)
+    # `generation` is the reserved high-water mark. The committed generation and identity come from the live
+    # journal record, so a recovered apply is never reported next to the digest it was reverted to.
     result.update(generation=current_generation, digest=active,
-                  committed_generation=last_committed['generation'] if last_committed else 0)
+                  committed_generation=last_committed['generation'] if last_committed else 0,
+                  committed_identity=last_committed.get('identity') if last_committed else None)
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
@@ -770,7 +772,10 @@ def execute(header, bundle, cfg, result):
                     else:
                         journaled_restore(cfg, record, windows)
             gc_releases(cfg)
-            result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows))
+            live = storage.committed_record(cfg.state)
+            result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows),
+                          committed_generation=live['generation'] if live else 0,
+                          committed_identity=live.get('identity') if live else None)
         return
     if cfg.state.exists():
         with storage.ApplyLock(cfg.state):

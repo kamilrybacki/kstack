@@ -521,6 +521,17 @@ def journal_ids(state):
     return [record['id'] for record in journal_records(state)]
 
 
+def committed_record(state):
+    """The journal record that describes the live state: the last one not reverted by a later recover record."""
+    live = []
+    for record in journal_records(state):
+        if record.get('recovers'):
+            live = [item for item in live if item['id'] != record['recovers']]
+        else:
+            live.append(record)
+    return live[-1] if live else None
+
+
 def last_record(state):
     path = Path(state) / 'journal.jsonl'
     if not path.exists():
