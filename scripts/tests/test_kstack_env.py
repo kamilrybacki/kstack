@@ -121,26 +121,3 @@ def test_headers_refuses_when_unconfigured(cfg, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "https://s.example.invalid/mcp")
     mod = _load_script("splicedock_headers", ROOT / "splicedock" / "splicedock-headers")
     assert mod.main() == 1
-
-
-def _gen_validate():
-    return _load_script("gen_validate", ROOT / "skills" / "gen-validate" / "gen-validate.py")
-
-
-def test_gen_validate_base_from_kstack(cfg, monkeypatch):
-    monkeypatch.delenv("LITELLM_BASE_URL", raising=False)
-    monkeypatch.delenv("KSTACK_LITELLM_URL", raising=False)
-    cfg.write_text("KSTACK_LITELLM_URL='http://10.0.0.60:30400/'\n")
-    assert _gen_validate().default_base() == "http://10.0.0.60:30400/v1"
-
-
-def test_gen_validate_explicit_base_wins(cfg, monkeypatch):
-    cfg.write_text("KSTACK_LITELLM_URL=http://10.0.0.60:30400\n")
-    monkeypatch.setenv("LITELLM_BASE_URL", "https://llm.example.invalid/v1")
-    assert _gen_validate().default_base() == "https://llm.example.invalid/v1"
-
-
-def test_gen_validate_no_base_configured(cfg, monkeypatch):
-    monkeypatch.delenv("LITELLM_BASE_URL", raising=False)
-    monkeypatch.delenv("KSTACK_LITELLM_URL", raising=False)
-    assert _gen_validate().default_base() == ""

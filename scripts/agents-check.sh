@@ -23,16 +23,5 @@ if [ -d "$PI_DIR" ]; then
   done
 fi
 
-# Our hand-authored skills (byte-faithful copy, not rulesync-generated).
-for d in skills/*/; do
-  [ -d "$d" ] || continue
-  b="$(basename "$d")"
-  # Running a skill's Python leaves __pycache__ on either side; it is not drift.
-  if diff -rq -x __pycache__ "$d" "$HOME/.claude/skills/$b" >/dev/null 2>&1; then :; else
-    echo "DRIFT  skill: $b"; rc=1
-  fi
-done
-[ "$rc" -eq 0 ] && echo "ok     skills"
-
 [ "$rc" -eq 0 ] && echo "all agents in sync." || echo "drift detected — run: npm run agents:sync" >&2
 exit "$rc"
