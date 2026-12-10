@@ -209,7 +209,7 @@ def test_shared_mapping_is_always_included(repo):
 
 
 def test_manifest_rejects_unknown_harness_and_mode(repo):
-    for extra in ({'harness': 'vim'}, {'harness': 3}, {'mode': 'wipe'}):
+    for extra in ({'harness': 'vim'}, {'harness': 3}, {'harness': None}, {'mode': 'wipe'}):
         with pytest.raises(HubError):
             validate_and_return({'version': 1, 'symlinks': [], 'files': [
                 dict({'root': 'skills', 'pattern': '*', 'target': 'x'}, **extra)]})

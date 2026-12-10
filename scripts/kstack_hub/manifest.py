@@ -39,7 +39,7 @@ def _mapping(item):
     if not isinstance(recursive, bool):
         raise HubError('manifest recursive must be a boolean')
     harness = item.get('harness')
-    if harness is not None and (not isinstance(harness, str) or harness not in HARNESSES):
+    if 'harness' in item and (not isinstance(harness, str) or harness not in HARNESSES):
         raise HubError('manifest harness must be one of ' + ', '.join(HARNESSES))
     mode = item.get('mode', 'file')
     if mode not in MODES:
