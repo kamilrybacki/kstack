@@ -52,8 +52,8 @@ def load_json(path: Path) -> dict:
 
 
 def plugins_writer() -> str:
-    """`hub` when kstack-apply owns plugins and the settings plugin keys on this host."""
-    return "hub" if kstack_env.get("KSTACK_PLUGINS_WRITER", required=False) == "hub" else "local"
+    """`hub` when kstack-apply owns plugins, the settings plugin keys and the settings hooks on this host."""
+    return "hub" if kstack_env.hub_is_writer() else "local"
 
 
 def npm_pin(name: str) -> str:
@@ -97,6 +97,8 @@ def merged_settings(current: dict) -> dict:
         for key in ("enabledPlugins", "extraKnownMarketplaces"):
             out[key] = {**out.get(key, {}), **base[key]}
     out["env"] = {**out.get("env", {}), **base["env"]}
+    if plugins_writer() == "hub":  # the hub replaces the whole hooks key (authoritative hooks)
+        return out
     wanted = dict(base["hooks"])
     if shutil.which("jcodemunch-mcp"):
         for event, groups in base["jcodemunchHooks"].items():

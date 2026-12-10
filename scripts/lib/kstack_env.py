@@ -54,3 +54,12 @@ def get(key: str, required: bool = True) -> str | None:
     if required:
         raise MissingConfig(f"kstack: {key} is not set; export it or add it to {config_path()} (see config/kstack.env.example)")
     return None
+
+
+def hub_is_writer() -> bool:
+    """True when kstack-apply owns plugins and the settings hooks on this host.
+
+    One opt-in for both: set KSTACK_PLUGINS_WRITER=hub once the hub subscription
+    has `plugins: true` (the same flag that makes the hub authoritative for hooks).
+    """
+    return get("KSTACK_PLUGINS_WRITER", required=False) == "hub"

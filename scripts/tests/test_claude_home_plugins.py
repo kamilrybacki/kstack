@@ -69,3 +69,32 @@ def test_agents_sync_takes_plugins_and_pin_from_the_manifest():
     assert 'claude-home.py plugins-writer' in script
     # the claude plugin writes sit behind the hub-writer check
     assert script.index('plugins-writer') < script.index('claude plugin install')
+
+
+CUSTOM_HOOKS = {'Stop': [{'hooks': [{'type': 'command', 'command': '/opt/other-tool/stop.sh'}]}]}
+
+
+def test_local_writer_still_merges_hooks(home_mod):
+    merged = home_mod.merged_settings({'hooks': CUSTOM_HOOKS})
+    assert merged['hooks']['Stop'][0] == CUSTOM_HOOKS['Stop'][0]
+    assert 'PreToolUse' in merged['hooks']
+
+
+def test_hub_writer_leaves_the_hooks_key_to_the_hub(home_mod):
+    home_mod.env_file.write_text('KSTACK_PLUGINS_WRITER=hub\n')
+    assert home_mod.merged_settings({'hooks': CUSTOM_HOOKS})['hooks'] == CUSTOM_HOOKS
+    assert 'hooks' not in home_mod.merged_settings({})
+
+
+def test_repo_jev_hooks_match_what_jev_registers_so_the_flag_off_merge_adds_no_duplicates(home_mod):
+    sys.path.insert(0, str(ROOT / 'jev'))
+    from register_hooks import TARGETS, updated_config
+
+    registered = updated_config({}, 'claude', TARGETS['claude'], remove=False)['hooks']
+    merged = home_mod.merged_settings({'hooks': registered})['hooks']
+
+    def jev_cmds(hooks):
+        return sorted((e, g.get('matcher'), h['command'], h['timeout'])
+                      for e, gs in hooks.items() for g in gs for h in g['hooks'] if 'jev-bridge' in h['command'])
+
+    assert jev_cmds(merged) == jev_cmds(registered)

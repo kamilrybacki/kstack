@@ -101,6 +101,7 @@ else
 fi
 
 # Central hook registry (hooks/registry.json) → Claude Code, Codex, Pi, OpenCode.
+# With KSTACK_PLUGINS_WRITER=hub it skips the Claude settings.json (kstack-apply owns it).
 # Idempotent; preserves non-managed hooks (jev-bridge, graft, user custom hooks).
 python3 scripts/hooks-sync.py
 

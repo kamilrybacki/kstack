@@ -441,14 +441,18 @@ repos, versions and SHAs only, never an install path).
   Claude plugin versions are semver or a 7-40 hex commit prefix; the latter has no
   ordering, so any difference from the manifest means update.
 - **`execute`** mirrors the subscription flag `plugins`. With `false` the receiver
-  only reports: no CLI runs, and the hub does not send the gated settings keys
-  (`enabledPlugins`, `extraKnownMarketplaces`). Plugin drift is attached to the host
+  only reports: no CLI runs, and the hub does not send any settings key
+  (`hooks`, `enabledPlugins`, `extraKnownMarketplaces`) and does not make `.claude/hooks`
+  exclusive. This is ONE flag for both plugins and hooks: with it off hooks stay an
+  additive merge and extra hook files on the host are kept (rules stay exclusive).
+  Plugin drift is attached to the host
   as `plugins_drift` and the host stays in sync (no new generation, no push).
 - **Settings `keys` mode**: `managed.settings.<harness> = {"mode":"keys","keys":{...}}`.
   The listed top-level keys of `settings.json` (`hooks`, `enabledPlugins`,
   `extraKnownMarketplaces`) are replaced, not merged; every other key survives.
   Registry hook merging runs after the replacement, so hooks-sync entries stay.
-  `.claude/hooks` is an `exclusive` mapping. The `hidden` mapping flag lets a bundle
+  `.claude/hooks` is an `exclusive` mapping, but only with the flag on: the hub drops it
+  from the exclusive set otherwise. The `hidden` mapping flag lets a bundle
   carry the dotfile `.rtk-hook.sha256`, a static digest of the rtk hook.
 - **`plan` op**: authenticated like `status`, read-only, no state or generation change.
   Returns `plan.settings` (keys to replace, hook commands that would be removed),
@@ -468,8 +472,15 @@ repos, versions and SHAs only, never an install path).
   computed from the committed manifest; a pending step counts as drift. With the flag
   on the hub treats a host as in sync only when files and plugins both match.
 - **Host opt-in**: `KSTACK_PLUGINS_WRITER=hub` (process env or the kstack env file) makes
-  `claude-home.py` stop merging the plugin settings keys and `agents-sync.sh` skip its
-  plugin and npm writes. `agents-sync.sh` reads the optimaizr pin from the manifest.
+  `claude-home.py` stop merging the plugin settings keys and the `hooks` key,
+  `agents-sync.sh` skip its plugin and npm writes, `hooks-sync.py` skip the Claude
+  `settings.json` (codex and the other harnesses are still synced) and
+  `jev/register_hooks.py` skip its Claude target. `agents-sync.sh` reads the optimaizr pin
+  from the manifest. Anything else that writes `~/.claude/settings.json` hooks (an
+  installed jev-bridge, herdr-handoff `dist`, a hand edit) is outside the repo: with
+  the flag on, its entries are removed unless `claude-home/settings.json` or
+  `hooks/registry.json` ships them. A test pins the bundle as a superset of the known
+  live commands; `paperclip-inbox` is the one documented gap.
 
 Never touched: plugin option values, plugin data directories, auth files, `.claude.json`.
 
