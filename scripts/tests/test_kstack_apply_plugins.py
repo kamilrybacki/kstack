@@ -550,3 +550,24 @@ def test_windows_cmd_shim_is_resolved_through_injected_which(tmp_path):
     assert results[0]['ok'] is True
     assert seen[0][0][0].endswith('claude.cmd')
     assert seen[0][1].get('shell', False) is False
+
+
+def test_repo_manifest_plan_on_an_empty_home_is_pinned():
+    """Characterization: what a fresh host converges to from plugins/manifest.json."""
+    import json
+    root = Path(__file__).resolve().parents[2]
+    manifest = json.loads((root / 'plugins/manifest.json').read_text())
+    plan = plugins.build_plan(desired(manifest), empty_live(), {}, prefix='/home/example/.local')
+    assert plan['drift'] == [] and plan['version_ahead'] == []
+    assert [' '.join(step['argv']) for step in plan['steps']] == [
+        'claude plugin marketplace add anthropics/claude-plugins-official',
+        'claude plugin marketplace add blendbunjaku/optimaizr',
+        'claude plugin install context7@claude-plugins-official --scope user',
+        'claude plugin disable context7@claude-plugins-official --scope user',
+        'claude plugin install github@claude-plugins-official --scope user',
+        'claude plugin disable github@claude-plugins-official --scope user',
+        'claude plugin install optimaizr@optimaizr --scope user',
+        'claude plugin install rust-analyzer-lsp@claude-plugins-official --scope user',
+        'claude plugin install serena@claude-plugins-official --scope user',
+        'npm install -g --prefix /home/example/.local optimaizr@0.10.1',
+    ]
