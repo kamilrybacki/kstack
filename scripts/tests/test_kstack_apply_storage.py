@@ -140,15 +140,16 @@ def test_recover_finishes_pending_cleanup_after_interruption(isolated, monkeypat
     header = {'op': 'apply', 'generation': 1, 'digest': 'sha256:' + '1' * 64}
     storage.Transaction(cfg.state, header, []).prepare()
     pending = cfg.state / 'pending.json'
-    original_unlink = Path.unlink
+    from kstack_apply import safefs
+    original_remove = safefs.remove_tree
 
     def interrupt_cleanup(path, *args, **kwargs):
-        if path == pending:
+        if Path(path) == pending:
             raise KeyboardInterrupt('simulated interruption after recovery marker')
-        return original_unlink(path, *args, **kwargs)
+        return original_remove(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, 'unlink', interrupt_cleanup)
+        patch.setattr(safefs, 'remove_tree', interrupt_cleanup)
         with pytest.raises(KeyboardInterrupt):
             core.execute({'op': 'recover'}, b'', cfg, {})
 

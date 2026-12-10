@@ -235,3 +235,133 @@ def _walk(fd, directory, prefix, depth):
                         yield from _walk(child, path, relative + '/', depth + 1)
                     finally:
                         os.close(child)
+
+
+# --- descriptor-relative maintenance: enumerate, delete, replace, sync ---------------------------------------
+
+def fsync_dir(path):
+    """Flush a directory's entries to disk through a no-follow descriptor. A no-op without dir_fd support."""
+    if not NOFOLLOW:
+        return
+    with open_dir(path) as fd:
+        os.fsync(fd)
+
+
+def _remove_children(fd, depth):
+    if depth > MAX_DEPTH:
+        raise ProtocolError('directory tree too deep')
+    with os.scandir(fd) as entries:
+        listing = [(entry.name, entry.stat(follow_symlinks=False).st_mode) for entry in entries]
+    for name, mode in listing:
+        if stat.S_ISDIR(mode):
+            child = open_child(fd, name)
+            try:
+                _remove_children(child, depth + 1)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+
+
+def remove_at(fd, name):
+    """Delete name inside fd: a directory recursively, anything else (links included) as a leaf. Never follows a link."""
+    info = lstat_leaf(fd, name)
+    if info is None:
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        os.unlink(name, dir_fd=fd)
+        return
+    child = open_child(fd, name)
+    try:
+        _remove_children(child, 0)
+    finally:
+        os.close(child)
+    os.rmdir(name, dir_fd=fd)
+
+
+def remove_tree(path):
+    """Delete a leaf (recursively for a directory) reached without following links. A missing leaf is fine."""
+    if not NOFOLLOW:
+        target = Path(path)
+        if target.is_symlink() or not target.is_dir():
+            target.unlink(missing_ok=True)
+        else:
+            import shutil
+            shutil.rmtree(target)
+        return
+    try:
+        with parent_fd(path) as (fd, name):
+            remove_at(fd, name)
+    except FileNotFoundError:
+        pass
+
+
+def rename_at(source, target):
+    """Atomically rename source over target; both must live in the same directory (renameat on one descriptor)."""
+    if not NOFOLLOW:
+        os.replace(source, target)
+        return
+    with parent_fd(source) as (fd, name):
+        with parent_fd(target) as (other, leaf):
+            if os.fstat(fd).st_ino != os.fstat(other).st_ino or os.fstat(fd).st_dev != os.fstat(other).st_dev:
+                raise ProtocolError('rename across directories')
+        os.replace(name, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+        os.fsync(fd)
+
+
+def read_prefix(path, limit):
+    """At most `limit` bytes from the start of a regular file; the size check uses the open handle."""
+    with open_regular(path) as stream:
+        return stream.read(limit)
+
+
+def survey(path, size_limit, prefix_limit):
+    """List a directory through one pinned descriptor.
+
+    Yields (name, kind, detail) per entry. A link carries (target, dangling); a regular file no larger than
+    size_limit carries its first prefix_limit bytes, sized on the open handle. A missing directory yields nothing.
+    """
+    if kind(path) != 'dir':
+        return []
+    found = []
+    with open_dir(path) as fd:
+        if fd is None:
+            for name in sorted(os.listdir(path)):
+                found.append(_survey_path(Path(path) / name, name, size_limit, prefix_limit))
+            return [item for item in found if item]
+        with os.scandir(fd) as entries:
+            names = sorted(entry.name for entry in entries)
+        for name in names:
+            info = lstat_leaf(fd, name)
+            if info is None:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                target = os.readlink(name, dir_fd=fd)
+                dangling = lstat_leaf_follow(fd, name) is None
+                found.append((name, 'link', (target, dangling)))
+            elif stat.S_ISREG(info.st_mode):
+                try:
+                    with open_leaf(fd, name) as stream:
+                        if os.fstat(stream.fileno()).st_size > size_limit:
+                            continue
+                        found.append((name, 'file', stream.read(prefix_limit)))
+                except OSError:
+                    continue
+    return found
+
+
+def lstat_leaf_follow(fd, name):
+    try:
+        return os.stat(name, dir_fd=fd)
+    except OSError:
+        return None
+
+
+def _survey_path(path, name, size_limit, prefix_limit):
+    if path.is_symlink():
+        return (name, 'link', (os.readlink(path), not path.exists()))
+    if path.is_file() and path.stat().st_size <= size_limit:
+        with path.open('rb') as stream:
+            return (name, 'file', stream.read(prefix_limit))
+    return None

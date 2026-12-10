@@ -467,16 +467,17 @@ def replace_release(release, temporary, releases):
 def recover_releases(releases):
     """Restore a release that an interrupted fallback swap parked, and drop finished leftovers."""
     releases = Path(releases)
-    if not releases.is_dir():
+    if safefs.kind(releases) != 'dir':
         return
-    for stale in releases.iterdir():
-        if not stale.name.startswith(STALE_PREFIX) or stale.is_symlink() or not stale.is_dir():
+    for entry in safefs.listdir(releases):
+        stale = releases / entry
+        if not entry.startswith(STALE_PREFIX) or safefs.kind(stale) != 'dir':
             continue
-        name = stale.name[len(STALE_PREFIX):]
-        if (releases / name).exists() or not name:
-            shutil.rmtree(stale)
+        name = entry[len(STALE_PREFIX):]
+        if not name or safefs.kind(releases / name) != 'missing':
+            safefs.remove_tree(stale)
         else:
-            os.replace(stale, releases / name)
+            safefs.rename_at(stale, releases / name)
 
 
 def trees_equal(left, right):
@@ -567,23 +568,19 @@ def candidates(cfg, owned):
                    cfg.home / '.config/jev/fragments', cfg.home / '.config/systemd/user'}
     for directory in sorted(directories):
         no_symlink_ancestors(directory, include_leaf=True)
-        if not directory.exists():
-            continue
-        for path in sorted(directory.iterdir()):
+        for name, entry_kind, detail in safefs.survey(directory, 1024 * 1024, 2048):
+            path = directory / name
             if str(path) in owned:
                 continue
-            if path.is_symlink():
-                target = Path(os.readlink(path))
+            if entry_kind == 'link':
+                target, dangling = Path(detail[0]), detail[1]
                 if not target.is_absolute():
                     target = path.parent / target
-                if not path.exists() and any(part in ('kstack', 'cellarette', 'dotfiles') for part in target.parts):
+                if dangling and any(part in ('kstack', 'cellarette', 'dotfiles') for part in target.parts):
                     result.append({'path': str(path), 'reason': 'dangling checkout symlink outside managed inventory'})
-            elif path.is_file() and path.stat().st_size <= 1024 * 1024:
+            elif b'dotfiles-hooks-registry' in detail or (b'AUTO-GENERATED' in detail and b'kstack' in detail):
                 # Conservative, bounded generated-file identification; no contents leave this function.
-                with path.open('rb') as source:
-                    prefix = source.read(2048)
-                if b'dotfiles-hooks-registry' in prefix or (b'AUTO-GENERATED' in prefix and b'kstack' in prefix):
-                    result.append({'path': str(path), 'reason': 'managed-looking file outside managed inventory'})
+                result.append({'path': str(path), 'reason': 'managed-looking file outside managed inventory'})
     return result
 
 
@@ -661,19 +658,16 @@ def gc_releases(cfg):
     pinned_releases, pinned_identities = pinned_by_transactions(cfg)
     kept |= pinned_releases
     root = cfg.state / 'releases'
-    if root.exists():
-        for path in root.iterdir():
-            if path.name not in kept:
-                if path.is_symlink():
-                    path.unlink()
-                elif path.is_dir():
-                    shutil.rmtree(path)
+    if safefs.kind(root) == 'dir':
+        for name in safefs.listdir(root):
+            if name not in kept:
+                safefs.remove_tree(root / name)
     manifests = cfg.state / 'manifests'
-    if manifests.exists():
-        for path in manifests.iterdir():
+    if safefs.kind(manifests) == 'dir':
+        for name in safefs.listdir(manifests):
             # A legacy manifest is keyed by release name and lives as long as its release.
-            if path.stem not in pinned_identities and path.stem not in kept:
-                path.unlink()
+            if Path(name).stem not in pinned_identities and Path(name).stem not in kept:
+                safefs.remove_tree(manifests / name)
     prune_backups(cfg)
 
 
@@ -681,20 +675,16 @@ def prune_backups(cfg):
     """Keep the backups of the last N committed transactions and of any pending one."""
     storage.settle(cfg.state)
     root = cfg.state / 'backups'
-    if not root.is_dir():
+    if safefs.kind(root) != 'dir':
         return
     committed = storage.journal_ids(cfg.state)
     keep = set(committed[-cfg.backup_keep:])
     pending = storage.read_json(cfg.state / 'pending.json')
     if isinstance(pending, dict) and isinstance(pending.get('id'), str):
         keep.add(pending['id'])
-    for path in root.iterdir():
-        if path.name in keep:
-            continue
-        if path.is_symlink() or not path.is_dir():
-            path.unlink()
-        else:
-            shutil.rmtree(path)
+    for name in safefs.listdir(root):
+        if name not in keep:
+            safefs.remove_tree(root / name)
 
 
 def validate_record(cfg, record):
@@ -789,7 +779,7 @@ def execute(header, bundle, cfg, result):
                 if not record:
                     raise ProtocolError('no transaction to recover')
                 if recovered.get('id') == record['id']:
-                    pending_path.unlink(missing_ok=True)
+                    safefs.remove_tree(pending_path)
                 else:
                     validate_record(cfg, record)
                     if pending is not None:

@@ -90,17 +90,11 @@ def set_pointer(path, digest, *, windows=None):
     if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
         raise ProtocolError('invalid current pointer digest')
     if digest is None:
-        path.unlink(missing_ok=True)
+        safefs.remove_tree(path)
     elif windows:
         atomic_write(path, (digest + '\n').encode())
     else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name('.' + path.name + '.tmp-' + uuid.uuid4().hex)
-        try:
-            os.symlink('releases/' + release_name(digest), temporary)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        replace_symlink(path, 'releases/' + release_name(digest))
 
 
 def read_pointer(path, *, windows=None):
@@ -319,6 +313,7 @@ def replace_symlink(path, target):
             try:
                 os.symlink(target, temporary, dir_fd=fd)
                 os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+                os.fsync(fd)
             finally:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=fd)
@@ -407,22 +402,17 @@ class Transaction:
 
 
 def clear_pending(state):
-    (Path(state) / 'pending.json').unlink(missing_ok=True)
+    safefs.remove_tree(Path(state) / 'pending.json')
 
 
 def settle(state):
     """Drop a pending file whose transaction is already journaled (committed). True if dropped."""
     pending = read_json(Path(state) / 'pending.json', None)
     if pending is not None and pending.get('id') in journal_ids(state):
-        if os.name == 'posix':
-            try:
-                fd = os.open(str(Path(state)), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-            except OSError:
-                return False
+        try:
+            safefs.fsync_dir(Path(state))
+        except OSError:
+            return False
         clear_pending(state)
         return True
     return False
@@ -456,8 +446,8 @@ def undo_record(state, record, *, windows=None):
     if record['op'] != 'recover':
         write_json(Path(state) / 'recovered.json', {'id': record['id'], 'generation': high})
     else:
-        (Path(state) / 'recovered.json').unlink(missing_ok=True)
-    (Path(state) / 'pending.json').unlink(missing_ok=True)
+        safefs.remove_tree(Path(state) / 'recovered.json')
+    safefs.remove_tree(Path(state) / 'pending.json')
 
 
 def journal_records(state):

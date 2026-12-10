@@ -67,3 +67,94 @@ def test_recover_never_undoes_a_journaled_record_when_the_settle_sync_fails(clie
     core.execute({'op': 'recover'}, b'', cfg, result)
     assert not (cfg.state / 'pending.json').exists()
     assert 'error' not in result
+
+
+# --- H2: maintenance runs through descriptors; an ancestor swap never reaches outside the state dir ---------
+
+def settled_apply(client, content=b'one'):
+    from kstack_apply import core
+    bundle = archive([('payload', 'file', content)])
+    cfg = config(client)
+    core.execute(header_for(bundle, managed(client, [('payload', 'tool')]), 1), bundle, cfg, {})
+    return cfg
+
+
+def outside_victim(client):
+    outside = client.tmp / 'outside'
+    (outside / 'victim').mkdir(parents=True)
+    (outside / 'victim' / 'keep.txt').write_text('precious')
+    (outside / 'loose.txt').write_text('precious')
+    return outside
+
+
+def swap_for_symlink(directory, outside):
+    directory.mkdir(exist_ok=True)
+    moved = directory.with_name(directory.name + '.moved')
+    directory.rename(moved)
+    directory.symlink_to(outside, target_is_directory=True)
+
+
+def assert_untouched(outside):
+    assert (outside / 'victim' / 'keep.txt').read_text() == 'precious'
+    assert (outside / 'loose.txt').read_text() == 'precious'
+    assert sorted(p.name for p in outside.iterdir()) == ['loose.txt', 'victim']
+
+
+def test_gc_does_not_follow_a_releases_directory_swapped_after_validation(client, monkeypatch):
+    from kstack_apply import core
+    cfg = settled_apply(client)
+    outside = outside_victim(client)
+    real = core.pinned_by_transactions
+
+    def swapping(arg):
+        value = real(arg)
+        swap_for_symlink(cfg.state / 'releases', outside)
+        return value
+
+    monkeypatch.setattr(core, 'pinned_by_transactions', swapping)
+    try:
+        core.gc_releases(cfg)
+    except Exception:
+        pass
+    assert_untouched(outside)
+
+
+def test_backup_prune_does_not_follow_a_backups_directory_swapped_after_validation(client, monkeypatch):
+    from kstack_apply import core, storage
+    cfg = settled_apply(client)
+    outside = outside_victim(client)
+    real = storage.settle
+
+    def swapping(state):
+        value = real(state)
+        swap_for_symlink(cfg.state / 'backups', outside)
+        return value
+
+    monkeypatch.setattr(storage, 'settle', swapping)
+    try:
+        core.prune_backups(cfg)
+    except Exception:
+        pass
+    assert_untouched(outside)
+
+
+def test_pointer_update_does_not_follow_a_state_directory_swapped_after_validation(client, monkeypatch):
+    from kstack_apply import storage
+    cfg = settled_apply(client)
+    outside = client.tmp / 'outside-state'
+    outside.mkdir()
+    real = storage.release_name
+    state = cfg.state
+
+    def swapping(digest):
+        value = real(digest)
+        if not state.is_symlink():
+            swap_for_symlink(state, outside)
+        return value
+
+    monkeypatch.setattr(storage, 'release_name', swapping)
+    try:
+        storage.set_pointer(state / 'current', 'sha256:' + 'a' * 64)
+    except Exception:
+        pass
+    assert list(outside.iterdir()) == []
