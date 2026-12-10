@@ -1,5 +1,5 @@
 ---
-description: Reviewer B for /cross-review. Read-only review of a diff; returns numbered findings and a VERDICT line.
+description: Second-opinion reviewer. Read-only review of a diff; returns numbered findings and a VERDICT line.
 mode: all
 model: opencode-go/kimi-k3
 permission:
