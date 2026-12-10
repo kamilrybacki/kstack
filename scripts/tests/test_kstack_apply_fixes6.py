@@ -248,3 +248,48 @@ def test_status_reports_drift_as_complete_when_nothing_was_left_unchecked(client
     assert client(bundle=bundle, managed=desired)[0].returncode == 0
     result = status(client)[1]
     assert result['drift_complete'] is True and result['drift_unchecked'] == []
+
+
+# --- L5: an interrupt before the journal fsync completes, injected through the receiver ---------------------
+
+def _interrupted_apply(client, monkeypatch, visible):
+    from kstack_apply import core, storage
+    from test_kstack_apply_fixes3 import header_for
+
+    class Crash(BaseException):
+        """Stands in for a killed process: no except Exception handler runs."""
+
+    desired = managed(client, [('payload', 'tool')])
+    first = archive([('payload', 'file', b'v1')])
+    assert client(bundle=first, managed=desired, generation=1)[0].returncode == 0
+    second = archive([('payload', 'file', b'v2')])
+    real = storage.atomic_write
+
+    def interrupted(path, data, **kwargs):
+        if Path(path).name != 'journal.jsonl':
+            return real(path, data, **kwargs)
+        if visible:
+            real(path, data, **kwargs)
+        raise Crash()
+
+    monkeypatch.setattr(storage, 'atomic_write', interrupted)
+    with pytest.raises(Crash):
+        core.execute(header_for(second, desired, 2), second, config(client), {})
+    monkeypatch.undo()
+    assert (client.tmp / 'apply' / 'pending.json').exists()
+    assert (client.home / 'tool').read_bytes() == b'v2'
+    return client('recover', unsigned=True)
+
+
+def test_recover_restores_the_previous_release_when_the_commit_record_is_not_visible(client, monkeypatch):
+    proc, result = _interrupted_apply(client, monkeypatch, visible=False)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'v1'
+    assert result['committed_generation'] == 1
+
+
+def test_recover_keeps_the_apply_when_the_commit_record_is_visible(client, monkeypatch):
+    proc, result = _interrupted_apply(client, monkeypatch, visible=True)
+    assert proc.returncode == 0, result
+    assert (client.home / 'tool').read_bytes() == b'v2'
+    assert result['committed_generation'] == 2
