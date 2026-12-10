@@ -316,6 +316,11 @@ def build_plan(managed, cfg, members, bundle, old):
         for path in exclusive_extras(Path(root), wanted | scheduled):
             operations.append({'action': 'delete', 'path': path})
             pruned.append(str(path))
+    deleted = {str(op['path']) for op in operations if op['action'] == 'delete'}
+    for root in next_inventory['exclusive']:
+        for path in exclusive_empty_dirs(Path(root), deleted, wanted):
+            operations.append({'action': 'rmdir', 'path': path})
+            pruned.append(str(path))
     authoritative = desired.get('settings', {})
     for harness in SUPPORTED:
         path = cfg.paths[harness]
@@ -378,6 +383,40 @@ def exclusive_extras(root, keep, limit=10000, budget=None):
         else:
             raise ProtocolError('refusing special file inside exclusive directory')
     return sorted(path for path in extras if str(path) not in keep)
+
+
+def exclusive_empty_dirs(root, deleted, wanted, limit=10000):
+    """Directories under root (never root itself) that are empty once `deleted` is gone, deepest first.
+
+    A directory counts as occupied when any entry that is not being deleted, or any path in `wanted`,
+    lies under it. Links are leaves (lstat only), so a link to a directory is never followed.
+    """
+    info = safefs.lstat(root)
+    if info is None or not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        return []
+    directories, occupied = set(), set()
+
+    def occupy(path):
+        for parent in Path(path).parents:
+            if parent == root or root not in parent.parents:
+                break
+            occupied.add(parent)
+
+    remaining = limit
+    for entry in safefs.walk(root):
+        remaining -= 1
+        if remaining < 0:
+            raise ProtocolError('exclusive directory too large')
+        path = Path(entry.path)
+        if entry.is_dir():
+            directories.add(path)
+        elif str(path) not in deleted:
+            occupy(path)
+    for path in wanted:
+        if root in Path(path).parents:
+            occupy(path)
+    removable = directories - occupied
+    return sorted(removable, key=lambda path: (-len(path.parts), str(path)))
 
 
 def exclusive_membership(current):
@@ -752,6 +791,9 @@ def validate_record(cfg, record):
             cfg.target(str(path))
         no_symlink_ancestors(path)
         before = operation['before']
+        if before['kind'] == 'dir':
+            if operation.get('action') not in ('rmdir', 'mkdir') or type(before.get('mode')) is not int or not 0 <= before['mode'] <= 0o7777:
+                raise ProtocolError('invalid recovery directory record')
         if before['kind'] == 'file':
             backup = Path(before['backup'])
             if backup.is_absolute() or '..' in backup.parts or not backup.parts or backup.parts[0] != 'backups':
@@ -762,9 +804,12 @@ def validate_record(cfg, record):
                 raise ProtocolError('missing or unsafe recovery backup')
 
 
-def restore_operation(cfg, path, before):
+def restore_operation(cfg, path, before, action=None):
+    if before['kind'] == 'dir':
+        return {'action': 'mkdir', 'path': path, 'mode': before['mode']}
     if before['kind'] == 'missing':
-        return {'action': 'delete', 'path': path}
+        # Undoing a recreated directory removes the (empty) directory, never a file in its place.
+        return {'action': 'rmdir' if action == 'mkdir' else 'delete', 'path': path}
     if before['kind'] == 'symlink':
         return {'action': 'symlink', 'path': path, 'target': before['target']}
     return {'action': 'write', 'path': path, 'content': safefs.read_bytes(cfg.state / before['backup']), 'mode': before['mode']}
@@ -775,7 +820,7 @@ def journaled_restore(cfg, record, windows):
 
     The transaction snapshots whatever is on disk first, so later local edits are kept in backups.
     """
-    operations = [restore_operation(cfg, Path(item['path']), item['before']) for item in reversed(record['ops'])]
+    operations = [restore_operation(cfg, Path(item['path']), item['before'], item.get('action')) for item in reversed(record['ops'])]
     header = {'op': 'recover', 'generation': storage.generation(cfg.state), 'digest': record['before_current']}
     transaction = storage.Transaction(cfg.state, header, operations, windows=windows)
     # The journal record of this transaction is the recovery marker: it commits atomically with it.
@@ -899,13 +944,13 @@ def execute(header, bundle, cfg, result):
                     continue
                 fresh_merge = fresh_merges.pop(str(path), None)
                 before = operation['before']
-                if not storage.matches(path, operation['after']):
+                if not storage.matches(path, operation['after'], allow_dir=operation.get('action') in ('rmdir', 'mkdir')):
                     if path in (cfg.paths[key] for key in SUPPORTED):
                         if fresh_merge is not None:
                             operations.append(fresh_merge)
                         continue
                     # A later local edit is snapshotted by the transaction below, then replaced.
-                operations.append(restore_operation(cfg, path, before))
+                operations.append(restore_operation(cfg, path, before, operation.get('action')))
             operations.extend(fresh_merges.values())
             # Inventory must describe restored ownership, including adopted legacy hooks.
             inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)

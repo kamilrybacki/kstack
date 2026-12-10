@@ -486,3 +486,131 @@ def test_optional_archive_must_also_be_safe(client, operation):
     assert proc.returncode != 0
     assert result['error']['code'] == 'unsafe_tar'
     assert not (client.tmp / 'apply').exists()
+
+
+# --- exclusive prune removes empty directories ------------------------------------------------------
+
+EXCLUSIVE = '.local/share/kstack/alpha'
+
+
+def exclusive_managed(client, files):
+    return {'files': [{'source': source, 'target': str(client.home / target)} for source, target in files],
+            'entries': {}, 'symlinks': [], 'exclusive': [str(client.home / EXCLUSIVE)]}
+
+
+def keep_bundle():
+    return archive([('payload', 'file', b'hub bytes')])
+
+
+def keep_managed(client):
+    return exclusive_managed(client, [('payload', EXCLUSIVE + '/keep')])
+
+
+def test_exclusive_prune_removes_stray_empty_directory(client):
+    root = client.home / EXCLUSIVE
+    (root / 'stray-empty').mkdir(parents=True)
+    proc, result = client(bundle=keep_bundle(), managed=keep_managed(client))
+    assert proc.returncode == 0, result
+    assert not (root / 'stray-empty').exists()
+    assert str(root / 'stray-empty') in result['applied']['pruned']
+
+
+def test_exclusive_prune_removes_directory_emptied_by_file_prune(client):
+    root = client.home / EXCLUSIVE
+    (root / 'old').mkdir(parents=True)
+    (root / 'old' / 'stale').write_bytes(b'stale bytes')
+    proc, result = client(bundle=keep_bundle(), managed=keep_managed(client))
+    assert proc.returncode == 0, result
+    assert not (root / 'old').exists()
+    assert (root / 'keep').read_bytes() == b'hub bytes'
+
+
+def test_exclusive_prune_removes_nested_empty_directories_but_keeps_root(client):
+    root = client.home / EXCLUSIVE
+    (root / 'a' / 'b' / 'c').mkdir(parents=True)
+    (root / 'a' / 'b' / 'c' / 'leaf').write_bytes(b'leaf')
+    (root / 'a' / 'sibling').mkdir()
+    desired = exclusive_managed(client, [])
+    proc, result = client(bundle=keep_bundle(), managed=desired)
+    assert proc.returncode == 0, result
+    assert root.is_dir() and not root.is_symlink()
+    assert list(root.iterdir()) == []
+    pruned = result['applied']['pruned']
+    assert str(root) not in pruned
+    # Deepest first: a child is removed before its parent.
+    assert pruned.index(str(root / 'a' / 'b' / 'c')) < pruned.index(str(root / 'a' / 'b')) < pruned.index(str(root / 'a'))
+
+
+def test_exclusive_prune_keeps_directory_holding_a_managed_file(client):
+    root = client.home / EXCLUSIVE
+    (root / 'sub').mkdir(parents=True)
+    (root / 'sub' / 'stale').write_bytes(b'stale')
+    desired = exclusive_managed(client, [('payload', EXCLUSIVE + '/sub/keep')])
+    proc, result = client(bundle=keep_bundle(), managed=desired)
+    assert proc.returncode == 0, result
+    assert (root / 'sub' / 'keep').read_bytes() == b'hub bytes'
+    assert not (root / 'sub' / 'stale').exists()
+    assert str(root / 'sub') not in result['applied']['pruned']
+    # A second apply with nothing to prune keeps the managed file and its directory.
+    proc, result = client(bundle=keep_bundle(), managed=desired, generation=2)
+    assert proc.returncode == 0, result
+    assert (root / 'sub' / 'keep').read_bytes() == b'hub bytes'
+
+
+def test_exclusive_prune_does_not_follow_symlink_to_outside_directory(client):
+    root = client.home / EXCLUSIVE
+    (root / 'nested').mkdir(parents=True)
+    outside = client.home / 'outside'
+    (outside / 'empty-inside').mkdir(parents=True)
+    (outside / 'precious').write_bytes(b'precious')
+    (root / 'nested' / 'link').symlink_to(outside)
+    proc, result = client(bundle=keep_bundle(), managed=keep_managed(client))
+    # A symlinked directory inside an exclusive root is refused, never traversed or emptied.
+    assert proc.returncode != 0 and not result['ok']
+    assert (outside / 'empty-inside').is_dir()
+    assert (outside / 'precious').read_bytes() == b'precious'
+    assert (root / 'nested' / 'link').is_symlink()
+    assert (root / 'nested').is_dir()
+
+
+def test_recover_recreates_pruned_directories_and_files(client):
+    root = client.home / EXCLUSIVE
+    (root / 'empty' / 'deeper').mkdir(parents=True)
+    (root / 'full').mkdir()
+    (root / 'full' / 'stale').write_bytes(b'stale bytes')
+    os.chmod(root / 'empty', 0o750)
+    proc, result = client(bundle=keep_bundle(), managed=keep_managed(client))
+    assert proc.returncode == 0, result
+    assert not (root / 'empty').exists() and not (root / 'full').exists()
+    proc, result = client('recover', unsigned=True)
+    assert proc.returncode == 0, result
+    assert (root / 'empty' / 'deeper').is_dir()
+    assert (root / 'empty').stat().st_mode & 0o777 == 0o750
+    assert (root / 'full' / 'stale').read_bytes() == b'stale bytes'
+    assert not (root / 'keep').exists()
+
+
+def test_failed_transaction_rolls_back_pruned_directories(client, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from kstack_apply import core, storage
+    root = client.home / EXCLUSIVE
+    (root / 'empty' / 'deeper').mkdir(parents=True)
+    (root / 'full').mkdir()
+    (root / 'full' / 'stale').write_bytes(b'stale bytes')
+    bundle = keep_bundle()
+    desired = keep_managed(client)
+    header = {'v': 1, 'host': 'main-host', 'op': 'apply', 'generation': 1, 'issued_at': '2026-01-01T00:00:00Z',
+              'digest': 'sha256:' + hashlib.sha256(bundle).hexdigest(), 'managed': desired}
+    real = storage.atomic_write
+
+    def early_failure(path, content, **kwargs):
+        if Path(path).name == 'journal.jsonl':
+            raise OSError(5, 'forced journal failure')
+        return real(path, content, **kwargs)
+
+    monkeypatch.setattr(storage, 'atomic_write', early_failure)
+    with pytest.raises(OSError):
+        core.execute(header, bundle, core.Config(dict(client.env)), {})
+    assert (root / 'empty' / 'deeper').is_dir()
+    assert (root / 'full' / 'stale').read_bytes() == b'stale bytes'
+    assert not (root / 'keep').exists()
