@@ -94,14 +94,19 @@ def test_exclusive_dir_refuses_roots_and_harness_settings_parents(client, target
     assert (client.home / target / 'auth.json').read_bytes() == b'{"token":"fake"}'
 
 
-def test_exclusive_state_persists_for_a_later_apply_without_the_key(client):
+def test_an_old_format_header_without_the_exclusive_key_grants_no_prune(client):
     root = client.home / '.local/share/kstack/alpha'
     bundle = archive([('payload', 'file', b'x')])
-    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
-    assert client(bundle=bundle, managed=desired, generation=1)[0].returncode == 0
+    targets = [('payload', '.local/share/kstack/alpha/keep')]
+    with_key = managed(client, targets, exclusive=['.local/share/kstack/alpha'])
+    assert client(bundle=bundle, managed=with_key, generation=1)[0].returncode == 0
     (root / 'stray').write_bytes(b'late stray')
-    proc, result = client(bundle=bundle, managed=desired, generation=2)
+    old_format = managed(client, targets)
+    assert 'exclusive' not in old_format
+    proc, result = client(bundle=bundle, managed=old_format, generation=2)
     assert proc.returncode == 0, result
+    assert (root / 'stray').read_bytes() == b'late stray'
+    assert client(bundle=bundle, managed=with_key, generation=3)[0].returncode == 0
     assert not (root / 'stray').exists()
 
 
