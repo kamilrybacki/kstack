@@ -161,10 +161,13 @@ def legacy_commands(cfg):
 
 def check_managed(managed, cfg, members):
     required = {'files', 'entries', 'symlinks'}
-    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings'}:
+    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings', 'harnesses'}:
         raise ProtocolError('managed must contain files, entries and symlinks')
     if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
         raise ProtocolError('managed files and symlinks must be arrays')
+    harnesses = managed.get('harnesses', [])
+    if not isinstance(harnesses, list) or not all(isinstance(h, str) and h for h in harnesses):
+        raise ProtocolError('managed harnesses must be an array of names')
     validate_entries(managed['entries'])
     targets = []
     result = {'files': [], 'symlinks': [], 'entries': managed['entries']}

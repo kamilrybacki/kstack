@@ -350,3 +350,15 @@ def test_status_bundle_is_empty(repo):
 def test_bundle_rejects_bad_header_inputs(repo, kwargs):
     with pytest.raises(HubError):
         build_bundle(repo, PROFILE, **kwargs)
+
+
+def test_harness_only_change_with_the_same_file_set_changes_the_signed_identity(repo):
+    write(repo / 'hooks/registry.json', json.dumps(registry(hook('tool', harnesses=['claude']))).encode())
+    one = build_bundle(repo, dict(PROFILE, harnesses=['claude', 'codex']), 1, '2026-01-01T00:00:00Z')
+    two = build_bundle(repo, dict(PROFILE, harnesses=['claude', 'codex', 'opencode']), 1, '2026-01-01T00:00:00Z')
+    assert one.tar == two.tar
+    assert one.summary['digest'] == two.summary['digest']
+    assert json.loads(one.raw)['managed']['harnesses'] == ['claude', 'codex']
+    assert json.loads(two.raw)['managed']['harnesses'] == ['claude', 'codex', 'opencode']
+    assert one.raw != two.raw
+    assert one.summary['fingerprint'] != two.summary['fingerprint']

@@ -51,7 +51,8 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
         _check(protocol.validate_tar, tar)
         managed = {'entries': entries,
                    'files': [{'source': m.source, 'target': m.target} for m in files],
-                   'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks]}
+                   'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks],
+                   'harnesses': list(profile['harnesses'])}
         exclusive = exclusive_dirs(manifest, profile['harnesses'])
         if exclusive:
             managed['exclusive'] = exclusive
