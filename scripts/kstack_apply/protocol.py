@@ -104,21 +104,36 @@ def ssh_keygen_path(*, windows=None, environ=None):
     return ntpath.join(root, 'System32', 'OpenSSH', 'ssh-keygen.exe')
 
 
+def child_env(environ=None):
+    """Environment for ssh-keygen without Win32-OpenSSH's inherited fd map.
+
+    sshd hands its children a `<guid>_POSIX_FD_STATE` variable describing its own handles; a
+    grandchild that inherits it reads the wrong stdin handle and blocks forever.
+    """
+    environ = os.environ if environ is None else environ
+    return {key: value for key, value in environ.items() if not key.upper().endswith('_POSIX_FD_STATE')}
+
+
 def verify(raw, signature, allowed):
     if not allowed or not signature:
         raise ProtocolError('missing signature or allowed signers')
-    with tempfile.TemporaryDirectory(prefix='kstack-verify-') as tmp:
-        sig = Path(tmp) / 'signature'
-        sig.write_bytes(signature)
-        try:
-            process = subprocess.run(
-                [ssh_keygen_path(), '-Y', 'verify', '-f', str(allowed), '-I', 'kstack-hub',
-                 '-n', 'kstack-bundle', '-s', str(sig)], input=raw,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        except OSError as exc:
-            raise ProtocolError('ssh-keygen is unavailable') from exc
-        if process.returncode:
-            raise ProtocolError('signature verification failed')
+    try:
+        with tempfile.TemporaryDirectory(prefix='kstack-verify-') as tmp:
+            sig = Path(tmp) / 'signature'
+            sig.write_bytes(signature)
+            try:
+                process = subprocess.run(
+                    [ssh_keygen_path(), '-Y', 'verify', '-f', str(allowed), '-I', 'kstack-hub',
+                     '-n', 'kstack-bundle', '-s', str(sig)], input=raw,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, env=child_env())
+            except subprocess.TimeoutExpired as exc:
+                raise ProtocolError('ssh-keygen timed out') from exc
+            except OSError as exc:
+                raise ProtocolError('ssh-keygen is unavailable') from exc
+    except OSError as exc:
+        raise ProtocolError('signature scratch directory is unavailable') from exc
+    if process.returncode:
+        raise ProtocolError('signature verification failed')
 
 
 _RESERVED = re.compile(r'(?i)(?:con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])')

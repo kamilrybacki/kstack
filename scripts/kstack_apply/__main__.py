@@ -31,7 +31,8 @@ def main():
     except Exception as exc:
         # Do not echo parser excerpts, commands, signature output or file contents.
         result['error'] = {'code': getattr(exc, 'code', 'invalid_request'),
-                           'message': str(exc) if isinstance(exc, ProtocolError) else 'receiver could not complete operation'}
+                           'message': str(exc) if isinstance(exc, ProtocolError)
+                           else f'receiver could not complete operation ({type(exc).__name__})'}
     print(json.dumps(result, separators=(',', ':')))
     return 0 if result['ok'] else 1
 
