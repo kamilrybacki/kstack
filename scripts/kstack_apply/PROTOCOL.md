@@ -184,6 +184,10 @@ settles it by dropping a pending file whose id is already journaled. A recover
 transaction carries a `recovers` marker naming the transaction it reversed. If an
 error follows the journal publication, the apply re-raises it but the commit stays
 visible: the record is in the journal and the next run settles the pending file.
+The receiver keeps `pending.json` after the journal rename is visible until the state
+directory has been synced to disk, so a failed directory sync leaves the pending file
+in place and a later run settles it once durability is confirmed. Settling syncs the
+state directory first and keeps the pending file when that sync fails.
 
 Each record also stores `identity`, the SHA-256 of the canonical digest plus managed
 set, and `before_identity` for the state it replaced. Manifests are keyed by that
@@ -215,7 +219,11 @@ re-applies the same digest does not move `last-good`. A cached release is verifi
 against its digest and repaired from the bundle when it is damaged. A special file
 (FIFO, device, socket) inside the cache counts as damage and is never opened in
 blocking mode. A repaired cache is built beside the old one and swapped in with an
-atomic directory exchange (`renameat2`), so active links never dangle; an
+atomic directory exchange (`renameat2`), so active links never dangle. The
+receiver falls back to a two-step rename only when the exchange is unsupported
+(`ENOSYS`, `EINVAL` or `EOPNOTSUPP`); any other error, such as an I/O error,
+fails the publish. If the fallback fails, the previous release is renamed back
+before the failure is reported, so the active release never stays parked. An
 interrupted swap is cleaned up by the next run. Releases that a retained pointer
 (`active`, `last-good`, `staged`) or a retained transaction can still restore are
 pinned against garbage collection, and a legacy manifest keyed by the release name
@@ -260,7 +268,7 @@ path-based operations.
   mark. Merge managed hooks, write desired files/links and prune the old inventory.
 - **status**: authenticated, read-only; reports the local active digest, the `generation` high-water mark
   and `committed_generation` (the last journaled transaction) together with
-  `committed_identity`, both read from the live journal, so status and recover
+  `committed_identity` (the SHA-256 of the canonical digest plus managed set), both read from the live journal, so status and recover
   report the same committed state even after a recover; preflight paths, subscription and candidates without creating state. It also
   reports a bounded `drift` list: owned files whose content differs from the last
   applied state, and files present in exclusive directories that the bundle does
@@ -268,11 +276,16 @@ path-based operations.
   directories, stream entry by entry with one shared file-count and byte budget and
   stop as soon as it runs out, without sorting whole directories; when the budget runs out the report sets
   `incomplete`. A missing active release or manifest is reported as unhealthy
-  drift rather than skipped. The hub compares the committed digest and
-  `committed_generation`, treats a host reporting drift as not in sync, and
+  drift rather than skipped. Symlinked archive sources are compared by the regular file they resolve to
+  inside the release, so a valid archive link reports drift only when the target
+  differs. The hub compares the committed digest, `committed_identity` and
+  `committed_generation` (the bundle summary exposes the same `identity`), treats a host reporting drift as not in sync, and
   re-applies the same digest with a higher generation, recording the drift paths
   in the store status and cycle log. Drift paths are kept when a repair is
   rejected or unknown.
+- **apply and rollback responses**: `committed_generation` and `committed_identity`
+  come from the transaction that was just committed, never from the one it replaced,
+  so the response digest, identity and generation describe one state.
 - **rollback**: authenticated **new, higher generation**. Send the original tar
   and managed set for a release still retained locally. A missing release or
   differing manifest is rejected. Restore the transaction before-state, including
