@@ -30,6 +30,26 @@ def no_symlink_ancestors(path, *, include_leaf=False):
 
 DEFAULT_BACKUP_KEEP = 5
 
+# Credentials, trust stores, sessions and history. No mapping may write, delete or own these.
+PROTECTED_HOME_PATHS = (
+    '.ssh', '.gnupg', '.aws', '.kube', '.netrc', '.claude.json',
+    '.claude/.credentials.json', '.claude/projects', '.claude/history.jsonl', '.claude/sessions',
+    '.claude/todos', '.claude/shell-snapshots', '.claude/statsig',
+    '.codex/auth.json', '.codex/sessions', '.codex/history.jsonl',
+    '.gemini/oauth_creds.json', '.gemini/google_accounts.json', '.gemini/tmp', '.gemini/history',
+    '.pi/agent/auth.json', '.pi/agent/sessions',
+    '.local/share/opencode/auth.json', '.local/share/opencode/storage',
+)
+
+# Exclusive roots are fully owned and pruned, so they must sit at or below one of these install roots.
+EXCLUSIVE_ALLOWED_HOME_ROOTS = (
+    '.claude/skills', '.claude/agents', '.claude/commands', '.claude/rules', '.claude/hooks',
+    '.codex/skills', '.codex/prompts', '.codex/rules', '.codex/agents',
+    '.gemini/skills', '.gemini/commands', '.gemini/agents',
+    '.pi/agent/skills', '.pi/agent/prompts', '.pi/agent/extensions',
+    '.agents/skills', '.local/share/kstack',
+)
+
 
 class Config:
     def __init__(self, env):
@@ -84,7 +104,19 @@ class Config:
         opencode = self.config_home / 'opencode'
         if path == opencode or opencode in path.parents:
             raise ProtocolError('opencode changes are not supported')
+        for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
+            if path == protected or protected in path.parents:
+                raise ProtocolError('target is a protected credential, session or trust path')
         no_symlink_ancestors(path)
+        return path
+
+    def exclusive_root(self, raw):
+        path = self.target(raw)
+        for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
+            if path in protected.parents:
+                raise ProtocolError('exclusive directory contains a protected path')
+        if not any(path == allowed or allowed in path.parents for allowed in map(self.home.joinpath, EXCLUSIVE_ALLOWED_HOME_ROOTS)):
+            raise ProtocolError('exclusive directory is not an approved install root')
         return path
 
 
@@ -169,7 +201,7 @@ def check_exclusive(raw, cfg, targets):
         raise ProtocolError('exclusive must be an array')
     result = []
     for item in raw:
-        path = cfg.target(item)
+        path = cfg.exclusive_root(item)
         for root in (cfg.home, cfg.config_home, cfg.state_home):
             if root in path.parents:
                 parts = path.relative_to(root).parts

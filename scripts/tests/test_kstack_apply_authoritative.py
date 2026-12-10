@@ -37,13 +37,13 @@ def test_drift_in_owned_file_is_overwritten_and_recoverable(client):
 
 
 def test_exclusive_dir_prunes_extra_files_recursively_and_keeps_them_recoverable(client):
-    root = client.home / '.local/share/alpha'
+    root = client.home / '.local/share/kstack/alpha'
     (root / 'nested').mkdir(parents=True)
     (root / 'stray').write_bytes(b'stray bytes')
     (root / 'nested' / 'deep').write_bytes(b'deep bytes')
     (root / 'dangling').symlink_to(client.home / 'nowhere')
     bundle = archive([('payload', 'file', b'hub bytes')])
-    desired = managed(client, [('payload', '.local/share/alpha/keep')], exclusive=['.local/share/alpha'])
+    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
     proc, result = client(bundle=bundle, managed=desired)
     assert proc.returncode == 0, result
     assert (root / 'keep').read_bytes() == b'hub bytes'
@@ -54,14 +54,14 @@ def test_exclusive_dir_prunes_extra_files_recursively_and_keeps_them_recoverable
 
 
 def test_exclusive_dir_leaves_harness_credentials_alone(client):
-    harness = client.home / '.local/share/harness'
+    harness = client.home / '.local/share/kstack/harness'
     (harness / 'skills').mkdir(parents=True)
     (harness / 'skills' / 'stale').write_bytes(b'stale')
     (harness / 'auth.json').write_bytes(b'{"token":"fake"}')
     (harness / 'sessions').mkdir()
     (harness / 'sessions' / 'one').write_bytes(b'history')
     bundle = archive([('payload', 'file', b'hub bytes')])
-    desired = managed(client, [('payload', '.local/share/harness/skills/new')], exclusive=['.local/share/harness/skills'])
+    desired = managed(client, [('payload', '.local/share/kstack/harness/skills/new')], exclusive=['.local/share/kstack/harness/skills'])
     proc, result = client(bundle=bundle, managed=desired)
     assert proc.returncode == 0, result
     assert not (harness / 'skills' / 'stale').exists()
@@ -70,13 +70,13 @@ def test_exclusive_dir_leaves_harness_credentials_alone(client):
 
 
 def test_exclusive_dir_refuses_symlinked_directory(client):
-    root = client.home / '.local/share/alpha'
+    root = client.home / '.local/share/kstack/alpha'
     root.mkdir(parents=True)
     outside = client.home / 'outside'
     outside.mkdir()
     (outside / 'precious').write_bytes(b'precious')
     (root / 'link').symlink_to(outside)
-    desired = managed(client, [('payload', '.local/share/alpha/keep')], exclusive=['.local/share/alpha'])
+    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
     proc, result = client(bundle=archive([('payload', 'file', b'x')]), managed=desired)
     assert proc.returncode != 0 and not result['ok']
     assert (outside / 'precious').read_bytes() == b'precious'
@@ -87,16 +87,16 @@ def test_exclusive_dir_refuses_symlinked_directory(client):
 def test_exclusive_dir_refuses_roots_and_harness_settings_parents(client, target):
     (client.home / target).mkdir(parents=True, exist_ok=True)
     (client.home / target / 'auth.json').write_bytes(b'{"token":"fake"}')
-    desired = managed(client, [('payload', '.local/share/alpha/keep')], exclusive=[target])
+    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=[target])
     proc, result = client(bundle=archive([('payload', 'file', b'x')]), managed=desired)
     assert proc.returncode != 0 and not result['ok']
     assert (client.home / target / 'auth.json').read_bytes() == b'{"token":"fake"}'
 
 
 def test_exclusive_state_persists_for_a_later_apply_without_the_key(client):
-    root = client.home / '.local/share/alpha'
+    root = client.home / '.local/share/kstack/alpha'
     bundle = archive([('payload', 'file', b'x')])
-    desired = managed(client, [('payload', '.local/share/alpha/keep')], exclusive=['.local/share/alpha'])
+    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
     assert client(bundle=bundle, managed=desired, generation=1)[0].returncode == 0
     (root / 'stray').write_bytes(b'late stray')
     proc, result = client(bundle=bundle, managed=desired, generation=2)
@@ -139,9 +139,9 @@ def test_authoritative_settings_refuse_unsupported_harness_and_missing_source(cl
 
 
 def test_status_reports_drift_without_changing_anything(client):
-    root = client.home / '.local/share/alpha'
+    root = client.home / '.local/share/kstack/alpha'
     bundle = archive([('payload', 'file', b'hub bytes')])
-    desired = managed(client, [('payload', '.local/share/alpha/keep')], exclusive=['.local/share/alpha'])
+    desired = managed(client, [('payload', '.local/share/kstack/alpha/keep')], exclusive=['.local/share/kstack/alpha'])
     assert client(bundle=bundle, managed=desired, generation=1)[0].returncode == 0
     proc, result = client(op='status', generation=1, bundle=archive([]), managed={'files': [], 'entries': {}, 'symlinks': []})
     assert proc.returncode == 0 and result['drift'] == []
@@ -327,3 +327,41 @@ def test_a_policy_only_change_keeps_the_earlier_signed_manifest(client):
     assert client(bundle=bundle, managed=first, generation=1)[0].returncode == 0
     assert client(bundle=bundle, managed=second, generation=2)[0].returncode == 0
     assert len(list((state / 'manifests').iterdir())) == 2
+
+
+PROTECTED = ['.ssh/authorized_keys', '.claude/.credentials.json', '.claude/projects/session.jsonl', '.codex/auth.json',
+             '.codex/sessions/one', '.claude.json', '.gemini/oauth_creds.json', '.pi/agent/auth.json']
+
+
+@pytest.mark.parametrize('target', PROTECTED)
+def test_protected_credential_and_session_paths_refuse_file_mappings(client, target):
+    path = client.home / target
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'fake secret')
+    desired = managed(client, [('payload', target)])
+    proc, result = client(bundle=archive([('payload', 'file', b'hub')]), managed=desired)
+    assert proc.returncode != 0 and result['error']['code'] == 'invalid_request'
+    assert path.read_bytes() == b'fake secret'
+
+
+@pytest.mark.parametrize('root', ['.ssh', '.claude/projects', '.codex/sessions', '.claude', '.codex', '.gemini/tmp',
+                                  '.local/share/opencode', '.config/anything', 'Documents/notes', '.local/state/kstack-x'])
+def test_exclusive_roots_must_be_approved_and_unprotected(client, root):
+    directory = client.home / root
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'precious').write_bytes(b'keep')
+    desired = managed(client, [('payload', root + '/new')], exclusive=[root])
+    proc, result = client(bundle=archive([('payload', 'file', b'hub')]), managed=desired)
+    assert proc.returncode != 0 and result['error']['code'] == 'invalid_request'
+    assert (directory / 'precious').read_bytes() == b'keep'
+    assert not (directory / 'new').exists()
+
+
+def test_exclusive_root_under_an_approved_install_root_is_accepted(client):
+    root = client.home / '.claude/skills'
+    root.mkdir(parents=True)
+    (root / 'stale').write_bytes(b'stale')
+    desired = managed(client, [('payload', '.claude/skills/new')], exclusive=['.claude/skills'])
+    proc, result = client(bundle=archive([('payload', 'file', b'hub')]), managed=desired)
+    assert proc.returncode == 0, result
+    assert not (root / 'stale').exists() and (root / 'new').read_bytes() == b'hub'
