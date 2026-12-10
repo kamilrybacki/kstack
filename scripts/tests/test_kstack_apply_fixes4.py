@@ -158,3 +158,37 @@ def test_pointer_update_does_not_follow_a_state_directory_swapped_after_validati
     except Exception:
         pass
     assert list(outside.iterdir()) == []
+
+
+# --- M2: committed fields come from the journal tail; the pointer is reported apart ---------------------
+
+def test_status_reports_committed_fields_from_the_journal_and_the_pointer_apart(client):
+    cfg = settled_apply(client)
+    reply = status(client)[1]
+    last = json.loads((cfg.state / 'journal.jsonl').read_text().splitlines()[-1])
+    assert reply['committed_generation'] == last['generation']
+    assert reply['committed_digest'] == last['digest']
+    assert reply['committed_identity'] == last['identity']
+    assert reply['active_pointer_digest'] == last['digest']
+    assert reply['publication_pending'] is False
+
+
+def test_status_flags_a_pending_publication_and_keeps_committed_fields_on_the_journal(client, monkeypatch):
+    cfg = journaled_but_unsettled(client, monkeypatch)
+    reply = status(client)[1]
+    last = json.loads((cfg.state / 'journal.jsonl').read_text().splitlines()[-1])
+    assert reply['publication_pending'] is True
+    assert reply['committed_digest'] == last['digest']
+    assert reply['committed_generation'] == last['generation']
+
+
+def test_status_reports_a_pointer_that_disagrees_with_the_journal(client):
+    cfg = settled_apply(client)
+    pointer = cfg.state / 'current'
+    pointer.unlink()
+    pointer.symlink_to('releases/sha256-' + '0' * 64)
+    reply = status(client)[1]
+    last = json.loads((cfg.state / 'journal.jsonl').read_text().splitlines()[-1])
+    assert reply['committed_digest'] == last['digest']
+    assert reply['active_pointer_digest'] != last['digest']
+    assert reply['publication_pending'] is True

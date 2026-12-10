@@ -719,6 +719,17 @@ def journaled_restore(cfg, record, windows):
     transaction.apply()
 
 
+def committed_fields(cfg, committed, pointer):
+    """Committed state comes from the journal tail only. The pointer is reported apart, with a pending flag."""
+    digest = committed.get('digest') if committed else None
+    pending = (cfg.state / 'pending.json').exists()
+    return {'committed_generation': committed['generation'] if committed else 0,
+            'committed_identity': committed.get('identity') if committed else None,
+            'committed_digest': digest,
+            'active_pointer_digest': pointer,
+            'publication_pending': bool(pending or pointer != digest)}
+
+
 def execute(header, bundle, cfg, result):
     op = header['op']
     if bundle and op in ('status', 'recover'):
@@ -735,9 +746,7 @@ def execute(header, bundle, cfg, result):
     last_committed = storage.committed_record(cfg.state)
     # `generation` is the reserved high-water mark. The committed generation and identity come from the live
     # journal record, so a recovered apply is never reported next to the digest it was reverted to.
-    result.update(generation=current_generation, digest=active,
-                  committed_generation=last_committed['generation'] if last_committed else 0,
-                  committed_identity=last_committed.get('identity') if last_committed else None)
+    result.update(generation=current_generation, digest=active, **committed_fields(cfg, last_committed, active))
     result.setdefault('applied', {'written': [], 'merged': [], 'pruned': []})
     result['candidates'] = candidates(cfg, set(old['files']) | set(old['symlinks']))
     if op == 'status':
@@ -777,9 +786,9 @@ def execute(header, bundle, cfg, result):
                         journaled_restore(cfg, record, windows)
             gc_releases(cfg)
             live = storage.committed_record(cfg.state)
-            result.update(generation=storage.generation(cfg.state), digest=storage.read_pointer(cfg.state / 'current', windows=windows),
-                          committed_generation=live['generation'] if live else 0,
-                          committed_identity=live.get('identity') if live else None)
+            pointer = storage.read_pointer(cfg.state / 'current', windows=windows)
+            result.update(generation=storage.generation(cfg.state), digest=pointer,
+                          **committed_fields(cfg, live, pointer))
         return
     if cfg.state.exists():
         with storage.ApplyLock(cfg.state):
@@ -893,5 +902,5 @@ def execute(header, bundle, cfg, result):
         result['applied'] = {'written': [str(item['path']) for item in operations if item['action'] in ('write', 'symlink')],
                              'merged': merged, 'pruned': pruned}
         result.update(generation=header['generation'], digest=digest,
-                      committed_generation=transaction.record['generation'], committed_identity=identity)
+                      **committed_fields(cfg, transaction.record, storage.read_pointer(cfg.state / 'current', windows=windows)))
         result['candidates'] = candidates(cfg, set(next_inventory['files']) | set(next_inventory['symlinks']))

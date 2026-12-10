@@ -114,7 +114,7 @@ class SubscriptionStore:
             obj['spec']['override_digest'] = digest
         self._update(_host(host), change, 'spec', expected)
 
-    def allocate(self, host, digest, source_sha, op, issued_at, minimum=0, expected=None):
+    def allocate(self, host, digest, source_sha, op, issued_at, minimum=0, expected=None, identity=None):
         """Persist a new target and return its generation: above every earlier one and `minimum`."""
         _digest(digest)
         if not isinstance(source_sha, str) or not SOURCE_SHA.fullmatch(source_sha):
@@ -132,6 +132,8 @@ class SubscriptionStore:
             generation = max(seen) + 1
             status['target'] = {'generation': generation, 'digest': digest, 'source_sha': source_sha,
                                 'op': op, 'issued_at': issued_at}
+            if identity is not None:
+                status['target']['identity'] = identity
             return generation
         return self._update(_host(host), change, 'status', expected)
 

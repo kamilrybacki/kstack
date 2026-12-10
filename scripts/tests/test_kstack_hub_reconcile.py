@@ -532,3 +532,61 @@ def test_lost_ack_with_the_matching_identity_is_applied(lab, monkeypatch):
     lab.add_host('main-host', '10.0.0.10', modes=['normal', 'lost_ack', 'normal'])
     outcome = _run_host(lab, monkeypatch)
     assert outcome['status'] == 'applied' and outcome['generation'] == 1
+
+
+# --- reserved target identity ----------------------------------------------------------------
+
+def _restart_with_target(lab, **allocate_kwargs):
+    """Apply once, lose the store, then reserve a target for generation 1 as a restarted hub would."""
+    lab.add_host('main-host', '10.0.0.10')
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    persisted = lab.store.get('main-host')['target']
+    for path in lab.store_dir.iterdir():
+        path.unlink()
+    lab.store.set_subscription('main-host', ['claude', 'pi'])
+    assert lab.store.allocate('main-host', persisted['digest'], SHA, 'apply', ISSUED, **allocate_kwargs) == 1
+    return persisted
+
+
+def test_the_reserved_target_persists_its_identity(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    assert len(lab.store.get('main-host')['target']['identity']) == 64
+
+
+def test_a_restarted_hub_catches_up_only_with_a_matching_identity(lab):
+    persisted = _restart_with_target(lab)
+    first = lab.store.get('main-host')
+    assert 'identity' not in first['target']
+    outcome = lab.reconcile()[1]['main-host']
+    # No identity reserved: never caught up, so a new generation is pushed.
+    assert outcome['status'] == 'applied' and outcome['generation'] == 2
+    assert persisted['digest'] == outcome['digest']
+
+
+def test_a_restarted_hub_with_a_mismatched_identity_does_not_record_applied(lab):
+    _restart_with_target(lab, identity='f' * 64)
+    outcome = lab.reconcile()[1]['main-host']
+    assert outcome['status'] == 'applied' and outcome['generation'] == 2
+
+
+def test_a_restarted_hub_with_the_matching_identity_catches_up(lab):
+    lab.add_host('main-host', '10.0.0.10')
+    lab.reconcile()
+    persisted = lab.store.get('main-host')['target']
+    for path in lab.store_dir.iterdir():
+        path.unlink()
+    lab.store.set_subscription('main-host', ['claude', 'pi'])
+    lab.store.allocate('main-host', persisted['digest'], SHA, 'apply', ISSUED, identity=persisted['identity'])
+    recorded = []
+    real = lab.store.record_result
+    lab.store.record_result = lambda host, generation, result, *a, **k: (recorded.append(generation), real(host, generation, result, *a, **k))[1]
+    in_process = _run_host_plain(lab)
+    assert recorded and recorded[0] == 1, (recorded, in_process)
+
+
+def _run_host_plain(lab):
+    from kstack_hub import reconcile as hubreconcile
+    from kstack_hub.inventory import load_inventory
+    entry_ = load_inventory(lab.inventory)['main-host']
+    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])
