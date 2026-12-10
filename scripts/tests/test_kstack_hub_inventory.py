@@ -126,3 +126,22 @@ def test_host_id_dns_label_accepted(host_id):
     data = inventory()
     data['hosts'] = {host_id: data['hosts']['main-host']}
     assert list(validate_inventory(data)) == [host_id]
+
+
+def test_kstack_root_is_optional_and_reaches_the_profile():
+    hosts = validate_inventory(inventory(kstack_root='/home/example/src/kstack'))
+    assert hosts['main-host']['kstack_root'] == '/home/example/src/kstack'
+    assert profile_for('main-host', hosts['main-host'])['kstack_root'] == '/home/example/src/kstack'
+
+
+def test_kstack_root_absent_leaves_profile_without_it():
+    hosts = validate_inventory(inventory())
+    assert 'kstack_root' not in hosts['main-host']
+    assert 'kstack_root' not in profile_for('main-host', hosts['main-host'])
+
+
+@pytest.mark.parametrize('value', ['src/kstack', '/home/../etc', '/home/exa\nmple', '', 7, None, ['/x']],
+                         ids=lambda v: repr(v)[:24])
+def test_kstack_root_invalid_rejected(value):
+    with pytest.raises(HubError):
+        validate_inventory(inventory(kstack_root=value))

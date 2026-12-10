@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Install the kstack-apply receiver for the current user.
+
+Copies the receiver to ~/.local/share/kstack/receiver/<version>, points the launcher
+~/.local/bin/kstack-apply at it, writes ~/.config/kstack/allowed_signers (the hub signing key) and
+sets KSTACK_HOST_ID / KSTACK_APPLY_ALLOWED_SIGNERS in ~/.config/kstack/env. It prints the
+authorized_keys line for the hub push key and never edits ~/.ssh. Safe to run again; --dry-run only
+prints what it would do. Standard library only.
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+
+SOURCE = Path(__file__).resolve().parent
+RECEIVER_FILES = ('kstack-apply',)
+RECEIVER_TREES = ('kstack_apply',)
+LIB_FILES = ('kstack_env.py',)
+HOST_ID = re.compile(r'[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?')
+PUBKEY = re.compile(r'(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}')
+PRINCIPAL, NAMESPACE = 'kstack-hub', 'kstack-bundle'
+IGNORED = shutil.ignore_patterns('__pycache__', '*.pyc')
+
+
+class InstallError(Exception):
+    pass
+
+
+def check_key(value, what):
+    if not PUBKEY.fullmatch(value):
+        raise InstallError(f'{what} must be one "<type> <base64>" public key line')
+    return value
+
+
+def paths(home, environ):
+    config = Path(environ.get('XDG_CONFIG_HOME') or home / '.config') / 'kstack'
+    return {'receiver': home / '.local/share/kstack/receiver', 'launcher': home / '.local/bin/kstack-apply',
+            'signers': config / 'allowed_signers', 'env': config / 'env'}
+
+
+def source_files():
+    out = [SOURCE / name for name in RECEIVER_FILES]
+    for tree in RECEIVER_TREES:
+        out += sorted(p for p in (SOURCE / tree).rglob('*') if p.is_file() and '__pycache__' not in p.parts
+                      and p.suffix != '.pyc')
+    out += [SOURCE / 'lib' / name for name in LIB_FILES]
+    return out
+
+
+def version():
+    digest = hashlib.sha256()
+    for path in source_files():
+        digest.update(str(path.relative_to(SOURCE)).encode() + b'\0' + path.read_bytes() + b'\0')
+    return digest.hexdigest()[:12]
+
+
+def atomic_write(path, text, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.tmp{os.getpid()}')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def env_value(value):
+    if re.search(r'["\'\n\r]', value):
+        raise InstallError('config paths with quotes or newlines are not supported')
+    return f'"{value}"' if re.search(r'\s', value) else value
+
+
+def merge_env(text, updates):
+    """Replace the lines for the keys in updates, keep every other line, append missing keys."""
+    pending, out = dict(updates), []
+    for line in text.splitlines():
+        stripped = line.strip()
+        body = stripped[len('export '):].lstrip() if stripped.startswith('export ') else stripped
+        key = body.partition('=')[0].strip()
+        if not stripped.startswith('#') and '=' in body and key in pending:
+            out.append(f'{key}={env_value(pending.pop(key))}')
+        elif not stripped.startswith('#') and '=' in body and key in updates:
+            continue  # a duplicate of a key we set
+        else:
+            out.append(line)
+    out += [f'{key}={env_value(value)}' for key, value in pending.items()]
+    return '\n'.join(out) + '\n'
+
+
+def read(path):
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return None
+
+
+def install_receiver(target, say, dry):
+    if (target / 'kstack-apply').is_file():
+        say('unchanged', f'receiver {target}')
+        return
+    say('copy', f'receiver to {target}', dry)
+    if dry:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f'.{target.name}.tmp{os.getpid()}')
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    try:
+        for name in RECEIVER_FILES:
+            shutil.copy2(SOURCE / name, tmp / name)
+        for tree in RECEIVER_TREES:
+            shutil.copytree(SOURCE / tree, tmp / tree, ignore=IGNORED)
+        (tmp / 'lib').mkdir()
+        for name in LIB_FILES:
+            shutil.copy2(SOURCE / 'lib' / name, tmp / 'lib' / name)
+        os.replace(tmp, target)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def point_launcher(launcher, target, say, dry):
+    goal = target / 'kstack-apply'
+    if launcher.is_symlink() and os.readlink(launcher) == str(goal):
+        say('unchanged', f'launcher {launcher}')
+        return
+    say('link', f'launcher {launcher} -> {goal}', dry)
+    if dry:
+        return
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    tmp = launcher.with_name(f'.{launcher.name}.tmp{os.getpid()}')
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    tmp.symlink_to(goal)
+    os.replace(tmp, launcher)
+
+
+def write_if_changed(path, text, mode, label, say, dry):
+    if read(path) == text:
+        say('unchanged', f'{label} {path}')
+        return
+    say('write', f'{label} {path}', dry)
+    if not dry:
+        atomic_write(path, text, mode)
+
+
+def install(args, home, environ, out):
+    where = paths(home, environ)
+    dry = args.dry_run
+
+    def say(verb, what, dry=False):
+        print(f'would {verb} {what}' if dry else f'{verb} {what}', file=out)
+
+    target = where['receiver'] / version()
+    install_receiver(target, say, dry)
+    point_launcher(where['launcher'], target, say, dry)
+    write_if_changed(where['signers'], f'{PRINCIPAL} namespaces="{NAMESPACE}" {args.hub_key}\n', 0o600,
+                     'allowed signers', say, dry)
+    current = read(where['env']) or ''
+    merged = merge_env(current, {'KSTACK_HOST_ID': args.host_id,
+                                 'KSTACK_APPLY_ALLOWED_SIGNERS': str(where['signers'])})
+    write_if_changed(where['env'], merged, 0o600, 'env', say, dry)
+    print('\nAdd this line to ~/.ssh/authorized_keys on this host (not installed):', file=out)
+    print(f'command="{where["launcher"]}",restrict {args.push_key} kstack-hub-push', file=out)
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--host-id', required=True, help='this host id in the hub inventory')
+    parser.add_argument('--hub-key', required=True, help='hub signing public key: "<type> <base64>"')
+    parser.add_argument('--push-key', required=True, help='hub push public key: "<type> <base64>"')
+    parser.add_argument('--dry-run', action='store_true', help='print the actions and change nothing')
+    args = parser.parse_args(argv)
+    if not HOST_ID.fullmatch(args.host_id):
+        raise InstallError('host id must be a DNS-1123 label')
+    check_key(args.hub_key, '--hub-key')
+    check_key(args.push_key, '--push-key')
+    return args
+
+
+def main(argv=None):
+    try:
+        args = parse(sys.argv[1:] if argv is None else argv)
+        install(args, Path(os.environ.get('HOME') or Path.home()), os.environ, sys.stdout)
+    except (InstallError, OSError) as exc:
+        print(f'install-kstack-receiver: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

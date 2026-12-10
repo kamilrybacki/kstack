@@ -15,7 +15,7 @@ from .profile import load_profile
 from .heartbeat import fresh
 from .inventory import load_inventory
 from .push import DEFAULT_TIMEOUT
-from .reconcile import OK_STATUSES, reconcile as run_reconcile
+from .reconcile import DEFAULT_OFFLINE_AFTER, HEALTHY_STATUSES, reconcile as run_reconcile
 from .serve import run as run_serve
 from .sign import sign
 from .kubestore import KubeStore
@@ -55,6 +55,8 @@ def _push_args(parser):
     parser.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
     parser.add_argument('--ssh-key', default=os.environ.get('KSTACK_HUB_SSH_KEY'))
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT)
+    parser.add_argument('--offline-days', type=float, default=os.environ.get('KSTACK_HUB_OFFLINE_DAYS') or DEFAULT_OFFLINE_AFTER / 86400,
+                        help='days a host may stay offline (no contact) before the hub reports unhealthy')
 
 
 def _parser():
@@ -131,6 +133,8 @@ def inspect(args):
 def _check_push_args(args):
     if args.timeout <= 0:
         raise HubError('timeout must be positive')
+    if not math.isfinite(args.offline_days) or args.offline_days <= 0:
+        raise HubError('offline days must be a positive number')
     if not args.signing_key:
         raise HubError('a signing key is required (--signing-key or KSTACK_HUB_SIGNING_KEY)')
     if not args.ssh_key:
@@ -140,7 +144,7 @@ def _check_push_args(args):
 def _context(args, issued_at=None):
     return {'repo': args.repo, 'source_sha': args.source_sha, 'signing_key': args.signing_key,
             'ssh_key': args.ssh_key, 'issued_at': issued_at or utc_now(), 'timeout': args.timeout,
-            'env': dict(os.environ)}
+            'offline_after': args.offline_days * 86400, 'env': dict(os.environ)}
 
 
 def _emit(record):
@@ -154,7 +158,7 @@ def reconcile(args):
     ctx = _context(args, args.issued_at)
     failed = False
     for result in run_reconcile(store, inventory, ctx, only=args.host):
-        failed = failed or result['status'] not in OK_STATUSES
+        failed = failed or result['status'] not in HEALTHY_STATUSES
         _emit(result)
     return 1 if failed else 0
 

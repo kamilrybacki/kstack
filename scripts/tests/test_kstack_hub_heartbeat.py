@@ -119,7 +119,7 @@ def test_heartbeat_check_rejects_bad_arguments(args):
 
 def test_serve_cli_writes_the_heartbeat(lab, tmp_path):
     beat = tmp_path / 'beat'
-    lab.add_host('broken-host', '10.0.0.11', modes=['unreachable'])
+    lab.add_host('broken-host', '10.0.0.11', modes=['fail:Permission denied (publickey).'])
     proc = subprocess.run(serve_argv(lab, '--once', '--heartbeat', str(beat)), capture_output=True,
                           text=True, env=lab.env, timeout=60)
     assert proc.returncode == 1 and beat.exists()

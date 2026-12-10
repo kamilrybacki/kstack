@@ -43,7 +43,7 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
             registry = json.loads((repo / 'hooks/registry.json').read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
             raise HubError('cannot read hooks/registry.json') from exc
-        entries, notes = render_entries(registry, profile['harnesses'], profile['home'])
+        entries, notes = render_entries(registry, profile['harnesses'], profile['home'], profile.get('kstack_root'))
         _check(validate_entries, entries)
         manifest = load_manifest(repo / 'hub/bundle.json')
         files, symlinks = collect(repo, manifest, profile['harnesses'])

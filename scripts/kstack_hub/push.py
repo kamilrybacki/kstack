@@ -145,6 +145,25 @@ def push(entry, payload, key_path, env=None, timeout=DEFAULT_TIMEOUT):
     return PushResult(reply, None if reply is not None else 'no_json', stderr, proc.returncode)
 
 
+# ssh exits 255 for connect and auth failures alike, so the kind is read from stderr. Auth and
+# host-key failures win: they need an operator, so they never count as a host that is merely away.
+AUTH_FAILURES = ('Permission denied', 'Host key verification failed', 'REMOTE HOST IDENTIFICATION HAS CHANGED')
+CONNECT_FAILURES = ('No route to host', 'Connection refused', 'Could not resolve hostname',
+                    'Network is unreachable', 'Connection timed out')
+
+
+def classify_transport(result):
+    """'offline' for a connect-level failure (the host is away), else None (auth, host key, or any
+    failure that is not clearly a missing network path: those stay errors)."""
+    if result.reply is not None:
+        return None
+    if any(marker in result.stderr for marker in AUTH_FAILURES):
+        return None
+    if result.transport == 'timeout' or any(marker in result.stderr for marker in CONNECT_FAILURES):
+        return 'offline'
+    return None
+
+
 def classify(result, host_id, generation, digest):
     """applied: the reply confirms this generation and digest. rejected: a definite ok:false with an
     error code (nothing was applied). unknown: anything else, which needs a status probe."""
