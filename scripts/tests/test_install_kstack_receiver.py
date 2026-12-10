@@ -11,6 +11,9 @@ import shlex
 
 import pytest
 
+if sys.platform == 'win32':
+    pytest.skip('POSIX installer (sh, chmod 0600, ssh forced command); Windows uses install-kstack-receiver.ps1', allow_module_level=True)
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 INSTALLER = SCRIPTS / 'install-kstack-receiver'
 BLOB = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20' + bytes(range(32))
