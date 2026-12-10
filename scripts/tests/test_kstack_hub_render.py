@@ -192,6 +192,17 @@ def test_recursive_root_skips_bytecode(repo):
         'skills/alpha/SKILL.md', 'skills/alpha/run.sh', 'skills/beta/SKILL.md'}
 
 
+def test_member_names_stay_posix_when_os_path_is_windows(repo, monkeypatch):
+    # On Windows os.path.normpath turns slashes into backslashes; tar member names must stay posix.
+    import ntpath
+    import os
+    monkeypatch.setattr(os.path, 'normpath', ntpath.normpath)
+    manifest = validate_and_return({'version': 1, 'exclude': ['__pycache__', '*.pyc'], 'symlinks': [], 'files': [
+        {'root': 'skills', 'pattern': '*', 'recursive': True, 'target': '.local/share/skills'}]})
+    files, _ = collect(repo, manifest)
+    assert all('\\' not in item.source and '\\' not in item.target for item in files)
+
+
 def test_manifest_supports_symlink_mappings(repo):
     manifest = {'version': 1, 'files': [], 'symlinks': [
         {'root': 'skills/alpha', 'pattern': '*.md', 'recursive': False, 'target': '.local/share/alpha'}]}
@@ -285,6 +296,7 @@ def test_real_manifest_collects_from_this_repo():
 
 # --- tar ---------------------------------------------------------------------
 
+@pytest.mark.skipif(os.name == 'nt', reason='NTFS has no exec bit; the hub renders in a Linux container')
 def test_tar_is_deterministic_and_normalized(repo):
     files, _ = collect(repo, load_manifest(repo / 'hub/bundle.json'))
     first = build_tar(repo, [item.source for item in files])

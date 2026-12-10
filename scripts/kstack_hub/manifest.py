@@ -112,7 +112,7 @@ def _walk(repo, mapping, exclude):
         if not mapping['recursive']:
             dirnames.clear()
         for name in filenames:
-            rel = PurePosixPath(os.path.normpath(rel_dir / name))
+            rel = rel_dir / name  # already posix and normalized; os.path.normpath would add backslashes on Windows
             if _excluded(rel.parts, exclude) or not fnmatch.fnmatchcase(name, mapping['pattern']):
                 continue
             path = Path(dirpath) / name

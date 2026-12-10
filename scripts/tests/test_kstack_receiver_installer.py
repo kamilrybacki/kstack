@@ -1,6 +1,7 @@
 """Static checks on install-kstack-receiver.ps1; a -WhatIf run happens when pwsh is available."""
 from pathlib import Path
 import re
+import os
 import shutil
 import subprocess
 
@@ -62,10 +63,12 @@ def test_whatif_run_changes_nothing(tmp_path):
     key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample'
     local = tmp_path / 'local'
     local.mkdir()
+    # On Windows the installer needs the real PATH and system variables to find py -3 or python.
+    env = dict(os.environ, HOME=str(tmp_path)) if os.name == 'nt' else {'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path)}
     proc = subprocess.run(
         ['pwsh', '-NoProfile', '-NonInteractive', '-File', str(SCRIPT), '-HubPublicKey', key,
          '-HostId', 'main-host', '-InstallRoot', str(local / 'kstack'), '-WhatIf'],
-        capture_output=True, text=True, timeout=120, env={'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path)})
+        capture_output=True, text=True, timeout=120, env=env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not (local / 'kstack').exists()
     assert 'restrict' in proc.stdout

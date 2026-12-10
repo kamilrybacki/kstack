@@ -259,8 +259,21 @@ def fingerprint(path, *, allow_dir=False):
             'mode': path.stat().st_mode & 0o777}
 
 
+WINDOWS = os.name == 'nt'
+
+
+def same(found, expected, *, windows=None):
+    """Compare two fingerprints. Windows has no POSIX mode bits (chmod only toggles read-only),
+    so there the mode is left out and kind plus content decide."""
+    if expected is None:
+        return False
+    if WINDOWS if windows is None else windows:
+        return {k: v for k, v in found.items() if k != 'mode'} == {k: v for k, v in expected.items() if k != 'mode'}
+    return found == expected
+
+
 def matches(path, expected, *, allow_dir=False):
-    return fingerprint(path, allow_dir=allow_dir) == expected
+    return same(fingerprint(path, allow_dir=allow_dir), expected)
 
 
 def before_fingerprint(before, state):
@@ -529,7 +542,7 @@ def undo_record(state, record, *, windows=None):
                 raise ProtocolError('symlinked recovery backup')
         before = before_fingerprint(operation['before'], state)
         current = fingerprint(operation['path'], allow_dir=operation.get('action') in ('rmdir', 'mkdir'))
-        if current not in (before, operation['after'], operation.get('intermediate')):
+        if not any(same(current, known) for known in (before, operation['after'], operation.get('intermediate'))):
             raise ProtocolError('recover conflict: target changed since transaction')
     for operation in reversed(record['ops']):
         restore(operation['path'], operation['before'], state, operation.get('action'))

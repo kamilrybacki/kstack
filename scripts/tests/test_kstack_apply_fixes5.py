@@ -1,4 +1,6 @@
 """Round five: a settled commit ends recovery; manifest GC removes leaves only. Fixtures only."""
+import os
+import pytest
 import json
 import sys
 from pathlib import Path
@@ -13,6 +15,7 @@ def journal_ops(cfg):
     return [json.loads(line)['op'] for line in lines if line.strip()]
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='directory fsync is a POSIX durability step; Windows cannot open a directory for sync')
 def test_a_retry_that_settles_a_committed_apply_does_not_reverse_it(client, monkeypatch):
     from kstack_apply import core
     cfg = journaled_but_unsettled(client, monkeypatch)

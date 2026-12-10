@@ -202,3 +202,13 @@ def test_windows_tar_refuses_case_insensitive_duplicates():
 def test_posix_tar_keeps_case_distinct_members():
     data = _tar([('files/Foo.md', 'file', b'a'), ('files/foo.md', 'file', b'b')])
     assert set(validate_tar(data, windows=False)) == {'files/Foo.md', 'files/foo.md'}
+
+
+def test_windows_fingerprints_ignore_mode_bits():
+    from kstack_apply import storage
+    a = {'kind': 'file', 'digest': 'd', 'mode': 0o644}
+    b = {'kind': 'file', 'digest': 'd', 'mode': 0o666}
+    assert storage.same(a, b, windows=True)
+    assert not storage.same(a, b, windows=False)
+    assert not storage.same(a, {'kind': 'file', 'digest': 'e', 'mode': 0o644}, windows=True)
+    assert not storage.same(a, None, windows=True)

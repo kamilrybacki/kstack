@@ -9,6 +9,9 @@ import sys
 
 import pytest
 
+if sys.platform == 'win32':
+    pytest.skip('kstack-hub CLI imports its store, which uses fcntl and runs in a Linux container', allow_module_level=True)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hub_fixtures import PI_ONLY_MANIFEST  # noqa: E402
 

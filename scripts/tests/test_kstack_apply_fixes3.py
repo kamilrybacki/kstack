@@ -1,4 +1,5 @@
 """Round three: durable publication, release swap safety, symlink sources, committed fields. Fixtures only."""
+import os
 import errno
 import hashlib
 import json
@@ -65,6 +66,7 @@ def test_a_later_run_settles_a_journaled_pending_after_a_successful_sync(client,
     assert status(client)[1]['committed_generation'] == 2
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='directory fsync is a POSIX durability step; Windows cannot open a directory for sync')
 def test_settle_keeps_pending_when_the_state_directory_sync_fails(client, monkeypatch):
     from kstack_apply import storage
     cfg = config(client)
@@ -136,6 +138,7 @@ def test_a_failed_publish_through_the_receiver_leaves_a_healthy_host(client, mon
 
 # --- item 3: symlink sources inside the archive ---------------------------------------------------------
 
+@pytest.mark.skipif(os.name == 'nt', reason='Windows receivers refuse tar links')
 def test_a_symlinked_archive_source_reports_no_drift_until_the_target_changes(client):
     bundle = archive([('real', 'file', b'data'), ('link', tarfile.SYMTYPE, 'real')])
     desired = managed(client, [('link', 'tool')])

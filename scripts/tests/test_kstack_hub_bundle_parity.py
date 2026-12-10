@@ -58,6 +58,7 @@ def test_claude_mappings_are_claude_only():
     assert not any(t.startswith('.claude') for t in targets(pi_only)) and 'exclusive' not in pi_only
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='NTFS has no exec bit; the hub renders in a Linux container')
 def test_hook_scripts_keep_their_exec_bit():
     for name in ('rtk-rewrite.sh', 'ov-mirror-reminder.sh'):
         assert os.stat(ROOT / 'claude-home/hooks' / name).st_mode & 0o100
@@ -87,6 +88,7 @@ def lab(tmp_path):
     return home, env, out, tmp_path / 'apply'
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='runs the kstack-hub CLI, whose store uses fcntl (Linux container only)')
 def test_apply_prunes_strays_in_claude_rules_and_leaves_claude_hooks_extras(lab):
     home, env, bundle, state = lab
     stray = home / '.claude/rules/hand-written.md'
