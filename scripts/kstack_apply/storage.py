@@ -405,17 +405,46 @@ def clear_pending(state):
     safefs.remove_tree(Path(state) / 'pending.json')
 
 
+def _journal_ids_in(fd):
+    try:
+        text = safefs.read_leaf(fd, 'journal.jsonl')[0].decode()
+    except FileNotFoundError:
+        return []
+    return [json.loads(line)['id'] for line in text.splitlines() if line.strip()]
+
+
 def settle(state):
-    """Drop a pending file whose transaction is already journaled (committed). True if dropped."""
-    pending = read_json(Path(state) / 'pending.json', None)
-    if pending is not None and pending.get('id') in journal_ids(state):
+    """Drop a pending file whose transaction is already journaled (committed). True if dropped.
+
+    The state directory is opened once with O_DIRECTORY|O_NOFOLLOW; the reads, the sync and the unlink
+    all run relative to that descriptor, so a state path swapped for a symlink mid-settle is never followed.
+    """
+    if not NOFOLLOW:
+        pending = read_json(Path(state) / 'pending.json', None)
+        if pending is None or pending.get('id') not in journal_ids(state):
+            return False
         try:
             safefs.fsync_dir(Path(state))
         except OSError:
             return False
         clear_pending(state)
         return True
-    return False
+    try:
+        with safefs.open_dir(state) as fd:
+            try:
+                pending = json.loads(safefs.read_leaf(fd, 'pending.json')[0].decode())
+            except FileNotFoundError:
+                return False
+            if pending.get('id') not in _journal_ids_in(fd):
+                return False
+            try:
+                os.fsync(fd)
+            except OSError:
+                return False
+            safefs.remove_at(fd, 'pending.json')
+            return True
+    except FileNotFoundError:
+        return False
 
 
 def undo_record(state, record, *, windows=None):
