@@ -32,8 +32,15 @@ def _in_checkout(token):
 
 
 def needs_checkout(command):
-    """True when a hook command points into the kstack checkout."""
-    return isinstance(command, str) and any(_in_checkout(t) for t in command.split())
+    """True when a hook command points into the kstack checkout. Tokens are split with shlex, as
+    rendering does, so a quoted path is seen; a command that does not parse is rejected there."""
+    if not isinstance(command, str):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return any(_in_checkout(t) for t in tokens)
 
 
 def _expand_token(token, home, kstack_root):
