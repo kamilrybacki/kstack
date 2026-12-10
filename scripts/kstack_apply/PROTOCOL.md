@@ -426,6 +426,53 @@ for all harnesses. `subscription` appears when configured. Applied lists describ
 paths or harness/event identities, never file contents, keys or signature output.
 Stable error codes include `invalid_request`, `unsafe_tar`, and `locked`.
 
+## Plugins and authoritative hooks (phase 7)
+
+The hub owns the plugin set 1:1. The desired state is `plugins/manifest.json`
+(captured from a reference host by `scripts/plugins-capture.py`; public ids, GitHub
+repos, versions and SHAs only, never an install path).
+
+- **`managed.plugins`** is `{"manifest": {...}, "execute": bool}`, inside the signed
+  managed set, so a manifest change or a flag flip changes the identity and needs a new
+  generation. `manifest` holds only `version` (1) and the sections `claude`, `codex`,
+  `npm` that the profile's harnesses select. Every plugin must name a marketplace
+  listed for its harness (`openai-curated` is implicit for codex). Unknown keys, ids,
+  repos, versions and SHAs that fail the validators are rejected before any write.
+  Claude plugin versions are semver or a 7-40 hex commit prefix; the latter has no
+  ordering, so any difference from the manifest means update.
+- **`execute`** mirrors the subscription flag `plugins`. With `false` the receiver
+  only reports: no CLI runs, and the hub does not send the gated settings keys
+  (`enabledPlugins`, `extraKnownMarketplaces`). Plugin drift is attached to the host
+  as `plugins_drift` and the host stays in sync (no new generation, no push).
+- **Settings `keys` mode**: `managed.settings.<harness> = {"mode":"keys","keys":{...}}`.
+  The listed top-level keys of `settings.json` (`hooks`, `enabledPlugins`,
+  `extraKnownMarketplaces`) are replaced, not merged; every other key survives.
+  Registry hook merging runs after the replacement, so hooks-sync entries stay.
+  `.claude/hooks` is an `exclusive` mapping. The `hidden` mapping flag lets a bundle
+  carry the dotfile `.rtk-hook.sha256`, a static digest of the rtk hook.
+- **`plan` op**: authenticated like `status`, read-only, no state or generation change.
+  Returns `plan.settings` (keys to replace, hook commands that would be removed),
+  `plan.files` (written, merged, pruned) and `plan.plugins` (`execute`, the ordered
+  steps with argv, `drift`, `version_ahead`). Hub side: `kstack-hub plan --host H`.
+- **Executor**: runs after the file commit, under the apply lock, from live state read
+  again after that commit. Order: marketplace add, install/update/enable/disable,
+  uninstall, marketplace remove, npm. Argv comes only from fixed templates with
+  validated ids (`shell=False`, timeouts, `uninstall` always `--keep-data`). npm uses
+  exact pins under `%APPDATA%\npm` on Windows and `~/.local` elsewhere, and removes
+  only packages this receiver installed (tracked in its state file). A rollback runs
+  the executor too, converging plugins on the restored generation's manifest.
+- **Drift**: a failed step, missing CLI (`cli_missing`), missing node (`node_missing`),
+  or a version/SHA mismatch. A stale plugin is fixed with `claude plugin update <id> -y`
+  (codex: `codex plugin add`). A live semver newer than the manifest is `version_ahead`:
+  informational, never drift. Status reports `plugins_drift` and `plugins_execute`,
+  computed from the committed manifest; a pending step counts as drift. With the flag
+  on the hub treats a host as in sync only when files and plugins both match.
+- **Host opt-in**: `KSTACK_PLUGINS_WRITER=hub` (process env or the kstack env file) makes
+  `claude-home.py` stop merging the plugin settings keys and `agents-sync.sh` skip its
+  plugin and npm writes. `agents-sync.sh` reads the optimaizr pin from the manifest.
+
+Never touched: plugin option values, plugin data directories, auth files, `.claude.json`.
+
 ## Fixture-only validation
 
 From the repository root, use a Python 3.10+ interpreter with pytest:
