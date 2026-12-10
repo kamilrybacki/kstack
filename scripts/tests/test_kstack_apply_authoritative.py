@@ -781,3 +781,146 @@ def test_status_after_a_same_digest_recover_reports_the_restored_generation_and_
     assert after['committed_identity'] == before['committed_identity']
     assert (client.home / 'tool').read_bytes() == b'shared bytes'
     assert not (client.home / 'tool2').exists()
+
+
+# --- GAP1: every read goes through no-follow directory descriptors -------------------------------
+
+def swapped(tmp_path, *names):
+    """Build tmp/real/<names...>, then replace tmp/real with a symlink to a decoy tree holding the same names."""
+    decoy = tmp_path / 'decoy'
+    target = decoy.joinpath(*names)
+    target.parent.mkdir(parents=True)
+    return decoy, target
+
+
+def test_exclusive_scan_refuses_a_swapped_ancestor(tmp_path):
+    from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
+    decoy, target = swapped(tmp_path, 'root')
+    (target / 'sub').mkdir(parents=True)
+    (target / 'sub' / 'outside').write_bytes(b'x')
+    (tmp_path / 'a').symlink_to(decoy)
+    with pytest.raises(ProtocolError):
+        core.exclusive_extras(tmp_path / 'a' / 'root', set())
+
+
+def test_exclusive_membership_refuses_a_swapped_ancestor(tmp_path):
+    from kstack_apply import core
+    decoy, target = swapped(tmp_path, 'root')
+    target.mkdir()
+    (target / 'outside').write_bytes(b'x')
+    (tmp_path / 'a').symlink_to(decoy)
+    assert core.exclusive_membership({'exclusive': [str(tmp_path / 'a' / 'root')]}) == {str(tmp_path / 'a' / 'root'): None}
+
+
+def test_drift_does_not_trust_a_file_behind_a_swapped_ancestor(client):
+    from kstack_apply import core, storage
+    import shutil
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    assert client(bundle=bundle, managed=managed(client, [('payload', 'dir/tool')]))[0].returncode == 0
+    cfg = core.Config(dict(client.env))
+    old, active = core.inventory(cfg), storage.read_pointer(cfg.state / 'current')
+    assert core.drift(cfg, old, active) == ([], False)
+    decoy = client.tmp / 'decoy'
+    shutil.copytree(client.home / 'dir', decoy)
+    shutil.rmtree(client.home / 'dir')
+    (client.home / 'dir').symlink_to(decoy)
+    found, _ = core.drift(cfg, old, active)
+    assert str(client.home / 'dir' / 'tool') in found
+
+
+def test_tree_signature_refuses_a_swapped_root(tmp_path):
+    from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
+    decoy, target = swapped(tmp_path, 'release')
+    target.mkdir()
+    (target / 'f').write_bytes(b'x')
+    (tmp_path / 'a').symlink_to(decoy)
+    with pytest.raises(ProtocolError):
+        core.tree_signature(tmp_path / 'a' / 'release')
+
+
+def test_plan_reads_refuse_a_swapped_settings_ancestor(client, monkeypatch):
+    from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
+    cfg = core.Config(dict(client.env))
+    harness = next(iter(core.SUPPORTED))
+    settings = cfg.paths[harness]
+    decoy = client.tmp / 'decoy'
+    decoy.mkdir()
+    (decoy / settings.name).write_text('{"hooks": {}}')
+    real = settings.parent
+    if real.exists():
+        real.rename(client.tmp / 'moved')
+    real.symlink_to(decoy)
+    monkeypatch.setattr(core, 'no_symlink_ancestors', lambda path: None)
+    bundle = archive([('payload', 'file', b'x')])
+    members = core.validate_tar(bundle)
+    with pytest.raises(ProtocolError):
+        core.build_plan(managed(client, []), cfg, members, bundle, {'files': [], 'symlinks': [], 'entries': {}})
+
+
+def test_plan_target_read_refuses_a_swapped_ancestor(client, monkeypatch):
+    from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
+    cfg = core.Config(dict(client.env))
+    decoy = client.tmp / 'decoy'
+    decoy.mkdir()
+    (decoy / 'tool').write_bytes(b'hub bytes')
+    (client.home / 'dir').symlink_to(decoy)
+    monkeypatch.setattr(core, 'no_symlink_ancestors', lambda path: None)
+    bundle = archive([('payload', 'file', b'hub bytes')])
+    members = core.validate_tar(bundle)
+    with pytest.raises(ProtocolError):
+        core.build_plan(managed(client, [('payload', 'dir/tool')]), cfg, members, bundle,
+                        {'files': [], 'symlinks': [], 'entries': {}})
+
+
+def test_backup_read_during_restore_refuses_a_swapped_ancestor(client):
+    from kstack_apply import core
+    from kstack_apply.protocol import ProtocolError
+    cfg = core.Config(dict(client.env))
+    cfg.state.mkdir(parents=True, exist_ok=True)
+    decoy = client.tmp / 'decoy'
+    decoy.mkdir()
+    (decoy / 'file').write_bytes(b'attacker bytes')
+    (cfg.state / 'backups').symlink_to(decoy)
+    before = {'kind': 'file', 'backup': 'backups/file', 'mode': 0o600}
+    with pytest.raises(ProtocolError):
+        core.restore_operation(cfg, client.home / 'tool', before)
+
+
+def test_storage_restore_and_fingerprint_refuse_a_swapped_backup_ancestor(client):
+    from kstack_apply import storage
+    from kstack_apply.protocol import ProtocolError
+    state = client.tmp / 'state'
+    state.mkdir()
+    decoy = client.tmp / 'decoy'
+    decoy.mkdir()
+    (decoy / 'file').write_bytes(b'attacker bytes')
+    (state / 'backups').symlink_to(decoy)
+    before = {'kind': 'file', 'backup': 'backups/file', 'mode': 0o600}
+    with pytest.raises(ProtocolError):
+        storage.before_fingerprint(before, state)
+    with pytest.raises(ProtocolError):
+        storage.restore(client.home / 'tool', before, state)
+    assert not (client.home / 'tool').exists()
+
+
+@pytest.mark.parametrize('name', ['read_json', 'generation', 'journal_records', 'last_record', 'read_pointer'])
+def test_state_reads_refuse_a_swapped_state_ancestor(tmp_path, name):
+    from kstack_apply import storage
+    from kstack_apply.protocol import ProtocolError
+    decoy = tmp_path / 'decoy'
+    (decoy / 'state').mkdir(parents=True)
+    (decoy / 'state' / 'generation').write_text('7')
+    (decoy / 'state' / 'journal.jsonl').write_text(json.dumps({'id': 'x', 'ops': []}) + '\n')
+    (decoy / 'state' / 'f.json').write_text('{"a": 1}')
+    (decoy / 'state' / 'current').symlink_to('releases/sha256-' + 'a' * 64)
+    (tmp_path / 'a').symlink_to(decoy)
+    state = tmp_path / 'a' / 'state'
+    call = {'read_json': lambda: storage.read_json(state / 'f.json'), 'generation': lambda: storage.generation(state),
+            'journal_records': lambda: storage.journal_records(state), 'last_record': lambda: storage.last_record(state),
+            'read_pointer': lambda: storage.read_pointer(state / 'current', windows=False)}[name]
+    with pytest.raises(ProtocolError):
+        call()

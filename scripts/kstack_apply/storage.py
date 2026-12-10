@@ -14,68 +14,9 @@ import tempfile
 import uuid
 
 from .protocol import ProtocolError
-
-
-# On POSIX every target is reached through no-follow directory descriptors, one component
-# at a time from "/". A directory swapped for a symlink after validation then fails
-# closed (ELOOP/ENOTDIR) instead of redirecting the read or write outside the tree.
-NOFOLLOW = os.name == 'posix' and hasattr(os, 'O_NOFOLLOW') and os.open in os.supports_dir_fd
-_DIRECTORY = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
-
-
-@contextlib.contextmanager
-def parent_fd(path, *, create=False):
-    """Yield (directory fd, leaf name) for path without following any symlinked component.
-
-    A missing ancestor raises FileNotFoundError unless create is set; a symlinked or
-    non-directory ancestor raises ProtocolError.
-    """
-    parts = Path(os.path.abspath(path)).parts
-    fd = os.open(parts[0], _DIRECTORY)
-    try:
-        for part in parts[1:-1]:
-            try:
-                child = os.open(part, _DIRECTORY, dir_fd=fd)
-            except FileNotFoundError:
-                if not create:
-                    raise
-                with contextlib.suppress(FileExistsError):
-                    os.mkdir(part, 0o777, dir_fd=fd)
-                child = open_child(fd, part)
-            except OSError as exc:
-                raise ancestor_error(exc) from None
-            os.close(fd)
-            fd = child
-        yield fd, parts[-1]
-    finally:
-        os.close(fd)
-
-
-def open_child(fd, part):
-    try:
-        return os.open(part, _DIRECTORY, dir_fd=fd)
-    except OSError as exc:
-        raise ancestor_error(exc) from None
-
-
-def ancestor_error(exc):
-    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-        return ProtocolError('target ancestor changed')
-    return exc
-
-
-def read_leaf(fd, name):
-    """Read a regular file by name inside fd without following a symlink leaf."""
-    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0), dir_fd=fd)
-    with os.fdopen(handle, 'rb') as stream:
-        return stream.read(), stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
-
-
-def lstat_leaf(fd, name):
-    try:
-        return os.stat(name, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
+# Directory-descriptor primitives live in safefs and are shared with core; re-exported here.
+from .safefs import (NOFOLLOW, _DIRECTORY, ancestor_error, lstat_leaf, open_child, parent_fd, read_leaf)  # noqa: E402,F401
+from . import safefs  # noqa: E402
 
 
 def remove(path):
@@ -133,7 +74,7 @@ def write_json(path, value):
 
 def read_json(path, default=None):
     try:
-        return json.loads(Path(path).read_text(encoding='utf-8'))
+        return json.loads(safefs.read_text(path))
     except FileNotFoundError:
         return default
 
@@ -168,11 +109,11 @@ def read_pointer(path, *, windows=None):
         if windows:
             if Path(path).is_symlink():
                 raise ProtocolError('invalid Windows current pointer')
-            digest = Path(path).read_text(encoding='utf-8').strip()
+            digest = safefs.read_text(path).strip()
             if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
                 raise ProtocolError('invalid current pointer digest')
             return digest
-        destination = os.readlink(path)
+        destination = safefs.readlink(path)
         match = re.fullmatch(r'releases/sha256-([0-9a-f]{64})', destination)
         if match is None:
             raise ProtocolError('current pointer must name a local release')
@@ -326,7 +267,7 @@ def matches(path, expected):
 def before_fingerprint(before, state):
     if before['kind'] != 'file':
         return before
-    content = (Path(state) / before['backup']).read_bytes()
+    content = safefs.read_bytes(Path(state) / before['backup'])
     return {'kind': 'file', 'digest': hashlib.sha256(content).hexdigest(), 'mode': before['mode']}
 
 
@@ -366,7 +307,8 @@ def restore(path, before, state):
     elif before['kind'] == 'symlink':
         replace_symlink(path, before['target'])
     else:
-        atomic_write(path, (Path(state) / before['backup']).read_bytes(), mode=before['mode'])
+        data = safefs.read_bytes(Path(state) / before['backup'])
+        atomic_write(path, data, mode=before['mode'])
 
 
 def replace_symlink(path, target):
@@ -392,7 +334,7 @@ def replace_symlink(path, target):
 
 def generation(state):
     try:
-        value = int((Path(state) / 'generation').read_text(encoding='utf-8'))
+        value = int(safefs.read_text(Path(state) / 'generation'))
         if value < 0:
             raise ValueError()
         return value
@@ -446,7 +388,7 @@ class Transaction:
             self.record['status'] = 'committed'
             journal = self.state / 'journal.jsonl'
             try:
-                previous = journal.read_bytes()
+                previous = safefs.read_bytes(journal)
             except FileNotFoundError:
                 previous = b''
             record = json.dumps(self.record, separators=(',', ':')).encode() + b'\n'
@@ -510,11 +452,11 @@ def undo_record(state, record, *, windows=None):
 
 
 def journal_records(state):
-    path = Path(state) / 'journal.jsonl'
-    if not path.exists():
+    try:
+        text = safefs.read_text(Path(state) / 'journal.jsonl')
+    except FileNotFoundError:
         return []
-    with path.open(encoding='utf-8') as journal:
-        return [json.loads(line) for line in journal if line.strip()]
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def journal_ids(state):
@@ -533,12 +475,12 @@ def committed_record(state):
 
 
 def last_record(state):
-    path = Path(state) / 'journal.jsonl'
-    if not path.exists():
+    try:
+        text = safefs.read_text(Path(state) / 'journal.jsonl')
+    except FileNotFoundError:
         return None
     last = None
-    with path.open(encoding='utf-8') as journal:
-        for line in journal:
-            if line.strip():
-                last = json.loads(line)
+    for line in text.splitlines():
+        if line.strip():
+            last = json.loads(line)
     return last
