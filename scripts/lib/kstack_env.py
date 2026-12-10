@@ -29,7 +29,7 @@ def _unquote(value: str) -> str:
 def load_file(path: Path | None = None) -> dict[str, str]:
     path = path or config_path()
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return {}
     values: dict[str, str] = {}

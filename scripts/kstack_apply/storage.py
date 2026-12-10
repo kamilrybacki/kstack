@@ -20,6 +20,13 @@ from . import safefs  # noqa: E402
 from . import fsretry  # noqa: E402
 
 
+def _mode_for_chmod(mode, *, windows=None):
+    """Windows has no POSIX mode bits: chmod only toggles the read-only attribute. Keep the
+    write bit set so a file or directory is never left FILE_ATTRIBUTE_READONLY."""
+    windows = os.name == 'nt' if windows is None else windows
+    return mode | stat.S_IWRITE if windows else mode
+
+
 def remove(path):
     """Unlink a leaf (no-follow); a missing leaf or missing ancestor is not an error."""
     if not NOFOLLOW:
@@ -44,7 +51,7 @@ def atomic_write(path, content, *, mode=0o600):
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
-        os.chmod(temporary, mode)
+        os.chmod(temporary, _mode_for_chmod(mode))
         fsretry.replace(temporary, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
@@ -61,7 +68,7 @@ def atomic_write_fd(path, content, mode):
                 output.write(content)
                 output.flush()
                 os.fsync(output.fileno())
-                os.fchmod(output.fileno(), mode)
+                os.fchmod(output.fileno(), _mode_for_chmod(mode))
             fsretry.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
         finally:
@@ -166,7 +173,7 @@ class ApplyLock:
         if self.windows:
             for attempt in range(2):
                 try:
-                    self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
                     os.write(self.fd, json.dumps({'pid': os.getpid(), 'token': self.token}).encode())
                     os.fsync(self.fd)
                     return self
@@ -207,7 +214,7 @@ class ApplyLock:
 @contextlib.contextmanager
 def claim_lock(state):
     """Serialize O_EXCL acquisition and stale reclaim; crashes release this guard."""
-    fd = os.open(Path(state) / 'apply.claim', os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(Path(state) / 'apply.claim', os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
     try:
         if os.name == 'nt':
             import msvcrt
@@ -327,7 +334,7 @@ def make_dir(path, mode):
                 os.mkdir(name, mode, dir_fd=fd)
             child = open_child(fd, name)
             try:
-                os.fchmod(child, mode)
+                os.fchmod(child, _mode_for_chmod(mode))
             finally:
                 os.close(child)
             os.fsync(fd)
@@ -335,7 +342,7 @@ def make_dir(path, mode):
     if path.is_symlink():
         raise ProtocolError('refusing symlinked directory target')
     path.mkdir(mode=mode, parents=True, exist_ok=True)
-    path.chmod(mode)
+    path.chmod(_mode_for_chmod(mode))
 
 
 def remove_dir(path):
@@ -542,7 +549,7 @@ def undo_record(state, record, *, windows=None):
                 raise ProtocolError('symlinked recovery backup')
         before = before_fingerprint(operation['before'], state)
         current = fingerprint(operation['path'], allow_dir=operation.get('action') in ('rmdir', 'mkdir'))
-        if not any(same(current, known) for known in (before, operation['after'], operation.get('intermediate'))):
+        if not any(same(current, known, windows=windows) for known in (before, operation['after'], operation.get('intermediate'))):
             raise ProtocolError('recover conflict: target changed since transaction')
     for operation in reversed(record['ops']):
         restore(operation['path'], operation['before'], state, operation.get('action'))

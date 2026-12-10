@@ -7,6 +7,8 @@ Tests replace SLEEP to avoid real delays.
 from __future__ import annotations
 
 import os
+import stat
+import sys
 import time
 
 RETRY_WINERRORS = frozenset({5, 32, 33})
@@ -42,6 +44,21 @@ def rmdir(path, **kwargs):
     return call(os.rmdir, path, **kwargs)
 
 
+def clear_readonly_and_retry(func, path, *exc):
+    """Clear the read-only attribute, then run the failed operation again.
+
+    A read-only file or directory blocks removal on Windows; os.chmod(path, stat.S_IWRITE)
+    clears FILE_ATTRIBUTE_READONLY so the retried unlink/rmdir can succeed.
+    """
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        pass
+    return func(path)
+
+
 def rmtree(path):
     import shutil
-    return call(shutil.rmtree, path)
+    if sys.version_info >= (3, 12):
+        return call(shutil.rmtree, path, onexc=clear_readonly_and_retry)
+    return call(shutil.rmtree, path, onerror=lambda func, target, info: clear_readonly_and_retry(func, target))
