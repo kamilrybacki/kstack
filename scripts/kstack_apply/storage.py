@@ -453,6 +453,10 @@ class Transaction:
             # The journal append is the one durable commit point (atomic replace).
             atomic_write(journal, previous + record)
         except Exception:
+            # An error after the journal replace (for example the directory fsync)
+            # leaves the commit visible. Keep pending for settlement; never undo it.
+            if self.record['id'] in journal_ids(self.state):
+                raise
             # Keep pending if restoration itself fails. Recovery can resume it.
             undo_record(self.state, self.record, windows=self.windows)
             raise

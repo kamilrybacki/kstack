@@ -250,3 +250,28 @@ def test_settle_leaves_an_uncommitted_pending_alone(isolated):
     storage.Transaction(state, header, []).prepare()
     storage.settle(state)
     assert (state / 'pending.json').exists()
+
+
+def test_error_after_journal_publication_keeps_the_commit(isolated, monkeypatch):
+    from kstack_apply import storage
+    state = isolated / 'apply'
+    target = isolated / 'home' / 'tool'
+    digest = 'sha256:' + 'b' * 64
+    header = {'op': 'apply', 'generation': 1, 'digest': digest}
+    operations = [{'path': target, 'action': 'write', 'content': b'new', 'mode': 0o600}]
+    real = storage.atomic_write
+
+    def publish_then_fail(path, content, **kwargs):
+        real(path, content, **kwargs)
+        if Path(path).name == 'journal.jsonl':
+            raise OSError('directory fsync failed after replace')
+    monkeypatch.setattr(storage, 'atomic_write', publish_then_fail)
+    transaction = storage.Transaction(state, header, operations)
+    with pytest.raises(OSError):
+        transaction.apply()
+    assert transaction.record['id'] in storage.journal_ids(state)
+    assert target.read_bytes() == b'new'
+    assert (state / 'pending.json').exists()
+    assert not (state / 'recovered.json').exists()
+    assert storage.settle(state)
+    assert storage.read_pointer(state / 'current') == digest
