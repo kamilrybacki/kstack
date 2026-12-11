@@ -35,3 +35,43 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build hub/Dockerfile (build only, never pushed)
         run: docker build --file hub/Dockerfile --build-arg SOURCE_SHA=${{ github.sha }} --tag kstack-hub:ci .
+
+  # The receiver is only ever tested on POSIX above; this installs it with the real
+  # PowerShell 5.1 installer and drives it end to end the way the hub does.
+  windows-receiver:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate throwaway keys
+        shell: powershell
+        run: python scripts/ci/kstack_windows_e2e.py keys "$env:RUNNER_TEMP\keys"
+      - name: Install the receiver (Windows PowerShell 5.1, path with a space)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hub = (Get-Content "$env:RUNNER_TEMP\keys\hub-sign.pub" -Raw).Trim()
+          $push = (Get-Content "$env:RUNNER_TEMP\keys\hub-push.pub" -Raw).Trim()
+          $root = Join-Path $env:RUNNER_TEMP 'kstack test\receiver'
+          # The runner's temp directory grants write to Users, which the installer refuses on purpose.
+          ./scripts/install-kstack-receiver.ps1 -HubPublicKey $hub -PushPublicKey $push -HostId main-host -InstallRoot $root -SkipAclCheck
+          if (-not (Test-Path "$root\kstack-apply.cmd")) { throw 'launcher missing' }
+          ./scripts/install-kstack-receiver.ps1 -HubPublicKey $hub -PushPublicKey $push -HostId main-host -InstallRoot $root -SkipAclCheck | Tee-Object -Variable again
+          if (-not ($again -match 'launcher unchanged')) { throw 'second install was not idempotent' }
+      - name: Installer refuses a root that others can write to
+        shell: powershell
+        run: |
+          $hub = (Get-Content "$env:RUNNER_TEMP\keys\hub-sign.pub" -Raw).Trim()
+          $push = (Get-Content "$env:RUNNER_TEMP\keys\hub-push.pub" -Raw).Trim()
+          $root = Join-Path $env:RUNNER_TEMP 'open root'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          icacls $root /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+          $failed = $false
+          try { ./scripts/install-kstack-receiver.ps1 -HubPublicKey $hub -PushPublicKey $push -InstallRoot $root } catch { $failed = $true; Write-Host $_.Exception.Message }
+          if (-not $failed) { throw 'installer accepted a writable install root' }
+          if (Test-Path "$root\kstack-apply.cmd") { throw 'installer wrote into a refused root' }
+      - name: Apply a signed fixture bundle through the launcher
+        shell: powershell
+        run: python scripts/ci/kstack_windows_e2e.py apply "$env:RUNNER_TEMP\keys" "$env:RUNNER_TEMP\kstack test\receiver\kstack-apply.cmd"
