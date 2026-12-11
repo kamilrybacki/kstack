@@ -519,7 +519,7 @@ repos, versions and SHAs only, never an install path).
   installed jev-bridge, herdr-handoff `dist`, a hand edit) is outside the repo: with
   the flag on, its entries are removed unless `claude-home/settings.json` or
   `hooks/registry.json` ships them. A test pins the bundle as a superset of the known
-  live commands; `paperclip-inbox` is the one documented gap.
+  live commands.
 
 Never touched: plugin option values, plugin data directories, auth files, `.claude.json`.
 

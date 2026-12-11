@@ -44,7 +44,7 @@ SETTINGS = CLAUDE / "settings.json"
 
 RTK_HOOK = "rtk-rewrite.sh"
 RTK_HASH = CLAUDE / "hooks" / ".rtk-hook.sha256"
-HOOK_FILES = [RTK_HOOK, "ov-mirror-reminder.sh", "paperclip-inbox.sh"]
+HOOK_FILES = [RTK_HOOK, "ov-mirror-reminder.sh"]
 
 
 def load_json(path: Path) -> dict:

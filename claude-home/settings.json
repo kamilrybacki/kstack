@@ -49,9 +49,6 @@
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude context", "timeout": 5 }, { "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude --timeout 8 autoroute prompt", "timeout": 15 }] }
     ],
-    "SessionStart": [
-      { "matcher": "startup|resume", "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/paperclip-inbox.sh", "timeout": 10 }] }
-    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude autoroute stop", "timeout": 5 }] }
     ]

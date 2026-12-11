@@ -25,7 +25,6 @@ LIVE_HOOKS = {
     ('UserPromptSubmit', None, HANDOFF.format('prompt'), 5),
     ('PostToolUse', 'Edit|Write', HOME + '/.claude/hooks/ov-mirror-reminder.sh', 5),
     ('PostToolUse', 'Edit|Write|MultiEdit|NotebookEdit', JEV + ' autoroute edit', 5),
-    ('SessionStart', 'startup|resume', HOME + '/.claude/hooks/paperclip-inbox.sh', 10),
     ('Stop', None, JEV + ' autoroute stop', 5),
     ('Stop', None, HANDOFF.format('stop'), 5),
 }
@@ -50,11 +49,10 @@ def test_authoritative_hooks_are_a_superset_of_the_live_hooks_except_the_known_g
     assert missing == KNOWN_GAP
 
 
-def test_paperclip_ships_as_one_script_without_a_site_value():
-    script = (ROOT / 'claude-home/hooks/paperclip-inbox.sh').read_text(encoding='utf-8')
-    assert not (ROOT / 'claude-home/hooks/paperclip-inbox.py').exists()
-    assert 'KSTACK_PAPERCLIP_MCP_URL' in script
-    assert 'https://' not in script and 'http://' not in script
+def test_paperclip_is_retired():
+    assert not (ROOT / 'claude-home/hooks/paperclip-inbox.sh').exists()
+    assert 'paperclip' not in (ROOT / 'claude-home/settings.json').read_text(encoding='utf-8')
+    assert 'paperclip' not in rendered_hooks().__repr__()
 
 
 def test_jcodemunch_hooks_are_a_known_gap_under_the_hub_writer():
