@@ -75,3 +75,10 @@ jobs:
       - name: Apply a signed fixture bundle through the launcher
         shell: powershell
         run: python scripts/ci/kstack_windows_e2e.py apply "$env:RUNNER_TEMP\keys" "$env:RUNNER_TEMP\kstack test\receiver\kstack-apply.cmd"
+      # Last on purpose: a red unit run must not hide the installer/launcher results above. This is what actually
+      # verifies the Windows skips in scripts/tests/posix_marks.py (each carries a precise reason).
+      - name: Run the receiver and hub unit tests on Windows
+        shell: powershell
+        run: |
+          python -m pip install pytest
+          python -m pytest -q scripts/tests
