@@ -148,7 +148,7 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     plugin_drift = _plugins_drift(pre)
     # Plugin drift only gates sync when the subscription lets the receiver act on it; otherwise it is
     # reported and never causes a push (a push could not fix it).
-    blocking_plugin_drift = plugin_drift if plugins else []
+    blocking_plugin_drift = _blocking(plugin_drift) if plugins else []
     if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
             and pre.get('committed_digest') == digest and pre.get('committed_generation') == applied['generation']
             and pre.get('committed_identity') == identity

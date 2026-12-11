@@ -605,11 +605,11 @@ def test_a_restarted_hub_with_the_matching_identity_catches_up(lab):
     assert recorded and recorded[0] == 1, (recorded, in_process)
 
 
-def _run_host_plain(lab):
+def _run_host_plain(lab, plugins=False):
     from kstack_hub import reconcile as hubreconcile
     from kstack_hub.inventory import load_inventory
     entry_ = load_inventory(lab.inventory)['main-host']
-    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])
+    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'], plugins=plugins)
 
 
 # --- plugins flag ------------------------------------------------------------------------------
@@ -678,3 +678,16 @@ def test_plugins_drift_keeps_the_action_field():
     assert hubreconcile._plugins_drift(reply) == [
         {'harness': 'claude', 'kind': 'pending_step', 'target': 'alpha@example-market',
          'action': 'install', 'detail': 'x'}]
+
+
+def test_info_only_version_differs_drift_does_not_block_in_sync(lab, monkeypatch):
+    from kstack_hub import reconcile as hubreconcile
+    _plugin_lab(lab, plugins=True)
+    assert lab.reconcile()[1]['main-host']['status'] == 'plugins_failed'
+    allocated = lab.store.get('main-host')['target']['generation']
+    info = [{'harness': 'claude', 'kind': 'version_differs', 'target': 'alpha@example-market'}]
+    monkeypatch.setattr(hubreconcile, '_plugins_drift', lambda reply: info)
+    second = _run_host_plain(lab, plugins=True)
+    assert second['status'] == 'in_sync', second
+    assert second['plugins_drift'] == info
+    assert lab.store.get('main-host')['target']['generation'] == allocated
