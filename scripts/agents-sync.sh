@@ -26,11 +26,11 @@ bash splicedock/install.sh
 mcp_generate claudecode
 "$RS" generate --targets codexcli --features rules -o "$HOME/.codex"
 mcp_generate codexcli
-# rulesync replaces the MCP server set, so the pre-rename names (cellarette,
-# cellarette-operator) are already gone after mcp_generate; this stays as a
+# rulesync replaces the MCP server set, so retired names (cellarette,
+# cellarette-operator, splicedock-operator) are already gone after mcp_generate; this stays as a
 # belt-and-braces cleanup and is a no-op when they are absent.
 if command -v claude >/dev/null; then
-  for s in cellarette cellarette-operator; do
+  for s in cellarette cellarette-operator splicedock-operator; do
     claude mcp remove -s user "$s" >/dev/null 2>&1 && echo "claude: removed legacy MCP server $s"
   done
 fi

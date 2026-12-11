@@ -28,7 +28,7 @@
   // Keep the splicedock and herdr entries on ONE line each (render-mcp matches
   // them), and keep herdr off the last line of the block.
   //
-  // Claude-only servers go in the "claudecode" block below (the per-server
+  // Claude-only servers would go in a "claudecode" block (the per-server
   // `targets` field is deprecated in rulesync 16).
   //
   // headersHelper only runs in a workspace you have trusted (the folder trust
@@ -38,10 +38,5 @@
     "jcodemunch": { "command": "uvx", "args": ["--from", "jcodemunch-mcp==1.108.401", "jcodemunch-mcp"] },
     "herdr": { "command": "node", "args": ["${KSTACK_HERDR_MCP_JS}"] },
     "splicedock": { "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=workspace", "headersHelper": "splicedock-headers" }
-  },
-  "claudecode": {
-    "mcpServers": {
-      "splicedock-operator": { "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=operator", "headersHelper": "splicedock-headers" }
-    }
   }
 }

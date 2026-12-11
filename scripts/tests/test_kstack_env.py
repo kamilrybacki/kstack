@@ -95,7 +95,7 @@ def test_render_mcp_fills_placeholder(cfg, tmp_path):
     assert mod.render_mcp(str(src), "claudecode") == 0
     out = src.read_text()
     assert "${KSTACK_SPLICEDOCK_URL}" not in out
-    assert "https://s.example.invalid/mcp?profile=operator" in out
+    assert "profile=operator" not in out
     assert "https://s.example.invalid/mcp?profile=workspace" in out
 
 
