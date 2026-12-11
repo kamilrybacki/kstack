@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 
+from kstack_apply import safefs
+
 from . import HubError
 from .profile import HARNESSES, check_os
 
@@ -101,7 +103,7 @@ def _walk(repo, mapping, exclude):
     current = Path(repo)
     for part in PurePosixPath(mapping['root']).parts:
         current = current / part
-        if current.is_symlink():
+        if safefs.is_symlink(current):
             raise HubError('manifest root passes through a symlink')
     if not root.is_dir():
         raise HubError('manifest root is not a directory: ' + mapping['root'])
@@ -112,7 +114,7 @@ def _walk(repo, mapping, exclude):
             rel = rel_dir / name
             if _excluded(rel.parts, exclude):
                 dirnames.remove(name)
-            elif (Path(dirpath) / name).is_symlink():
+            elif safefs.is_symlink(Path(dirpath) / name):
                 raise HubError('symlink in source tree: ' + mapping['root'] + '/' + str(rel))
         if not mapping['recursive']:
             dirnames.clear()
@@ -121,7 +123,7 @@ def _walk(repo, mapping, exclude):
             if _excluded(rel.parts, exclude) or not fnmatch.fnmatchcase(name, mapping['pattern']):
                 continue
             path = Path(dirpath) / name
-            if path.is_symlink() or not path.is_file():
+            if safefs.is_symlink(path) or not path.is_file():
                 raise HubError('non-regular file in source tree: ' + mapping['root'] + '/' + str(rel))
             found.append(Mapping(f"{mapping['root']}/{rel}", f"{mapping['target']}/{rel}"))
     return found
