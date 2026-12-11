@@ -12,7 +12,7 @@ import tarfile
 
 import pytest
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
+import posix_marks
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,7 +23,8 @@ def client(tmp_path):
     home = tmp_path / 'home'
     home.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith('KSTACK_') and not k.startswith('SSH_')}
-    env.update(HOME=str(home), XDG_CONFIG_HOME=str(tmp_path / 'config'), XDG_STATE_HOME=str(tmp_path / 'state'))
+    # USERPROFILE is what Path.home() reads on Windows; HOME alone would point the child at the real profile.
+    env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(tmp_path / 'appdata'), XDG_CONFIG_HOME=str(tmp_path / 'config'), XDG_STATE_HOME=str(tmp_path / 'state'))
     key = tmp_path / 'key'
     subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True, env=env)
     allowed = tmp_path / 'allowed'
@@ -141,12 +142,14 @@ def test_adopts_identical_unmanaged_file_then_prunes_it(client):
     proc, result = client(bundle=archive([('payload', 'file', b'bundle')]), managed=desired, generation=1)
     assert proc.returncode == 0, result
     assert target.read_bytes() == b'bundle'
-    assert target.stat().st_mode & 0o777 == 0o600  # adopted without a write
+    if os.name != 'nt':  # Windows has no permission bits to prove the adoption left the file alone
+        assert target.stat().st_mode & 0o777 == 0o600  # adopted without a write
     proc, result = client(bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
     assert not target.exists()
 
 
+@posix_marks.SYMLINKS
 def test_does_not_adopt_identical_content_behind_symlink(client):
     real = client.home / 'real'
     real.write_bytes(b'bundle')
@@ -251,6 +254,7 @@ def test_adoption_command_lists_marker_and_codex_timeout(client, legacy_location
     assert len(json.loads((client.home / '.codex/hooks.json').read_text())['hooks']['Stop']) == 2
 
 
+@posix_marks.SYMLINKS
 def test_release_retention_symlink_and_candidates(client):
     candidate = client.home / '.local/bin/old'
     candidate.parent.mkdir(parents=True)
@@ -276,6 +280,7 @@ def test_release_retention_symlink_and_candidates(client):
     assert candidate.is_symlink() and unknown.is_symlink()
 
 
+@posix_marks.TAR_LINKS
 def test_internal_tar_links_extract_safely(client):
     bundle = archive([('dir/value', 'file', b'valid'), ('soft', tarfile.SYMTYPE, 'dir/value'), ('hard', tarfile.LNKTYPE, 'dir/value')])
     proc, result = client(bundle=bundle)
@@ -365,6 +370,7 @@ def test_status_subscription_preflight_and_no_state_write(client):
     assert not (client.tmp / 'apply').exists()
 
 
+@posix_marks.SYMLINKS
 def test_target_under_symlinked_parent_is_rejected(client):
     outside = client.tmp / 'outside'
     outside.mkdir()
@@ -425,6 +431,7 @@ def test_tar_rejects_windows_drive_and_stream_components(client, name):
     assert not (client.tmp / 'apply').exists()
 
 
+@posix_marks.SYMLINKS
 def test_recover_rejects_changed_parent_of_pruned_target(client):
     bundle, desired = managed_file(client, target='dir/tool')
     assert client(bundle=bundle, managed=desired)[0].returncode == 0
@@ -448,6 +455,7 @@ def test_wrong_signing_key(client):
     assert not (client.tmp / 'apply').exists()
 
 
+@posix_marks.FLOCK
 def test_lock_contention_json_output(client):
     import fcntl
     state = client.tmp / 'apply'
@@ -559,6 +567,7 @@ def test_exclusive_prune_keeps_directory_holding_a_managed_file(client):
     assert (root / 'sub' / 'keep').read_bytes() == b'hub bytes'
 
 
+@posix_marks.SYMLINKS
 def test_exclusive_prune_does_not_follow_symlink_to_outside_directory(client):
     root = client.home / EXCLUSIVE
     (root / 'nested').mkdir(parents=True)
@@ -587,7 +596,8 @@ def test_recover_recreates_pruned_directories_and_files(client):
     proc, result = client('recover', unsigned=True)
     assert proc.returncode == 0, result
     assert (root / 'empty' / 'deeper').is_dir()
-    assert (root / 'empty').stat().st_mode & 0o777 == 0o750
+    if os.name != 'nt':  # Windows does not store POSIX permission bits
+        assert (root / 'empty').stat().st_mode & 0o777 == 0o750
     assert (root / 'full' / 'stale').read_bytes() == b'stale bytes'
     assert not (root / 'keep').exists()
 

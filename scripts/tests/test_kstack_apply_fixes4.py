@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
+import posix_marks
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client  # noqa: F401  (client is a fixture)
 from test_kstack_apply_authoritative import managed, status
 from test_kstack_apply_fixes3 import config, header_for
-
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
 
 
 def journaled_but_unsettled(client, monkeypatch, content=b'one'):
@@ -53,6 +53,7 @@ def fail_first_directory_sync(monkeypatch):
 
 # --- H1: a visible journal record is committed; recover never undoes it ---------------------------------
 
+@posix_marks.DIR_FSYNC
 def test_recover_never_undoes_a_journaled_record_when_the_settle_sync_fails(client, monkeypatch):
     from kstack_apply import core, storage
     cfg = journaled_but_unsettled(client, monkeypatch)
@@ -102,6 +103,7 @@ def assert_untouched(outside):
     assert sorted(p.name for p in outside.iterdir()) == ['loose.txt', 'victim']
 
 
+@posix_marks.SYMLINKS
 def test_gc_does_not_follow_a_releases_directory_swapped_after_validation(client, monkeypatch):
     from kstack_apply import core
     cfg = settled_apply(client)
@@ -121,6 +123,7 @@ def test_gc_does_not_follow_a_releases_directory_swapped_after_validation(client
     assert_untouched(outside)
 
 
+@posix_marks.SYMLINKS
 def test_backup_prune_does_not_follow_a_backups_directory_swapped_after_validation(client, monkeypatch):
     from kstack_apply import core, storage
     cfg = settled_apply(client)
@@ -140,6 +143,7 @@ def test_backup_prune_does_not_follow_a_backups_directory_swapped_after_validati
     assert_untouched(outside)
 
 
+@posix_marks.SYMLINKS
 def test_pointer_update_does_not_follow_a_state_directory_swapped_after_validation(client, monkeypatch):
     from kstack_apply import storage
     cfg = settled_apply(client)
@@ -175,6 +179,7 @@ def test_status_reports_committed_fields_from_the_journal_and_the_pointer_apart(
     assert reply['publication_pending'] is False
 
 
+@posix_marks.DIR_FSYNC
 def test_status_flags_a_pending_publication_and_keeps_committed_fields_on_the_journal(client, monkeypatch):
     cfg = journaled_but_unsettled(client, monkeypatch)
     reply = status(client)[1]
@@ -184,6 +189,7 @@ def test_status_flags_a_pending_publication_and_keeps_committed_fields_on_the_jo
     assert reply['committed_generation'] == last['generation']
 
 
+@posix_marks.SYMLINKS
 def test_status_reports_a_pointer_that_disagrees_with_the_journal(client):
     cfg = settled_apply(client)
     pointer = cfg.state / 'current'
@@ -210,6 +216,7 @@ def test_journal_validation_rejects_relative_and_unnormalized_paths(client, reco
 
 # --- C2: the source is contained before the first lookup ---------------------------------------------------
 
+@posix_marks.SYMLINKS
 def test_release_referent_checks_containment_before_any_lookup(tmp_path, monkeypatch):
     from kstack_apply import core, safefs
     release = tmp_path / 'release'
@@ -241,6 +248,7 @@ def test_compare_files_stops_inside_the_read_loop_when_the_budget_runs_out(tmp_p
     assert core.compare_files(one, two, 1000, chunk=4)[0] == 'different'
 
 
+@posix_marks.MODES
 def test_compare_files_treats_a_mode_difference_as_different(tmp_path):
     from kstack_apply import core
     one, two = tmp_path / 'one', tmp_path / 'two'

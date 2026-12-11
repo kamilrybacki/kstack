@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
+import posix_marks
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client  # noqa: F401  (client is a fixture)
 from test_kstack_apply_authoritative import managed, status
 from test_kstack_apply_fixes3 import config
 import os
-
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
 
 
 def manifest_with(target, mode='file'):
@@ -55,6 +55,7 @@ def test_the_receiver_refuses_exclusive_roots_at_or_above_claude_skills(client, 
     assert skill.read_bytes() == b'splicedock'
 
 
+@posix_marks.SYMLINKS
 def test_a_legacy_inventory_entry_under_claude_skills_is_never_pruned_or_fatal(client):
     bundle = archive([('payload', 'file', b'one')])
     desired = managed(client, [('payload', 'tool')])
@@ -88,6 +89,7 @@ def exchange(request, monkeypatch):
     return request.param
 
 
+@posix_marks.RENAME_EXCHANGE
 def test_settle_finishes_on_the_directory_it_opened_when_the_state_path_is_swapped(client, monkeypatch, exchange):
     import os
     import stat
@@ -180,6 +182,7 @@ def test_an_archive_with_a_relative_symlink_parent_is_rejected(client):
     assert not (client.home / 'tool').exists()
 
 
+@posix_marks.SYMLINKS
 def test_a_parent_directory_that_is_a_symlink_on_disk_is_refused(client):
     outside = client.tmp / 'outside'
     outside.mkdir()
@@ -190,6 +193,7 @@ def test_a_parent_directory_that_is_a_symlink_on_disk_is_refused(client):
     assert not (outside / 'tool').exists()
 
 
+@posix_marks.SYMLINKS
 def test_a_managed_symlink_under_a_symlinked_parent_on_disk_is_refused(client):
     outside = client.tmp / 'outside'
     outside.mkdir()

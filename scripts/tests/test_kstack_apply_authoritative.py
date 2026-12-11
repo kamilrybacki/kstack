@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
+import posix_marks
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client, entry  # noqa: F401  (client is a fixture)
-
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks, modes or flock; Windows covered by test_kstack_apply_windows.py")
 
 
 def backups(client):
@@ -41,6 +41,7 @@ def test_drift_in_owned_file_is_overwritten_and_recoverable(client):
     assert b'manual edit' in backups(client)
 
 
+@posix_marks.SYMLINKS
 def test_exclusive_dir_prunes_extra_files_recursively_and_keeps_them_recoverable(client):
     root = client.home / '.local/share/kstack/alpha'
     (root / 'nested').mkdir(parents=True)
@@ -74,6 +75,7 @@ def test_exclusive_dir_leaves_harness_credentials_alone(client):
     assert (harness / 'sessions' / 'one').read_bytes() == b'history'
 
 
+@posix_marks.SYMLINKS
 def test_exclusive_dir_refuses_symlinked_directory(client):
     root = client.home / '.local/share/kstack/alpha'
     root.mkdir(parents=True)
@@ -169,6 +171,7 @@ def test_status_reports_drift_without_changing_anything(client):
     assert (root / 'keep').read_bytes() == b'edited' and (root / 'stray').exists()
 
 
+@posix_marks.MODES
 def test_status_reports_mode_drift(client):
     bundle = archive([('payload', 'file', b'x')])
     desired = managed(client, [('payload', 'tool')])
@@ -407,6 +410,7 @@ def test_exclusive_root_under_an_approved_install_root_is_accepted(client):
 
 
 @pytest.mark.parametrize('kind', ['files', 'symlinks'])
+@posix_marks.SYMLINKS
 def test_an_unowned_symlink_at_the_target_is_refused_for_both_mapping_kinds(client, kind):
     bundle = archive([('payload', 'file', b'hub bytes')])
     elsewhere = client.home / 'elsewhere'
@@ -421,6 +425,7 @@ def test_an_unowned_symlink_at_the_target_is_refused_for_both_mapping_kinds(clie
     assert elsewhere.read_bytes() == b'other'
 
 
+@posix_marks.SYMLINKS
 def test_a_directory_symlink_cannot_be_installed_under_an_exclusive_root(client):
     bundle = archive([('tree', b'5', ''), ('tree/inner', 'file', b'x')])
     root = client.home / '.local/share/kstack/alpha'
@@ -585,6 +590,7 @@ def test_missing_backup_bytes_give_a_protocol_error_without_mutation(client):
     assert not (client.tmp / 'apply' / 'pending.json').exists()
 
 
+@posix_marks.POINTER_SYMLINK
 def test_rollback_with_missing_backup_bytes_is_a_protocol_error_without_mutation(client):
     first = archive([('payload', 'file', b'version 1')])
     second = archive([('payload', 'file', b'version 2')])
@@ -608,6 +614,7 @@ def test_rollback_with_missing_backup_bytes_is_a_protocol_error_without_mutation
     assert not (state / 'pending.json').exists()
 
 
+@posix_marks.FIFO
 def test_a_fifo_in_the_cached_release_is_damage_and_never_stalls(client):
     import os
     import shutil
@@ -781,6 +788,7 @@ def swapped(tmp_path, *names):
     return decoy, target
 
 
+@posix_marks.SYMLINKS
 def test_exclusive_scan_refuses_a_swapped_ancestor(tmp_path):
     from kstack_apply import core
     from kstack_apply.protocol import ProtocolError
@@ -792,6 +800,7 @@ def test_exclusive_scan_refuses_a_swapped_ancestor(tmp_path):
         core.exclusive_extras(tmp_path / 'a' / 'root', set())
 
 
+@posix_marks.SYMLINKS
 def test_exclusive_membership_refuses_a_swapped_ancestor(tmp_path):
     from kstack_apply import core
     decoy, target = swapped(tmp_path, 'root')
@@ -801,6 +810,7 @@ def test_exclusive_membership_refuses_a_swapped_ancestor(tmp_path):
     assert core.exclusive_membership({'exclusive': [str(tmp_path / 'a' / 'root')]}) == {str(tmp_path / 'a' / 'root'): None}
 
 
+@posix_marks.SYMLINKS
 def test_drift_does_not_trust_a_file_behind_a_swapped_ancestor(client):
     from kstack_apply import core, storage
     import shutil
@@ -817,6 +827,7 @@ def test_drift_does_not_trust_a_file_behind_a_swapped_ancestor(client):
     assert str(client.home / 'dir' / 'tool') in found
 
 
+@posix_marks.SYMLINKS
 def test_tree_signature_refuses_a_swapped_root(tmp_path):
     from kstack_apply import core
     from kstack_apply.protocol import ProtocolError
@@ -828,6 +839,7 @@ def test_tree_signature_refuses_a_swapped_root(tmp_path):
         core.tree_signature(tmp_path / 'a' / 'release')
 
 
+@posix_marks.SYMLINKS
 def test_plan_reads_refuse_a_swapped_settings_ancestor(client, monkeypatch):
     from kstack_apply import core
     from kstack_apply.protocol import ProtocolError
@@ -848,6 +860,7 @@ def test_plan_reads_refuse_a_swapped_settings_ancestor(client, monkeypatch):
         core.build_plan(managed(client, []), cfg, members, bundle, {'files': [], 'symlinks': [], 'entries': {}})
 
 
+@posix_marks.SYMLINKS
 def test_plan_target_read_refuses_a_swapped_ancestor(client, monkeypatch):
     from kstack_apply import core
     from kstack_apply.protocol import ProtocolError
@@ -864,6 +877,7 @@ def test_plan_target_read_refuses_a_swapped_ancestor(client, monkeypatch):
                         {'files': [], 'symlinks': [], 'entries': {}})
 
 
+@posix_marks.SYMLINKS
 def test_backup_read_during_restore_refuses_a_swapped_ancestor(client):
     from kstack_apply import core
     from kstack_apply.protocol import ProtocolError
@@ -878,6 +892,7 @@ def test_backup_read_during_restore_refuses_a_swapped_ancestor(client):
         core.restore_operation(cfg, client.home / 'tool', before)
 
 
+@posix_marks.SYMLINKS
 def test_storage_restore_and_fingerprint_refuse_a_swapped_backup_ancestor(client):
     from kstack_apply import storage
     from kstack_apply.protocol import ProtocolError
@@ -896,6 +911,7 @@ def test_storage_restore_and_fingerprint_refuse_a_swapped_backup_ancestor(client
 
 
 @pytest.mark.parametrize('name', ['read_json', 'generation', 'journal_records', 'last_record', 'read_pointer'])
+@posix_marks.SYMLINKS
 def test_state_reads_refuse_a_swapped_state_ancestor(tmp_path, name):
     from kstack_apply import storage
     from kstack_apply.protocol import ProtocolError
