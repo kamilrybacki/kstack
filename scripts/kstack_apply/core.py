@@ -432,6 +432,23 @@ class BudgetExceeded(ProtocolError):
     """A bounded scan ran out of its shared entry or byte budget."""
 
 
+def merges_by_key(operations, windows):
+    """Index the freshly planned merge operations by comparison key (case-folded on Windows)."""
+    pkey = path_key(windows)
+    return {pkey(str(item['path'])): item for item in operations if item['action'] == 'merge'}
+
+
+def take_merge(fresh_merges, path, windows):
+    """Remove and return the fresh merge for `path`, however the journal spelled its case; None if absent."""
+    return fresh_merges.pop(path_key(windows)(str(path)), None)
+
+
+def find_op(ops, path, windows):
+    """The journalled operation for `path`, matched on the comparison key; None if absent."""
+    pkey = path_key(windows)
+    return next((item for item in ops if pkey(str(item['path'])) == pkey(str(path))), None)
+
+
 def exclusive_extras(root, keep, limit=10000, budget=None, *, windows=False):
     """Regular files and links under root that are not in keep. Never follows links.
 
@@ -1173,14 +1190,13 @@ def execute(header, bundle, cfg, result):
                 and recovered.get('id') != record['id']):
             # Restore the actual before-state, including user edits preceding that apply.
             cfg_windows = getattr(cfg, 'windows', windows)
-            pkey = path_key(cfg_windows)
-            fresh_merges = {pkey(str(item['path'])): item for item in operations if item['action'] == 'merge'}
+            fresh_merges = merges_by_key(operations, cfg_windows)
             operations, pruned = [], []
             for operation in record['ops']:
                 path = Path(operation['path'])
                 if cfg.state == path or cfg.state in path.parents:
                     continue
-                fresh_merge = fresh_merges.pop(pkey(str(path)), None)
+                fresh_merge = take_merge(fresh_merges, path, cfg_windows)
                 before = operation['before']
                 if not storage.matches(path, operation['after'], allow_dir=operation.get('action') in ('rmdir', 'mkdir')):
                     if path in (cfg.paths[key] for key in SUPPORTED):
@@ -1191,7 +1207,7 @@ def execute(header, bundle, cfg, result):
                 operations.append(restore_operation(cfg, path, before, operation.get('action')))
             operations.extend(fresh_merges.values())
             # Inventory must describe restored ownership, including adopted legacy hooks.
-            inv_op = next((item for item in record['ops'] if pkey(item['path']) == pkey(str(cfg.state / 'inventory.json'))), None)
+            inv_op = find_op(record['ops'], cfg.state / 'inventory.json', cfg_windows)
             if inv_op and inv_op['before']['kind'] == 'file':
                 next_inventory = json.loads(safefs.read_text(cfg.state / inv_op['before']['backup']))
             # Files added under a restored exclusive root since that apply are not in the before-state: remove them.

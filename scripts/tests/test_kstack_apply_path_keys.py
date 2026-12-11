@@ -84,3 +84,41 @@ def test_candidates_skip_owned_paths_in_any_case_on_windows(tmp_path):
 def test_path_key_is_identity_on_posix_and_folds_case_and_separators_on_windows():
     assert core.path_key(False)('/Home/Example/Tool') == '/Home/Example/Tool'
     assert core.path_key(True)('C:/Users/Example/Tool') == core.path_key(True)('c:\\users\\example\\TOOL')
+
+
+# The rollback block pairs the journal record's operations with freshly planned merges and finds the inventory
+# operation by comparison key. The journal may spell a path in another case than the plan does.
+
+def _merges(home):
+    return [{'action': 'merge', 'path': home / '.Claude' / 'Settings.json'},
+            {'action': 'write', 'path': home / 'tool'}]
+
+
+def test_rollback_merge_matches_a_journal_path_in_another_case_on_windows(tmp_path):
+    home = _home(tmp_path)
+    fresh = core.merges_by_key(_merges(home), True)
+    assert list(fresh) == [core.path_key(True)(str(home / '.claude' / 'settings.json'))], 'only merges are indexed'
+    taken = core.take_merge(fresh, home / '.claude' / 'settings.json', True)
+    assert taken is not None and taken['path'] == home / '.Claude' / 'Settings.json'
+    assert fresh == {}, 'a matched merge is consumed so it is not appended a second time'
+
+
+def test_rollback_merge_does_not_match_a_journal_path_in_another_case_on_posix(tmp_path):
+    home = _home(tmp_path)
+    fresh = core.merges_by_key(_merges(home), False)
+    assert core.take_merge(fresh, home / '.claude' / 'settings.json', False) is None
+    assert len(fresh) == 1, 'the differently spelled merge stays pending'
+    assert core.take_merge(fresh, home / '.Claude' / 'Settings.json', False) is not None
+
+
+def test_rollback_inventory_operation_is_found_in_another_case_on_windows(tmp_path):
+    state = tmp_path / 'State'
+    ops = [{'path': str(state / 'generation')}, {'path': str(tmp_path / 'state' / 'INVENTORY.json'), 'marker': 1}]
+    assert core.find_op(ops, state / 'inventory.json', True) is ops[1]
+    assert core.find_op(ops, state / 'inventory.json', False) is None
+
+
+def test_rollback_inventory_operation_is_found_with_mixed_separators_on_windows():
+    ops = [{'path': 'C:\\Users\\Example\\State\\inventory.json'}]
+    assert core.find_op(ops, 'c:/users/example/state/INVENTORY.json', True) is ops[0]
+    assert core.find_op(ops, 'c:/users/example/state/INVENTORY.json', False) is None
