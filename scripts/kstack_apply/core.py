@@ -947,24 +947,40 @@ def plugins_status(cfg, committed, windows):
     return {'plugins_drift': plugin_sync.pending_drift(plan), 'plugins_execute': plugins['execute']}
 
 
-def keys_report(cfg, settings):
-    """Which allowlisted settings keys an apply would replace, and which hook commands it would drop."""
+def keys_report(cfg, desired):
+    """Which allowlisted settings keys an apply would change, and which hook commands it would drop.
+
+    Computed on the same text an apply writes: whole keys replaced first, then the registry entries merged
+    in, so a converged host reports nothing and a registry hook is never listed as removed."""
     report = {}
-    for harness, item in settings.items():
+    previous = inventory(cfg)['entries']
+    for harness, item in desired.get('settings', {}).items():
         if item['mode'] != 'keys':
             continue
         try:
             source = safefs.read_bytes(cfg.paths[harness]).decode('utf-8')
         except FileNotFoundError:
             source = '{}'
-        _, replaced, removed = apply_keys(source, item['keys'])
+        keys = item['keys']
+        commands = set() if 'hooks' in keys else set(previous.get(harness, []))
+        base = apply_keys(source, keys)[0]
+        after = merge_settings(base, desired['entries'].get(harness, []), commands, harness, windows=os.name == 'nt')[0]
+        before_root, after_root = parse_json(source), parse_json(after)
+        replaced = [key for key in sorted(keys) if _node_value(before_root, key) != _node_value(after_root, key)]
+        removed = sorted(set(hook_commands(_node_value(before_root, 'hooks')))
+                         - set(hook_commands(_node_value(after_root, 'hooks')))) if 'hooks' in keys else []
         report[harness] = {'replaced_keys': replaced, 'hooks_removed': removed}
     return report
 
 
+def _node_value(root, key):
+    node = root.get(key)
+    return None if node is None else node.value
+
+
 def plan_report(cfg, desired, operations, merged, pruned):
     """The read-only ``plan`` result: plugin steps with argv, settings keys, and file operations."""
-    report = {'settings': keys_report(cfg, desired.get('settings', {})),
+    report = {'settings': keys_report(cfg, desired),
               'files': {'written': sorted(str(item['path']) for item in operations if item['action'] in ('write', 'symlink')),
                         'merged': merged, 'pruned': pruned}}
     plugins = desired.get('plugins')

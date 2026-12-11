@@ -201,6 +201,21 @@ def test_plan_op_reports_settings_and_removed_hooks_without_writing(client):
     assert settings_file(client).read_bytes() == before
 
 
+def test_plan_applies_registry_entries_so_a_converged_host_reports_nothing(client):
+    seed_settings(client)
+    managed = desired(settings={'claude': {'mode': 'keys', 'keys': KEYS}})
+    managed['entries'] = {'claude': [entry('registry-one', program='registry-tool')]}
+    proc, result = client('plan', managed=managed)
+    assert proc.returncode == 0, result
+    first = result['plan']['settings']['claude']
+    assert first['hooks_removed'] == ['old-hook']  # the registry hook is never listed as removed
+    proc, result = client(managed=managed)
+    assert proc.returncode == 0, result
+    proc, result = client('plan', managed=managed, generation=2)
+    assert proc.returncode == 0, result
+    assert result['plan']['settings']['claude'] == {'replaced_keys': [], 'hooks_removed': []}
+
+
 @pytest.mark.parametrize('settings', [
     {'claude': {'mode': 'keys', 'keys': {'permissions': {}}}},
     {'claude': {'mode': 'keys', 'keys': {}}},
