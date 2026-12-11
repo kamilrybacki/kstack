@@ -27,7 +27,7 @@ import kstack_env
 def no_symlink_ancestors(path, *, include_leaf=False):
     path = Path(path)
     for component in ((path,) if include_leaf else ()) + tuple(path.parents):
-        if component.is_symlink():
+        if safefs.is_symlink(component):
             raise ProtocolError('symlinked install or state ancestor')
         if component.exists() and not component.is_dir() and component != path:
             raise ProtocolError('non-directory install ancestor')
@@ -72,7 +72,7 @@ class Config:
             no_symlink_ancestors(path, include_leaf=True)
         config = self.config_home / 'kstack/env'
         no_symlink_ancestors(config)
-        if config.is_symlink():
+        if safefs.is_symlink(config):
             raise ProtocolError('symlinked config file')
         values = kstack_env.load_file(config)
         def get(name, default=None):
@@ -174,7 +174,7 @@ def legacy_commands(cfg):
     for root in {cfg.home / '.local/state', cfg.state_home}:
         path = root / MARKER / 'managed.json'
         no_symlink_ancestors(path)
-        if path.is_symlink():
+        if safefs.is_symlink(path):
             raise ProtocolError('symlinked legacy inventory')
         value = storage.read_json(path, {})
         if not isinstance(value, dict):
@@ -440,7 +440,7 @@ def exclusive_extras(root, keep, limit=10000, budget=None, *, windows=False):
     info = safefs.lstat(root)
     if info is None:
         return []
-    if stat.S_ISLNK(info.st_mode):
+    if safefs.is_link_info(info):
         raise ProtocolError('symlinked exclusive directory')
     if not stat.S_ISDIR(info.st_mode):
         raise ProtocolError('exclusive target is not a directory')
@@ -474,7 +474,7 @@ def exclusive_empty_dirs(root, deleted, wanted, limit=10000, *, windows=False):
     lies under it. Links are leaves (lstat only), so a link to a directory is never followed.
     """
     info = safefs.lstat(root)
-    if info is None or not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+    if info is None or not stat.S_ISDIR(info.st_mode) or safefs.is_link_info(info):
         return []
     key = path_key(windows)
     gone = {key(str(path)) for path in deleted}
@@ -624,7 +624,7 @@ def release_referent(release, source, hops=16):
         info = safefs.lstat(current)
         if info is None:
             return None
-        if not stat.S_ISLNK(info.st_mode):
+        if not safefs.is_link_info(info):
             return current
         current = Path(os.path.normpath(current.parent / safefs.readlink(current)))
     return None
@@ -1078,7 +1078,7 @@ def execute(header, bundle, cfg, result):
     # Reject corrupt/symlinked local metadata before following any local pointers.
     for name in ('inventory.json', 'generation', 'pending.json', 'journal.jsonl', 'active', 'last-good', 'staged', 'recovered.json', 'releases', 'manifests', 'backups', ATTEMPT_FILE):
         no_symlink_ancestors(cfg.state / name)
-        if (cfg.state / name).is_symlink():
+        if safefs.is_symlink(cfg.state / name):
             raise ProtocolError('symlinked receiver metadata')
     old = inventory(cfg)
     current_generation = storage.generation(cfg.state)
@@ -1153,7 +1153,7 @@ def execute(header, bundle, cfg, result):
         return
     digest = header['digest']
     release = cfg.state / 'releases' / storage.release_name(digest)
-    if release.is_symlink():
+    if safefs.is_symlink(release):
         raise ProtocolError('symlinked release')
     # Rollback reuses locally retained content and the original signed managed manifest.
     if op == 'rollback':

@@ -24,6 +24,26 @@ _DIRECTORY = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLL
 _LEAF = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
          | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_BINARY', 0))
 MAX_DEPTH = 64
+# Windows reparse tags with this bit are "name surrogates": the entry stands in for another path
+# (symlinks 0xA000000C and junctions 0xA0000003). Placeholder tags such as OneDrive's 0x9000001A
+# and app-execution aliases 0x8000001B are not, and stay ordinary files and directories.
+NAME_SURROGATE = 0x20000000
+
+
+def is_link_info(info):
+    """Whether an lstat result is a symlink or, on Windows, a junction or other name-surrogate reparse point.
+
+    os.lstat reports a junction as a plain directory, so S_ISLNK alone misses it.
+    """
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & NAME_SURROGATE)
+
+
+def is_symlink(path):
+    """Drop-in for the pathlib symlink test that also sees junctions. Missing paths and unreadable names are not links."""
+    try:
+        return is_link_info(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def ancestor_error(exc):
@@ -111,7 +131,7 @@ def kind(path):
     info = lstat(path)
     if info is None:
         return 'missing'
-    if stat.S_ISLNK(info.st_mode):
+    if is_link_info(info):
         return 'link'
     if stat.S_ISDIR(info.st_mode):
         return 'dir'
@@ -184,12 +204,13 @@ class Entry(NamedTuple):
     mode: int
     fd: int | None
     path: Path
+    reparse_tag: int = 0
 
     def is_dir(self):
-        return stat.S_ISDIR(self.mode)
+        return stat.S_ISDIR(self.mode) and not self.is_link()
 
     def is_link(self):
-        return stat.S_ISLNK(self.mode)
+        return stat.S_ISLNK(self.mode) or bool(self.reparse_tag & NAME_SURROGATE)
 
     def is_file(self):
         return stat.S_ISREG(self.mode)
@@ -227,8 +248,9 @@ def _walk(fd, directory, prefix, depth):
             info = entry.stat(follow_symlinks=False)
             relative = prefix + entry.name
             path = directory / entry.name
-            yield Entry(relative, entry.name, info.st_mode, fd, path)
-            if stat.S_ISDIR(info.st_mode):
+            link = is_link_info(info)
+            yield Entry(relative, entry.name, info.st_mode, fd, path, getattr(info, 'st_reparse_tag', 0))
+            if stat.S_ISDIR(info.st_mode) and not link:
                 if fd is None:
                     yield from _walk(None, path, relative + '/', depth + 1)
                 else:
@@ -290,7 +312,7 @@ def unlink_leaf(path):
     """
     if not NOFOLLOW:
         target = Path(path)
-        if target.is_dir() and not target.is_symlink():
+        if target.is_dir() and not is_symlink(target):
             return False
         fsretry.unlink(target, missing_ok=True)
         return True
@@ -316,7 +338,7 @@ def remove_tree(path):
     """Delete a leaf (recursively for a directory) reached without following links. A missing leaf is fine."""
     if not NOFOLLOW:
         target = Path(path)
-        if target.is_symlink() or not target.is_dir():
+        if is_symlink(target) or not target.is_dir():
             fsretry.unlink(target, missing_ok=True)
         else:
             import shutil
@@ -368,7 +390,7 @@ def survey(path, size_limit, prefix_limit):
             info = lstat_leaf(fd, name)
             if info is None:
                 continue
-            if stat.S_ISLNK(info.st_mode):
+            if is_link_info(info):
                 target = os.readlink(name, dir_fd=fd)
                 dangling = lstat_leaf_follow(fd, name) is None
                 found.append((name, 'link', (target, dangling)))
@@ -391,7 +413,7 @@ def lstat_leaf_follow(fd, name):
 
 
 def _survey_path(path, name, size_limit, prefix_limit):
-    if path.is_symlink():
+    if is_symlink(path):
         return (name, 'link', (os.readlink(path), not path.exists()))
     if path.is_file() and path.stat().st_size <= size_limit:
         with path.open('rb') as stream:

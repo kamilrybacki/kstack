@@ -110,7 +110,7 @@ def read_pointer(path, *, windows=None):
     windows = os.name == 'nt' if windows is None else windows
     try:
         if windows:
-            if Path(path).is_symlink():
+            if safefs.is_symlink(Path(path)):
                 raise ProtocolError('invalid Windows current pointer')
             digest = safefs.read_text(path).strip()
             if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
@@ -271,7 +271,7 @@ def fingerprint(path, *, allow_dir=False):
                 info = lstat_leaf(fd, name)
                 if info is None:
                     return {'kind': 'missing'}
-                if stat.S_ISLNK(info.st_mode):
+                if safefs.is_link_info(info):
                     return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
                 if allow_dir and stat.S_ISDIR(info.st_mode):
                     return {'kind': 'dir', 'mode': stat.S_IMODE(info.st_mode)}
@@ -281,7 +281,7 @@ def fingerprint(path, *, allow_dir=False):
                 return {'kind': 'file', 'digest': hashlib.sha256(data).hexdigest(), 'mode': mode}
         except FileNotFoundError:
             return {'kind': 'missing'}
-    if path.is_symlink():
+    if safefs.is_symlink(path):
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
         return {'kind': 'missing'}
@@ -331,7 +331,7 @@ def snapshot(path, state, backup_dir, index, *, allow_dir=False):
                 info = lstat_leaf(fd, name)
                 if info is None:
                     return {'kind': 'missing'}
-                if stat.S_ISLNK(info.st_mode):
+                if safefs.is_link_info(info):
                     return {'kind': 'symlink', 'target': os.readlink(name, dir_fd=fd)}
                 if not stat.S_ISREG(info.st_mode):
                     raise ProtocolError('refusing to replace non-file target')
@@ -341,7 +341,7 @@ def snapshot(path, state, backup_dir, index, *, allow_dir=False):
         backup = backup_dir / str(index)
         atomic_write(backup, data, mode=0o600)
         return {'kind': 'file', 'backup': str(backup.relative_to(state)), 'mode': mode}
-    if path.is_symlink():
+    if safefs.is_symlink(path):
         return {'kind': 'symlink', 'target': os.readlink(path)}
     if not path.exists():
         return {'kind': 'missing'}
@@ -366,7 +366,7 @@ def make_dir(path, mode):
                 os.close(child)
             os.fsync(fd)
         return
-    if path.is_symlink():
+    if safefs.is_symlink(path):
         raise ProtocolError('refusing symlinked directory target')
     path.mkdir(mode=mode, parents=True, exist_ok=True)
     path.chmod(_mode_for_chmod(mode))
@@ -388,7 +388,7 @@ def remove_dir(path):
         except FileNotFoundError:
             pass
         return
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
+    if safefs.is_symlink(path) or (path.exists() and not path.is_dir()):
         raise ProtocolError('refusing to remove non-directory as directory')
     with contextlib.suppress(FileNotFoundError):
         fsretry.rmdir(path)
@@ -564,7 +564,7 @@ def undo_record(state, record, *, windows=None):
     for operation in record['ops']:
         path = Path(operation['path'])
         for parent in path.parents:
-            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            if safefs.is_symlink(parent) or (parent.exists() and not parent.is_dir()):
                 raise ProtocolError('recover conflict: target ancestor changed')
         saved = operation['before']
         if saved['kind'] == 'file':
@@ -572,7 +572,7 @@ def undo_record(state, record, *, windows=None):
             if backup.is_absolute() or '..' in backup.parts or not backup.parts or backup.parts[0] != 'backups':
                 raise ProtocolError('invalid recovery backup path')
             candidate = Path(state) / backup
-            if candidate.is_symlink() or any(parent.is_symlink() for parent in candidate.parents):
+            if safefs.is_symlink(candidate) or any(safefs.is_symlink(parent) for parent in candidate.parents):
                 raise ProtocolError('symlinked recovery backup')
         before = before_fingerprint(operation['before'], state)
         current = fingerprint(operation['path'], allow_dir=operation.get('action') in ('rmdir', 'mkdir'))
