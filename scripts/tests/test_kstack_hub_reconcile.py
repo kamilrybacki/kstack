@@ -646,13 +646,19 @@ def test_plugins_flag_off_reports_drift_but_never_pushes_again(lab):
     assert len(lab.calls()) == pushes + 1  # the status preflight only
 
 
-def test_plugins_flag_on_treats_plugin_drift_as_out_of_sync(lab):
+def test_plugins_failed_is_not_a_healthy_status():
+    from kstack_hub import reconcile as hubreconcile
+    assert 'plugins_failed' not in hubreconcile.HEALTHY_STATUSES
+    assert 'plugins_failed' not in hubreconcile.OK_STATUSES
+
+
+def test_applied_with_failed_plugin_steps_reports_plugins_failed_from_the_post_apply_drift(lab):
     _plugin_lab(lab, plugins=True)
     first = lab.reconcile()[1]['main-host']
-    assert first['status'] == 'applied'
-    second = lab.reconcile()[1]['main-host']
-    assert second['status'] == 'applied' and second['generation'] > first['generation']
-    assert second['plugins_drift'], second
+    assert first['status'] == 'plugins_failed', first
+    assert any(item['kind'] == 'cli_missing' for item in first['plugins_drift']), first
+    # the files did land: the file-level result is recorded as applied
+    assert lab.store.get('main-host')['applied']['generation'] == first['generation']
 
 
 def test_plugins_flag_changes_the_pushed_identity(lab):
@@ -660,7 +666,8 @@ def test_plugins_flag_changes_the_pushed_identity(lab):
     assert lab.reconcile()[1]['main-host']['status'] == 'applied'
     off = lab.store.get('main-host')['target']['identity']
     lab.store.set_subscription('main-host', ['claude', 'pi'], plugins=True)
-    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    # the receiver has no claude CLI, so the file push lands and the plugin run fails
+    assert lab.reconcile()[1]['main-host']['status'] == 'plugins_failed'
     assert lab.store.get('main-host')['target']['identity'] != off
 
 

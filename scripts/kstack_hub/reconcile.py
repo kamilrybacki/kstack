@@ -96,6 +96,23 @@ def _plugins_drift(reply):
     return items[:MAX_DRIFT]
 
 
+INFO_PLUGIN_KINDS = ('version_differs',)
+
+
+def _blocking(plugin_drift):
+    """Plugin drift that keeps a host out of sync; info kinds (a pinned-latest version) are only reported."""
+    return [item for item in plugin_drift if item['kind'] not in INFO_PLUGIN_KINDS]
+
+
+def _post_apply_plugins(reply, fallback):
+    """The plugin drift the receiver measured after its run (`applied.plugins.drift`), else ``fallback``."""
+    applied = reply.get('applied') if isinstance(reply, dict) else None
+    plugins = applied.get('plugins') if isinstance(applied, dict) else None
+    if not isinstance(plugins, dict) or not isinstance(plugins.get('drift'), list):
+        return fallback, False
+    return _plugins_drift({'plugins_drift': plugins['drift']}), True
+
+
 def _with_drift(outcome, drift, plugins_drift=None):
     outcome = {**outcome, 'drift': drift} if drift else outcome
     return {**outcome, 'plugins_drift': plugins_drift} if plugins_drift else outcome
@@ -150,8 +167,10 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     verdict = classify(result, host_id, generation, digest)
     if verdict == 'applied':
         store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
-        return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
-                            'fingerprint': fingerprint}, drift, plugin_drift)
+        after, measured = _post_apply_plugins(result.reply, plugin_drift)
+        failed = plugins and measured and _blocking(after)
+        return _with_drift({'status': 'plugins_failed' if failed else 'applied', 'generation': generation,
+                            'digest': digest, 'fingerprint': fingerprint}, drift, after)
     if verdict == 'rejected':
         code = _error_code(result.reply)
         return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply), drift, plugin_drift)
