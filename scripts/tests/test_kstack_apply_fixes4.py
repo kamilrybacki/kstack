@@ -179,7 +179,6 @@ def test_status_reports_committed_fields_from_the_journal_and_the_pointer_apart(
     assert reply['publication_pending'] is False
 
 
-@posix_marks.DIR_FSYNC
 def test_status_flags_a_pending_publication_and_keeps_committed_fields_on_the_journal(client, monkeypatch):
     cfg = journaled_but_unsettled(client, monkeypatch)
     reply = status(client)[1]

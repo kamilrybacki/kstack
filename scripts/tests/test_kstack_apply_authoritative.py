@@ -457,6 +457,7 @@ def test_status_reports_a_missing_active_release_or_manifest_as_unhealthy(client
     assert status(client)[1]['drift'] != []
 
 
+@posix_marks.RENAME_EXCHANGE
 def test_a_same_digest_apply_repairs_a_modified_cached_release(client):
     bundle = archive([('payload', 'file', b'hub bytes')])
     desired = managed(client, [('payload', 'tool')])
@@ -590,7 +591,6 @@ def test_missing_backup_bytes_give_a_protocol_error_without_mutation(client):
     assert not (client.tmp / 'apply' / 'pending.json').exists()
 
 
-@posix_marks.POINTER_SYMLINK
 def test_rollback_with_missing_backup_bytes_is_a_protocol_error_without_mutation(client):
     first = archive([('payload', 'file', b'version 1')])
     second = archive([('payload', 'file', b'version 2')])
@@ -603,7 +603,8 @@ def test_rollback_with_missing_backup_bytes_is_a_protocol_error_without_mutation
 
     def snapshot():
         files = {name: (state / name).read_bytes() if (state / name).exists() else None for name in watched}
-        return files, os.readlink(state / 'current')
+        from kstack_apply import storage
+        return files, storage.read_pointer(state / 'current')
     before = snapshot()
     home = (client.home / 'tool').read_bytes()
     proc, result = client('rollback', bundle=first, managed=desired, generation=3)
@@ -643,6 +644,7 @@ def _release_pair(tmp_path):
     return releases, releases / 'sha256-aa', temporary
 
 
+@posix_marks.RENAME_EXCHANGE
 def test_cache_repair_exchanges_atomically_and_survives_an_interruption(tmp_path, monkeypatch):
     import shutil
     from kstack_apply import core

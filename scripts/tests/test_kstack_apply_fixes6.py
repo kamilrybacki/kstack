@@ -89,7 +89,8 @@ def exchange(request, monkeypatch):
     return request.param
 
 
-@posix_marks.RENAME_EXCHANGE
+@posix_marks.SYMLINKS
+@posix_marks.DIR_FSYNC
 def test_settle_finishes_on_the_directory_it_opened_when_the_state_path_is_swapped(client, monkeypatch, exchange):
     import os
     import stat

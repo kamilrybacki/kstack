@@ -5,6 +5,7 @@ test_kstack_apply_windows.py, test_kstack_apply_windows_core.py and test_kstack_
 which run on every OS.
 """
 import os
+import sys
 
 import pytest
 
@@ -27,11 +28,8 @@ DIR_FSYNC = pytest.mark.skipif(
     IS_WINDOWS,
     reason='directory fsync is a POSIX durability step; Windows cannot open a directory for sync')
 RENAME_EXCHANGE = pytest.mark.skipif(
-    IS_WINDOWS,
-    reason='release cache repair needs renameat2 RENAME_EXCHANGE (Linux); Windows refuses the repair')
+    sys.platform != 'linux',
+    reason='release cache repair needs renameat2 RENAME_EXCHANGE (Linux only); other platforms refuse the repair')
 TAR_LINKS = pytest.mark.skipif(
     IS_WINDOWS,
     reason='Windows receivers refuse tar links, so extracting them safely is POSIX-only')
-POINTER_SYMLINK = pytest.mark.skipif(
-    IS_WINDOWS,
-    reason='reads the state "current" pointer with os.readlink; Windows stores the pointer as a file, covered by test_kstack_apply_windows.py')

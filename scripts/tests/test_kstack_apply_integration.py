@@ -334,7 +334,9 @@ def test_unsigned_local_recover_and_monotonic_generation(client):
     assert proc.returncode == 0, result
     assert (client.home / 'tool').read_bytes() == b'local edit'
     assert result['generation'] == 2
-    assert (client.tmp / 'apply/current/payload').read_bytes() == b'first'
+    from kstack_apply import storage
+    current = storage.read_pointer(client.tmp / 'apply' / 'current')
+    assert (client.tmp / 'apply' / 'releases' / storage.release_name(current) / 'payload').read_bytes() == b'first'
     # Recover is idempotent and doesn't undo another historical apply.
     assert client('recover', unsigned=True)[0].returncode == 0
     assert (client.home / 'tool').read_bytes() == b'local edit'

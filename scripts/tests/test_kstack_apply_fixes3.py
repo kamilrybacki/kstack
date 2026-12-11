@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import posix_marks
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_kstack_apply_integration import archive, client  # noqa: F401  (client is a fixture)
 from test_kstack_apply_authoritative import managed, status
@@ -115,7 +116,7 @@ def test_unsupported_exchange_refuses_the_repair_and_keeps_the_old_release(tmp_p
     assert not list(releases.glob('.stale-*'))
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='release cache repair needs renameat2 RENAME_EXCHANGE (Linux); Windows refuses the repair')
+@posix_marks.RENAME_EXCHANGE
 def test_a_failed_publish_through_the_receiver_leaves_a_healthy_host(client, monkeypatch):
     from kstack_apply import core
     first = archive([('payload', 'file', b'one')])
