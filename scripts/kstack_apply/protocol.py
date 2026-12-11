@@ -69,7 +69,7 @@ def decode(stream):
 def check_header(header, bundle, host):
     if type(header.get('v')) is not int or header['v'] != 1:
         raise ProtocolError('unsupported version')
-    if header.get('op') not in ('apply', 'status', 'rollback', 'recover'):
+    if header.get('op') not in ('apply', 'status', 'rollback', 'recover', 'plan', 'converge'):
         raise ProtocolError('unsupported operation')
     if not isinstance(host, str) or not host or header.get('host') != host:
         raise ProtocolError('host mismatch')

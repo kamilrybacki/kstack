@@ -28,6 +28,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import kstack_env  # noqa: E402
+
 CLAUDE_CODEX_EVENT_MAP = {
     "prompt_submit": "UserPromptSubmit",
     "stop": "Stop",
@@ -411,18 +414,23 @@ def main() -> int:
 
     results: list[tuple[bool, str]] = []
 
-    c_changed, c_msg, c_cmds = sync_claude_or_codex(
-        harness="claude",
-        target_path=home / ".claude" / "settings.json",
-        hooks=hooks,
-        previously_managed_cmds=set(prev_state.get("claude", [])),
-        home=home,
-        timeout_multiplier=1,
-        remove=args.remove,
-        dry_run=dry,
-    )
-    results.append((c_changed, c_msg))
-    next_state["claude"] = c_cmds
+    if kstack_env.hub_is_writer():
+        # kstack-apply owns the settings hooks key (registry entries arrive as managed entries).
+        results.append((False, "claude: hub is the writer, settings.json hooks left to kstack-apply"))
+        next_state["claude"] = prev_state.get("claude", [])
+    else:
+        c_changed, c_msg, c_cmds = sync_claude_or_codex(
+            harness="claude",
+            target_path=home / ".claude" / "settings.json",
+            hooks=hooks,
+            previously_managed_cmds=set(prev_state.get("claude", [])),
+            home=home,
+            timeout_multiplier=1,
+            remove=args.remove,
+            dry_run=dry,
+        )
+        results.append((c_changed, c_msg))
+        next_state["claude"] = c_cmds
 
     x_changed, x_msg, x_cmds = sync_claude_or_codex(
         harness="codex",

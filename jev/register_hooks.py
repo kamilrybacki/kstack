@@ -2,6 +2,9 @@
 
 Writes a timestamped backup next to each file before changing it.
 Usage: register_hooks.py [--dry-run] [--remove]
+
+With KSTACK_PLUGINS_WRITER=hub the Claude target is skipped: kstack-apply owns the
+settings hooks key (the jev-bridge entries ship in claude-home/settings.json).
 """
 
 from __future__ import annotations
@@ -11,6 +14,9 @@ import shutil
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "lib"))
+import kstack_env  # noqa: E402
 
 MARKERS = ("jev-bridge", "jev-gate")
 GATE = Path.home() / ".local" / "bin" / "jev-bridge"
@@ -84,6 +90,9 @@ def main(argv: list[str]) -> int:
     dry_run, remove = "--dry-run" in argv, "--remove" in argv
     for harness, cfg in TARGETS.items():
         path = cfg["path"]
+        if harness == "claude" and kstack_env.hub_is_writer():
+            print("claude: hub is the writer, settings.json hooks left to kstack-apply")
+            continue
         if not path.parent.is_dir():
             print(f"{harness}: {path.parent} missing, skipped")
             continue

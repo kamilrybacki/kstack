@@ -17,6 +17,8 @@ OK_STATUSES = ('applied', 'in_sync')
 # An offline host stays healthy until its last contact is older than ctx['offline_after'] seconds.
 HEALTHY_STATUSES = OK_STATUSES + ('offline',)
 DEFAULT_OFFLINE_AFTER = 7 * 24 * 3600
+# After a plugin step failed, the same bundle is not pushed again until this many seconds have passed.
+DEFAULT_PLUGINS_BACKOFF = 6 * 3600
 
 
 class HostError(HubError):
@@ -84,8 +86,38 @@ def _drift(reply):
     return [path for path in drift if isinstance(path, str) and path][:MAX_DRIFT]
 
 
-def _with_drift(outcome, drift):
-    return {**outcome, 'drift': drift} if drift else outcome
+def _plugins_drift(reply):
+    drift = reply.get('plugins_drift')
+    if not isinstance(drift, list):
+        return []
+    items = []
+    for item in drift:
+        if isinstance(item, dict) and isinstance(item.get('harness'), str) and isinstance(item.get('kind'), str):
+            items.append({key: str(item[key])[:200] for key in ('harness', 'kind', 'target', 'action', 'detail')
+                          if isinstance(item.get(key), str)})
+    return items[:MAX_DRIFT]
+
+
+INFO_PLUGIN_KINDS = ('version_differs',)
+
+
+def _blocking(plugin_drift):
+    """Plugin drift that keeps a host out of sync; info kinds (a pinned-latest version) are only reported."""
+    return [item for item in plugin_drift if item['kind'] not in INFO_PLUGIN_KINDS]
+
+
+def _post_apply_plugins(reply, fallback):
+    """The plugin drift the receiver measured after its run (`applied.plugins.drift`), else ``fallback``."""
+    applied = reply.get('applied') if isinstance(reply, dict) else None
+    plugins = applied.get('plugins') if isinstance(applied, dict) else None
+    if not isinstance(plugins, dict) or not isinstance(plugins.get('drift'), list):
+        return fallback, False
+    return _plugins_drift({'plugins_drift': plugins['drift']}), True
+
+
+def _with_drift(outcome, drift, plugins_drift=None):
+    outcome = {**outcome, 'drift': drift} if drift else outcome
+    return {**outcome, 'plugins_drift': plugins_drift} if plugins_drift else outcome
 
 
 def _error_message(reply):
@@ -99,10 +131,10 @@ def _error_code(reply):
     return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else 'rejected'
 
 
-def reconcile_host(ctx, store, host_id, entry, harnesses):
+def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     profile = profile_for(host_id, entry, harnesses)
     pre = _preflight(ctx, store, host_id, entry, profile)
-    rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at']).summary
+    rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at'], plugins=plugins).summary
     digest, fingerprint = rendered['digest'], rendered['fingerprint']
     identity = rendered['identity']
     state = store.get(host_id)
@@ -115,11 +147,20 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
         state = store.get(host_id)
     applied = state['applied']
     drift = _drift(pre)
-    if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
-            and pre.get('committed_digest') == digest and pre.get('committed_generation') == applied['generation']
-            and pre.get('committed_identity') == identity
-            and not drift and not pre.get('incomplete')):
-        return {'status': 'in_sync', 'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
+    plugin_drift = _plugins_drift(pre)
+    # Plugin drift only gates sync when the subscription lets the receiver act on it; otherwise it is
+    # reported and never causes a push (a push could not fix it).
+    blocking_plugin_drift = _blocking(plugin_drift) if plugins else []
+    files_in_sync = bool(applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
+                         and pre.get('committed_digest') == digest
+                         and pre.get('committed_generation') == applied['generation']
+                         and pre.get('committed_identity') == identity and not drift and not pre.get('incomplete'))
+    if files_in_sync and not blocking_plugin_drift:
+        return _with_drift({'status': 'in_sync', 'generation': applied['generation'], 'digest': digest,
+                            'fingerprint': fingerprint}, [], plugin_drift)
+    if files_in_sync:
+        return _converge_plugins(ctx, host_id, entry, profile, pre, applied, (digest, fingerprint, identity),
+                                 plugin_drift, blocking_plugin_drift)
     override = state['subscription'].get('override_digest')
     if override and override != digest:
         raise HostError('pinned', 'an override digest pins this host to a different bundle')
@@ -127,33 +168,82 @@ def reconcile_host(ctx, store, host_id, entry, harnesses):
         store.record_drift(host_id, drift)
     generation = store.allocate(host_id, digest, ctx['source_sha'], 'apply', ctx['issued_at'],
                                 minimum=pre['generation'], identity=identity)
-    bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'])
-    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
+    bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'], plugins=plugins)
+    # A bundle that carries plugin steps gets the longer timeout; the status calls keep the short one.
+    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
+                  timeout=plugin_timeout(ctx) if plugins else ctx['timeout'])
     verdict = classify(result, host_id, generation, digest)
     if verdict == 'applied':
         store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
-        return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
-                            'fingerprint': fingerprint}, drift)
+        after, measured = _post_apply_plugins(result.reply, plugin_drift)
+        failed = plugins and measured and _blocking(after)
+        return _with_drift({'status': 'plugins_failed' if failed else 'applied', 'generation': generation,
+                            'digest': digest, 'fingerprint': fingerprint}, drift, after)
     if verdict == 'rejected':
         code = _error_code(result.reply)
-        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply), drift)
+        return _fail(store, host_id, generation, digest, 'rejected', code, _error_message(result.reply), drift, plugin_drift)
     probe = _status(ctx, host_id, entry, profile)
     if _valid_status(probe, host_id):
         if (probe.reply.get('committed_generation') == generation and probe.reply.get('committed_digest') == digest
                 and probe.reply.get('committed_identity') == identity):
             store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
-            return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
-                                'fingerprint': fingerprint}, drift)
+            # The reply was lost (a timeout, say): the files landed, but plugin steps may be unfinished.
+            # What the receiver measures now decides; a timeout is never reported as applied over that.
+            probed = _plugins_drift(probe.reply)
+            incomplete = plugins and _blocking(probed)
+            return _with_drift({'status': 'plugins_failed' if incomplete else 'applied', 'generation': generation,
+                                'digest': digest, 'fingerprint': fingerprint}, drift, probed if plugins else plugin_drift)
         message = f'push outcome {result.transport or "unclear"}; the host did not apply it'
-        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message, drift)
+        return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message, drift, plugin_drift)
     message = f'push outcome {result.transport or "unclear"}; status probe failed'
-    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message, drift)
+    return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message, drift, plugin_drift)
 
 
-def _fail(store, host_id, generation, digest, status, code, message, drift=None):
+def plugin_timeout(ctx):
+    """SSH timeout for a push that carries plugin steps; it must outlast the receiver's plugin time budget."""
+    return ctx.get('plugins_timeout') or ctx['timeout']
+
+
+def _attempt_blocks(attempt, identity, blocking, backoff):
+    """True when the host already failed these plugin steps for this manifest and the backoff has not run out."""
+    if not isinstance(attempt, dict) or attempt.get('identity') != identity:
+        return False
+    age, failed = attempt.get('age'), attempt.get('failed')
+    if type(age) is not int or not isinstance(failed, list) or age >= backoff:
+        return False
+    known = {(item.get('harness'), item.get('target')) for item in failed if isinstance(item, dict)}
+    return all((item.get('harness'), item.get('target')) in known for item in blocking)
+
+
+def _converge_plugins(ctx, host_id, entry, profile, pre, applied, rendered, plugin_drift, blocking):
+    """Files are in sync and only plugin drift is left: retry the plugin steps without a new generation.
+
+    A host that already failed the same steps for this bundle is left alone until the backoff expires or the
+    bundle changes, so a missing CLI cannot rotate the file backups out. No store write: nothing was applied."""
+    digest, fingerprint, identity = rendered
+    base = {'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
+    backoff = ctx.get('plugins_backoff', DEFAULT_PLUGINS_BACKOFF)
+    if _attempt_blocks(pre.get('plugins_attempt'), identity, blocking, backoff):
+        return _with_drift({'status': 'plugins_failed', **base}, [], plugin_drift)
+    bundle = build_bundle(ctx['repo'], profile, applied['generation'], ctx['issued_at'], 'converge', plugins=True)
+    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
+                  timeout=plugin_timeout(ctx))
+    verdict = classify(result, host_id, applied['generation'], digest)
+    if verdict == 'applied':
+        after, measured = _post_apply_plugins(result.reply, plugin_drift)
+        failed = measured and _blocking(after)
+        return _with_drift({'status': 'plugins_failed' if failed or not measured else 'applied', **base}, [], after)
+    if verdict == 'rejected':
+        error = {'code': _error_code(result.reply), 'message': _error_message(result.reply)}
+        return _with_drift({'status': 'rejected', **base, 'error': error}, [], plugin_drift)
+    error = {'code': 'unknown', 'message': f'plugin retry outcome {result.transport or "unclear"}'}
+    return _with_drift({'status': 'unknown', **base, 'error': error}, [], plugin_drift)
+
+
+def _fail(store, host_id, generation, digest, status, code, message, drift=None, plugin_drift=None):
     store.record_result(host_id, generation, {'status': status, 'error': {'code': code, 'message': message}})
     return _with_drift({'status': status, 'generation': generation, 'digest': digest,
-                        'error': {'code': code, 'message': message}}, drift or [])
+                        'error': {'code': code, 'message': message}}, drift or [], plugin_drift)
 
 
 def _age(since, now):
@@ -181,6 +271,16 @@ def _offline_outcome(store, host_id, ctx, exc):
         return {'status': 'error', 'error': {'code': 'store_error', 'message': message[:500]}}
 
 
+def plan_host(ctx, host_id, entry, harnesses, plugins=False):
+    """Ask one host for its plugin/settings plan (read-only `plan` op; nothing is allocated or stored)."""
+    profile = profile_for(host_id, entry, harnesses)
+    bundle = build_bundle(ctx['repo'], profile, 0, ctx['issued_at'], 'plan', plugins=plugins)
+    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
+    if result.reply is None:
+        raise HostError('unreachable', f'plan failed ({result.transport or "invalid reply"})')
+    return result.reply
+
+
 def reconcile(store, inventory, ctx, only=None):
     """Yield one result dict per host, in host order. Never raises for a single host's failure."""
     for host_id in store.list():
@@ -193,7 +293,8 @@ def reconcile(store, inventory, ctx, only=None):
             if host_id not in inventory:
                 raise HostError('not_in_inventory', 'the host is not in the inventory')
             outcome = reconcile_host(ctx, store, host_id, inventory[host_id],
-                                     subscription['subscription']['harnesses'])
+                                     subscription['subscription']['harnesses'],
+                                     subscription['subscription'].get('plugins', False))
         except HostOffline as exc:
             outcome = _offline_outcome(store, host_id, ctx, exc)
         except HostError as exc:
@@ -205,4 +306,4 @@ def reconcile(store, inventory, ctx, only=None):
         yield {'host': host_id, **outcome}
 
 __all__ = ['DEFAULT_OFFLINE_AFTER', 'DEFAULT_TIMEOUT', 'HEALTHY_STATUSES', 'OK_STATUSES', 'HostError', 'HostOffline',
-           'reconcile', 'reconcile_host']
+           'plan_host', 'reconcile', 'reconcile_host']

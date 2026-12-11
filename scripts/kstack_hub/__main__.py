@@ -14,8 +14,8 @@ from .bundle import build_bundle, envelope
 from .profile import load_profile
 from .heartbeat import fresh
 from .inventory import load_inventory
-from .push import DEFAULT_TIMEOUT
-from .reconcile import DEFAULT_OFFLINE_AFTER, HEALTHY_STATUSES, reconcile as run_reconcile
+from .push import DEFAULT_PLUGINS_TIMEOUT, DEFAULT_TIMEOUT
+from .reconcile import DEFAULT_OFFLINE_AFTER, DEFAULT_PLUGINS_BACKOFF, HEALTHY_STATUSES, plan_host, reconcile as run_reconcile
 from .serve import run as run_serve
 from .sign import sign
 from .kubestore import KubeStore
@@ -55,6 +55,12 @@ def _push_args(parser):
     parser.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
     parser.add_argument('--ssh-key', default=os.environ.get('KSTACK_HUB_SSH_KEY'))
     parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT)
+    parser.add_argument('--plugins-backoff', type=int,
+                        default=int(os.environ.get('KSTACK_HUB_PLUGINS_BACKOFF') or DEFAULT_PLUGINS_BACKOFF),
+                        help='seconds before a bundle whose plugin steps failed is retried (0 retries every cycle)')
+    parser.add_argument('--plugins-timeout', type=int,
+                        default=int(os.environ.get('KSTACK_HUB_PLUGINS_TIMEOUT') or DEFAULT_PLUGINS_TIMEOUT),
+                        help='SSH timeout in seconds for pushes that carry plugin steps (must exceed the receiver budget)')
     parser.add_argument('--offline-days', type=float, default=os.environ.get('KSTACK_HUB_OFFLINE_DAYS') or DEFAULT_OFFLINE_AFTER / 86400,
                         help='days a host may stay offline (no contact) before the hub reports unhealthy')
 
@@ -66,7 +72,9 @@ def _parser():
     render.add_argument('--profile', required=True)
     render.add_argument('--generation', required=True, type=int)
     render.add_argument('--issued-at', required=True)
-    render.add_argument('--op', choices=('apply', 'status'), default='apply')
+    render.add_argument('--op', choices=('apply', 'status', 'plan', 'converge'), default='apply')
+    render.add_argument('--plugins', action='store_true',
+                        help='render with plugin execution on (the subscription plugins flag)')
     render.add_argument('--signing-key', default=os.environ.get('KSTACK_HUB_SIGNING_KEY'))
     render.add_argument('--repo', default=str(REPO))
     render.add_argument('--out', help='output file; stdout when omitted')
@@ -74,6 +82,10 @@ def _parser():
     _push_args(rec)
     rec.add_argument('--host')
     rec.add_argument('--issued-at')
+    plan = sub.add_parser('plan', help='ask one host for its read-only plugin/settings plan')
+    _push_args(plan)
+    plan.add_argument('--host', required=True)
+    plan.add_argument('--issued-at')
     srv = sub.add_parser('serve', help='reconcile every subscription each --interval seconds until SIGTERM')
     _push_args(srv)
     srv.add_argument('--interval', type=float, default=os.environ.get('KSTACK_HUB_INTERVAL') or '300')
@@ -91,6 +103,8 @@ def _parser():
     subscribe.add_argument('--host', required=True)
     subscribe.add_argument('--harnesses', required=True, help='comma-separated harness names')
     subscribe.add_argument('--disable', action='store_true')
+    subscribe.add_argument('--plugins', action='store_true',
+                           help='let the receiver execute the plugin manifest (without it the hub only reports drift)')
     inspect = sub.add_parser('inspect', help='decode a bundle and list its header and members')
     inspect.add_argument('file')
     return parser
@@ -111,7 +125,7 @@ def _write(path, data):
 
 def render(args):
     profile = load_profile(args.profile)
-    bundle = build_bundle(args.repo, profile, args.generation, args.issued_at, args.op)
+    bundle = build_bundle(args.repo, profile, args.generation, args.issued_at, args.op, plugins=args.plugins)
     data = envelope(bundle, sign(bundle.raw, args.signing_key))
     summary = json.dumps(bundle.summary, sort_keys=True)
     if args.out:
@@ -133,6 +147,10 @@ def inspect(args):
 def _check_push_args(args):
     if args.timeout <= 0:
         raise HubError('timeout must be positive')
+    if args.plugins_backoff < 0:
+        raise HubError('plugins backoff must not be negative')
+    if args.plugins_timeout <= 0:
+        raise HubError('plugins timeout must be positive')
     if not math.isfinite(args.offline_days) or args.offline_days <= 0:
         raise HubError('offline days must be a positive number')
     if not args.signing_key:
@@ -144,6 +162,7 @@ def _check_push_args(args):
 def _context(args, issued_at=None):
     return {'repo': args.repo, 'source_sha': args.source_sha, 'signing_key': args.signing_key,
             'ssh_key': args.ssh_key, 'issued_at': issued_at or utc_now(), 'timeout': args.timeout,
+            'plugins_backoff': args.plugins_backoff, 'plugins_timeout': args.plugins_timeout,
             'offline_after': args.offline_days * 86400, 'env': dict(os.environ)}
 
 
@@ -161,6 +180,17 @@ def reconcile(args):
         failed = failed or result['status'] not in HEALTHY_STATUSES
         _emit(result)
     return 1 if failed else 0
+
+
+def plan(args):
+    _check_push_args(args)
+    subscription = _open_store(args).get(args.host)
+    inventory = load_inventory(args.inventory)
+    if subscription is None or args.host not in inventory:
+        raise HubError(f'{args.host} needs both a subscription and an inventory entry')
+    spec = subscription['subscription']
+    _emit(plan_host(_context(args, args.issued_at), args.host, inventory[args.host], spec['harnesses'],
+                    spec.get('plugins', False)))
 
 
 def serve(args):
@@ -200,10 +230,10 @@ def state(args):
 
 def subscribe(args):
     harnesses = [h.strip() for h in args.harnesses.split(',') if h.strip()]
-    _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable)
+    _open_store(args).set_subscription(args.host, harnesses, enabled=not args.disable, plugins=args.plugins)
 
 
-COMMANDS = {'heartbeat-check': heartbeat_check, 'render': render, 'inspect': inspect, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
+COMMANDS = {'heartbeat-check': heartbeat_check, 'render': render, 'inspect': inspect, 'plan': plan, 'reconcile': reconcile, 'serve': serve, 'state': state, 'subscribe': subscribe}
 
 
 def main(argv=None):

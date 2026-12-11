@@ -11,7 +11,7 @@ from .profile import HARNESSES, check_os
 TOP = {'version', 'files', 'symlinks'}
 TOP_OPTIONAL = {'exclude', 'todo'}
 MAPPING = {'root', 'pattern', 'target'}
-MAPPING_OPTIONAL = {'recursive', 'harness', 'mode', 'os'}
+MAPPING_OPTIONAL = {'recursive', 'harness', 'mode', 'os', 'hidden'}
 MODES = ('file', 'exclusive')
 
 
@@ -52,6 +52,9 @@ def _mapping(item):
     os_name = item.get('os')
     if 'os' in item:
         check_os(os_name)
+    hidden = item.get('hidden', False)
+    if not isinstance(hidden, bool):
+        raise HubError('manifest hidden must be a boolean')
     mode = item.get('mode', 'file')
     if mode not in MODES:
         raise HubError('manifest mode must be one of ' + ', '.join(MODES))
@@ -59,7 +62,7 @@ def _mapping(item):
     _guard_skills(target, mode)
     return {'root': _relative(item['root'], 'root'), 'pattern': item['pattern'],
             'target': target, 'recursive': recursive,
-            'harness': harness, 'mode': mode, 'os': os_name}
+            'harness': harness, 'mode': mode, 'os': os_name, 'hidden': hidden}
 
 
 def validate_manifest(manifest):
@@ -92,6 +95,8 @@ def _excluded(parts, exclude):
 
 
 def _walk(repo, mapping, exclude):
+    if mapping['hidden']:  # an explicit opt-in lifts only the dotfile excludes, never __pycache__ and the like
+        exclude = [pattern for pattern in exclude if not pattern.startswith('.')]
     root = Path(repo) / mapping['root']
     current = Path(repo)
     for part in PurePosixPath(mapping['root']).parts:

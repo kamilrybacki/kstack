@@ -39,10 +39,21 @@
   },
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/rtk-rewrite.sh" }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/rtk-rewrite.sh" }] },
+      { "matcher": "mcp__t3-code__delegate_task|Agent", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude autoroute delegate", "timeout": 5 }] }
     ],
     "PostToolUse": [
-      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/ov-mirror-reminder.sh", "timeout": 5 }] }
+      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/ov-mirror-reminder.sh", "timeout": 5 }] },
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude autoroute edit", "timeout": 5 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude context", "timeout": 5 }, { "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude --timeout 8 autoroute prompt", "timeout": 15 }] }
+    ],
+    "SessionStart": [
+      { "matcher": "startup|resume", "hooks": [{ "type": "command", "command": "$HOME/.claude/hooks/paperclip-inbox.sh", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude autoroute stop", "timeout": 5 }] }
     ]
   },
   "jcodemunchHooks": {

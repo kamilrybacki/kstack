@@ -8,7 +8,7 @@
 # What it does, in order:
 #   1. checks prerequisites (claude, node/npm, python3, jq, git, curl)
 #   2. npm install (pinned rulesync)
-#   3. Claude Code plugins + marketplaces          (plugins/restore.sh)
+#   3. Claude Code plugins                          (hub-managed; see todo)
 #   4. graft CLI (code-nav MCP server)             (npm, ~/.local)
 #   5. jev-gate hooks                              (jev/install.sh)
 #   6. instructions, MCP, settings, hooks, rules   (npm run agents:sync)
@@ -76,7 +76,8 @@ step "npm install"
 npm install --no-fund --no-audit
 
 step "Claude Code plugins"
-bash plugins/restore.sh
+echo "plugins are hub-managed (plugins/manifest.json); nothing to do here"
+todo+=("plugins: subscribe this host to the hub with plugins=true so it converges to plugins/manifest.json")
 
 step "graft $GRAFT_VERSION"
 if [ "$(graft --version 2>/dev/null | head -1)" != "$GRAFT_VERSION" ]; then

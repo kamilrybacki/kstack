@@ -203,6 +203,26 @@ def test_member_names_stay_posix_when_os_path_is_windows(repo, monkeypatch):
     assert all('\\' not in item.source and '\\' not in item.target for item in files)
 
 
+def test_hidden_mapping_ships_a_dotfile_the_global_exclude_would_drop(repo):
+    write(repo / 'skills/alpha/.pin', b'pin\n')
+    plain = {'root': 'skills/alpha', 'pattern': '.pin', 'target': 'x'}
+    manifest = validate_and_return({'version': 1, 'exclude': ['.*'], 'symlinks': [], 'files': [plain]})
+    assert collect(repo, manifest)[0] == []
+    manifest = validate_and_return({'version': 1, 'exclude': ['.*', '__pycache__'], 'symlinks': [],
+                                    'files': [dict(plain, hidden=True)]})
+    assert [(m.source, m.target) for m in collect(repo, manifest)[0]] == [('skills/alpha/.pin', 'x/.pin')]
+
+
+def test_hidden_mapping_only_lifts_dot_excludes_and_needs_a_boolean(repo):
+    write(repo / 'skills/alpha/__pycache__/junk.pyc', b'x')
+    manifest = validate_and_return({'version': 1, 'exclude': ['.*', '__pycache__'], 'symlinks': [], 'files': [
+        {'root': 'skills/alpha', 'pattern': '*', 'recursive': True, 'target': 'x', 'hidden': True}]})
+    assert 'x/__pycache__/junk.pyc' not in {m.target for m in collect(repo, manifest)[0]}
+    with pytest.raises(HubError):
+        validate_and_return({'version': 1, 'symlinks': [], 'files': [
+            {'root': 'skills', 'pattern': '*', 'target': 'x', 'hidden': 'yes'}]})
+
+
 def test_manifest_supports_symlink_mappings(repo):
     manifest = {'version': 1, 'files': [], 'symlinks': [
         {'root': 'skills/alpha', 'pattern': '*.md', 'recursive': False, 'target': '.local/share/alpha'}]}

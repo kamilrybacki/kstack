@@ -35,6 +35,7 @@
                     "items": {"type": "string", "enum": ["claude", "codex", "agy", "pi", "opencode"]}
                   },
                   "enabled": {"type": "boolean"},
+                  "plugins": {"type": "boolean"},
                   "override_digest": {"type": "string", "nullable": true, "pattern": "^sha256:[0-9a-f]{64}$"}
                 }
               },

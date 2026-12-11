@@ -16,7 +16,7 @@ so `git log -- packages/use-jev` and `git blame` still work.
 | `hooks/` | `registry.json`: one list of hooks, synced into Claude Code, Codex, Pi and opencode by `scripts/hooks-sync.py`. `systemd/` re-syncs it when the file changes. |
 | `jev/` | `jev-bridge` (formerly `jev-gate`): Jev auto-route, conditional instruction fragments, budget and sensitivity routing. |
 | `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. |
-| `plugins/` | Claude Code plugin and marketplace list, restored by `plugins/restore.sh`. |
+| `plugins/` | Hub-authoritative plugin manifest (`manifest.json`) and its capture script. |
 | `opencode/`, `pi/`, `opencode.json` | Config for opencode and Pi. |
 | `packages/herdr-work/` | `work`: deterministic task orchestrator (Beads queue, use-jev routing, herdr dispatch). TypeScript. |
 | `herdr/` | herdr-core templates and config, plus `agent-trust`: pre-accepts Claude Code / Codex folder trust so spawned agents never stop on the trust dialog. Run at every agent launch and every 2 min by a user timer. |

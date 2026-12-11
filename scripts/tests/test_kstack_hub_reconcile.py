@@ -605,8 +605,226 @@ def test_a_restarted_hub_with_the_matching_identity_catches_up(lab):
     assert recorded and recorded[0] == 1, (recorded, in_process)
 
 
-def _run_host_plain(lab):
+def _run_host_plain(lab, plugins=False):
     from kstack_hub import reconcile as hubreconcile
     from kstack_hub.inventory import load_inventory
     entry_ = load_inventory(lab.inventory)['main-host']
-    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'])
+    return hubreconcile.reconcile_host(_ctx(lab), lab.store, 'main-host', entry_, ['claude', 'pi'], plugins=plugins)
+
+
+# --- plugins flag ------------------------------------------------------------------------------
+
+PLUGIN_MANIFEST = {
+    'version': 1,
+    'claude': {'marketplaces': {'example-market': {'repo': 'example/market'}},
+               'plugins': {'alpha@example-market': {'enabled': True, 'version': '1.2.3', 'sha': ''}}},
+}
+
+
+def _plugin_lab(lab, plugins):
+    """A host whose receiver has no claude CLI (PATH holds only ssh-keygen), so the manifest drifts."""
+    write(lab.repo / 'plugins/manifest.json', json.dumps(PLUGIN_MANIFEST).encode())
+    lab.add_host('main-host', '10.0.0.10')
+    nopath = lab.tmp / 'receiver-path'
+    nopath.mkdir()
+    (nopath / 'ssh-keygen').symlink_to(shutil.which('ssh-keygen'))
+    lab.hosts['example@10.0.0.10']['env']['PATH'] = str(nopath)
+    lab._write_shim()
+    lab.store.set_subscription('main-host', ['claude', 'pi'], plugins=plugins)
+
+
+def test_plugins_flag_off_reports_drift_but_never_pushes_again(lab):
+    _plugin_lab(lab, plugins=False)
+    first = lab.reconcile()[1]['main-host']
+    assert first['status'] == 'applied'
+    allocated = lab.store.get('main-host')['target']['generation']
+    pushes = len(lab.calls())
+    second = lab.reconcile()[1]['main-host']
+    assert second['status'] == 'in_sync' and second['generation'] == first['generation']
+    assert second['plugins_drift'], second
+    assert lab.store.get('main-host')['target']['generation'] == allocated
+    assert len(lab.calls()) == pushes + 1  # the status preflight only
+
+
+def test_plugins_failed_is_not_a_healthy_status():
+    from kstack_hub import reconcile as hubreconcile
+    assert 'plugins_failed' not in hubreconcile.HEALTHY_STATUSES
+    assert 'plugins_failed' not in hubreconcile.OK_STATUSES
+
+
+def test_applied_with_failed_plugin_steps_reports_plugins_failed_from_the_post_apply_drift(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    assert first['status'] == 'plugins_failed', first
+    assert any(item['kind'] == 'cli_missing' for item in first['plugins_drift']), first
+    # the files did land: the file-level result is recorded as applied
+    assert lab.store.get('main-host')['applied']['generation'] == first['generation']
+
+
+def test_plugins_flag_changes_the_pushed_identity(lab):
+    _plugin_lab(lab, plugins=False)
+    assert lab.reconcile()[1]['main-host']['status'] == 'applied'
+    off = lab.store.get('main-host')['target']['identity']
+    lab.store.set_subscription('main-host', ['claude', 'pi'], plugins=True)
+    # the receiver has no claude CLI, so the file push lands and the plugin run fails
+    assert lab.reconcile()[1]['main-host']['status'] == 'plugins_failed'
+    assert lab.store.get('main-host')['target']['identity'] != off
+
+
+def test_plugins_drift_keeps_the_action_field():
+    from kstack_hub import reconcile as hubreconcile
+    reply = {'plugins_drift': [{'harness': 'claude', 'kind': 'pending_step', 'target': 'alpha@example-market',
+                                'action': 'install', 'detail': 'x', 'extra': 'dropped'}]}
+    assert hubreconcile._plugins_drift(reply) == [
+        {'harness': 'claude', 'kind': 'pending_step', 'target': 'alpha@example-market',
+         'action': 'install', 'detail': 'x'}]
+
+
+def test_info_only_version_differs_drift_does_not_block_in_sync(lab, monkeypatch):
+    from kstack_hub import reconcile as hubreconcile
+    _plugin_lab(lab, plugins=True)
+    assert lab.reconcile()[1]['main-host']['status'] == 'plugins_failed'
+    allocated = lab.store.get('main-host')['target']['generation']
+    info = [{'harness': 'claude', 'kind': 'version_differs', 'target': 'alpha@example-market'}]
+    monkeypatch.setattr(hubreconcile, '_plugins_drift', lambda reply: info)
+    second = _run_host_plain(lab, plugins=True)
+    assert second['status'] == 'in_sync', second
+    assert second['plugins_drift'] == info
+    assert lab.store.get('main-host')['target']['generation'] == allocated
+
+
+# --- a timeout is never "applied" while plugin steps are incomplete -----------------------
+
+def _timeout_after_real_push(monkeypatch, seen):
+    """Run each push for real, but make the second one (the full apply) look like an SSH timeout."""
+    from kstack_hub import reconcile as hubreconcile
+    from kstack_hub.push import PushResult
+    real, calls = hubreconcile.push, []
+
+    def wrapped(entry, payload, key, env=None, timeout=None):
+        calls.append(timeout)
+        seen.append(timeout)
+        result = real(entry, payload, key, env=env, timeout=timeout)
+        if len(calls) == 2:
+            return PushResult(reply=None, transport='timeout', stderr='', returncode=None)
+        return result
+
+    monkeypatch.setattr(hubreconcile, 'push', wrapped)
+
+
+def test_timed_out_plugin_push_with_incomplete_steps_is_plugins_failed_not_applied(lab, monkeypatch):
+    _plugin_lab(lab, plugins=True)
+    seen = []
+    _timeout_after_real_push(monkeypatch, seen)
+    outcome = _run_host_plain(lab, plugins=True)
+    assert outcome['status'] == 'plugins_failed', outcome
+    assert any(item['kind'] == 'cli_missing' for item in outcome['plugins_drift']), outcome
+    assert lab.store.get('main-host')['applied']['generation'] == outcome['generation']
+
+
+def test_timed_out_push_without_plugin_drift_is_still_applied(lab, monkeypatch):
+    _plugin_lab(lab, plugins=False)
+    _timeout_after_real_push(monkeypatch, [])
+    outcome = _run_host_plain(lab, plugins=False)
+    assert outcome['status'] == 'applied', outcome
+
+
+def test_plugin_carrying_push_uses_the_larger_plugins_timeout(lab, monkeypatch):
+    _plugin_lab(lab, plugins=True)
+    seen = []
+    _timeout_after_real_push(monkeypatch, seen)
+    ctx_timeouts = {'timeout': 20, 'plugins_timeout': 777}
+    from kstack_hub import reconcile as hubreconcile
+    original = _ctx
+    monkeypatch.setitem(globals(), '_ctx', lambda lab_: {**original(lab_), **ctx_timeouts})
+    _run_host_plain(lab, plugins=True)
+    # preflight status, apply push, status probe
+    assert seen == [20, 777, 20], seen
+    assert hubreconcile.plugin_timeout({'timeout': 20}) == 20
+
+
+def test_plain_push_keeps_the_default_timeout_even_when_plugins_timeout_is_set(lab, monkeypatch):
+    _plugin_lab(lab, plugins=False)
+    seen = []
+    _timeout_after_real_push(monkeypatch, seen)
+    original = _ctx
+    monkeypatch.setitem(globals(), '_ctx', lambda lab_: {**original(lab_), 'plugins_timeout': 777})
+    _run_host_plain(lab, plugins=False)
+    assert seen == [20, 20, 20], seen
+
+
+# --- plugin-only failures are not re-pushed every cycle --------------------------------------
+
+def _apply_state(lab):
+    state = lab.tmp / 'main-host' / 'apply'
+    journal = state / 'journal.jsonl'
+    backups = sorted(str(p) for p in (state / 'backups').rglob('*')) if (state / 'backups').exists() else []
+    return (journal.read_bytes() if journal.exists() else b''), backups
+
+
+def test_plugin_only_failure_is_not_repushed_within_the_backoff(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    assert first['status'] == 'plugins_failed', first
+    generation = lab.store.get('main-host')['target']['generation']
+    before, calls = _apply_state(lab), len(lab.calls())
+    for _ in range(3):
+        again = lab.reconcile()[1]['main-host']
+        assert again['status'] == 'plugins_failed', again
+        assert any(item['kind'] == 'cli_missing' for item in again['plugins_drift']), again
+        assert again['generation'] == generation
+    assert lab.store.get('main-host')['target']['generation'] == generation
+    assert _apply_state(lab) == before
+    assert len(lab.calls()) == calls + 3  # the status preflight only
+
+
+def test_plugin_retry_after_the_backoff_is_a_converge_without_journal_or_backups(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    generation = lab.store.get('main-host')['target']['generation']
+    before, calls = _apply_state(lab), len(lab.calls())
+    again = lab.reconcile('--plugins-backoff', '0')[1]['main-host']
+    assert again['status'] == 'plugins_failed' and again['generation'] == first['generation'], again
+    assert lab.store.get('main-host')['target']['generation'] == generation
+    assert _apply_state(lab) == before
+    assert len(lab.calls()) == calls + 2  # the preflight and one converge push
+
+
+def test_a_changed_bundle_is_pushed_again_with_a_new_generation(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    changed = json.loads(json.dumps(PLUGIN_MANIFEST))
+    changed['claude']['plugins']['alpha@example-market']['version'] = '1.2.4'
+    write(lab.repo / 'plugins/manifest.json', json.dumps(changed).encode())
+    second = lab.reconcile()[1]['main-host']
+    assert second['status'] == 'plugins_failed', second
+    assert second['generation'] > first['generation']
+
+
+def test_plugins_backoff_option_is_validated(lab):
+    _plugin_lab(lab, plugins=True)
+    proc, _ = lab.reconcile('--plugins-backoff', '-1')
+    assert proc.returncode != 0
+
+
+def test_plugins_failed_makes_the_cli_exit_non_zero(lab):
+    _plugin_lab(lab, plugins=True)
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'plugins_failed'
+    assert proc.returncode == 1
+
+
+def test_receiver_rejects_converge_at_a_generation_it_has_not_committed(lab):
+    from kstack_hub.bundle import build_bundle, envelope
+    from kstack_hub.sign import sign
+    _plugin_lab(lab, plugins=True)
+    lab.reconcile()
+    committed = lab.store.get('main-host')['target']['generation']
+    profile = {'host': 'main-host', 'home': str(lab.tmp / 'main-host' / 'home'), 'harnesses': ['claude', 'pi']}
+    replies = {}
+    for generation in (committed + 1, committed - 1):
+        bundle = build_bundle(lab.repo, profile, generation, ISSUED, 'converge', plugins=True)
+        result = hubpush.push(entry(lab), envelope(bundle, sign(bundle.raw, lab.signing_key)), lab.ssh_key, env=lab.env)
+        replies[generation] = result.reply
+    assert all(reply and reply['ok'] is False for reply in replies.values()), replies
+    assert lab.store.get('main-host')['target']['generation'] == committed

@@ -11,8 +11,10 @@ from .manifest import collect, exclusive_dirs, load_manifest
 from .tarball import build_tar
 from kstack_apply import protocol
 from kstack_apply.merge import validate_entries
+from kstack_apply.plugins import check_plugins
 
-OPS = ('apply', 'status')
+OPS = ('apply', 'status', 'plan', 'converge')
+PLUGIN_HARNESSES = ('claude', 'codex')
 
 
 @dataclass(frozen=True)
@@ -29,9 +31,58 @@ def _check(fn, *args, **kwargs):
         raise HubError(f'rendered bundle rejected: {exc}') from exc
 
 
-def build_bundle(repo, profile, generation, issued_at, op='apply'):
+def _read_json(path, what):
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise HubError(f'cannot read {what}') from exc
+
+
+def _plugins_block(repo, harnesses, execute):
+    """The profile's slice of plugins/manifest.json, or None when there is nothing to sync."""
+    path = repo / 'plugins/manifest.json'
+    if not path.is_file():
+        return None
+    manifest = _read_json(path, 'plugins/manifest.json')
+    if not isinstance(manifest, dict):
+        raise HubError('plugins/manifest.json must be an object')
+    wanted = [h for h in PLUGIN_HARNESSES if h in harnesses]
+    if not wanted:
+        return None
+    keep = {'version', 'npm', *wanted}
+    filtered = {k: v for k, v in manifest.items() if k in keep or k not in {*PLUGIN_HARNESSES, 'npm', 'version'}}
+    if not any(h in filtered for h in wanted):
+        return None
+    return _check(check_plugins, {'manifest': filtered, 'execute': bool(execute)})
+
+
+AUTHORITATIVE_HOOKS_DIR = '.claude/hooks'
+
+
+def _settings_keys(repo, plugins_block, execute, os_name='posix'):
+    """Keys the hub owns in the claude settings.json. Only with the subscription flag (execute):
+    hooks, enabledPlugins and extraKnownMarketplaces. Without it the host's additive merge stays in charge.
+    The hooks are POSIX bash scripts, so a windows host gets no hooks key until windows hooks are defined."""
+    keys = {}
+    if not execute:
+        return keys
+    path = repo / 'claude-home/settings.json'
+    if os_name == 'posix' and path.is_file():
+        hooks = _read_json(path, 'claude-home/settings.json').get('hooks')
+        if isinstance(hooks, dict):
+            keys['hooks'] = hooks
+    claude = (plugins_block or {}).get('manifest', {}).get('claude')
+    if claude:
+        keys['enabledPlugins'] = {pid: spec['enabled'] for pid, spec in claude.get('plugins', {}).items()}
+        keys['extraKnownMarketplaces'] = {
+            name: {'source': {'source': 'github', 'repo': spec['repo']}}
+            for name, spec in claude.get('marketplaces', {}).items() if 'repo' in spec}
+    return keys
+
+
+def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False):
     if op not in OPS:
-        raise HubError('op must be apply or status')
+        raise HubError('op must be apply, status, plan or converge')
     if type(generation) is not int or generation < 0:
         raise HubError('generation must be a non-negative integer')
     repo = Path(repo)
@@ -56,8 +107,17 @@ def build_bundle(repo, profile, generation, issued_at, op='apply'):
                    'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks],
                    'harnesses': list(profile['harnesses'])}
         exclusive = exclusive_dirs(manifest, profile['harnesses'], os_name)
+        if not plugins or os_name != 'posix':  # authoritative hooks follow the flag and exist for posix only; rules stay exclusive
+            exclusive = [target for target in exclusive if target != AUTHORITATIVE_HOOKS_DIR]
         if exclusive:
             managed['exclusive'] = exclusive
+        block = _plugins_block(repo, profile['harnesses'], plugins)
+        if block:
+            managed['plugins'] = block
+        if 'claude' in profile['harnesses']:
+            keys = _settings_keys(repo, block, plugins, os_name)
+            if keys:
+                managed['settings'] = {'claude': {'mode': 'keys', 'keys': keys}}
     digest = 'sha256:' + hashlib.sha256(tar).hexdigest()
     header = {'v': 1, 'op': op, 'host': profile['host'], 'digest': digest, 'generation': generation,
               'issued_at': issued_at, 'managed': managed}

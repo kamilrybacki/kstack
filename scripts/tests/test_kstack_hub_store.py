@@ -76,7 +76,8 @@ def test_get_unknown_host_is_none(backend):
 
 def test_subscription_state_shape(store):
     state = store.get('main-host')
-    assert state['subscription'] == {'harnesses': ['claude', 'codex'], 'enabled': True, 'override_digest': None}
+    assert state['subscription'] == {'harnesses': ['claude', 'codex'], 'enabled': True, 'plugins': False,
+                                      'override_digest': None}
     assert state['target'] is None and state['applied'] is None and state['last_error'] is None
     version = state['resource_version']
     assert isinstance(version, str) and version
@@ -322,3 +323,26 @@ def test_reached_host_records_last_contact(backend):
 def test_record_contact_needs_a_subscription(store):
     with pytest.raises(HubError):
         store.record_contact('other-host', reached=True)
+
+
+def test_plugins_flag_defaults_off_and_round_trips(backend):
+    store = backend.make()
+    store.set_subscription('main-host', ['claude'])
+    assert store.get('main-host')['subscription']['plugins'] is False
+    store.set_subscription('main-host', ['claude'], plugins=True)
+    assert store.get('main-host')['subscription']['plugins'] is True
+    assert backend.raw('main-host')['spec']['plugins'] is True
+
+
+@pytest.mark.parametrize('value', [1, 'yes', None, []])
+def test_plugins_flag_must_be_a_boolean(backend, value):
+    store = backend.make()
+    with pytest.raises(HubError, match='plugins'):
+        store.set_subscription('main-host', ['claude'], plugins=value)
+    assert store.get('main-host') is None
+
+
+def test_crd_declares_the_plugins_flag():
+    spec = json.loads(CRD.read_text())['spec']['versions'][0]['schema']['openAPIV3Schema']['properties']['spec']
+    assert spec['properties']['plugins'] == {'type': 'boolean'}
+    assert 'plugins' not in spec['required']
