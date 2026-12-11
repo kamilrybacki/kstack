@@ -29,9 +29,7 @@ LIVE_HOOKS = {
     ('Stop', None, JEV + ' autoroute stop', 5),
     ('Stop', None, HANDOFF.format('stop'), 5),
 }
-# paperclip-inbox.py hardcodes a site URL, so the repo cannot ship it (and its .sh wrapper is useless alone).
-# Until it is parametrized this stays a visible, asserted gap: with the flag on the host loses this hook.
-KNOWN_GAP = {('SessionStart', 'startup|resume', HOME + '/.claude/hooks/paperclip-inbox.sh', 10)}
+KNOWN_GAP = set()
 EVENTS = {'prompt_submit': 'UserPromptSubmit', 'stop': 'Stop'}
 
 
@@ -52,9 +50,11 @@ def test_authoritative_hooks_are_a_superset_of_the_live_hooks_except_the_known_g
     assert missing == KNOWN_GAP
 
 
-def test_paperclip_is_not_shipped_because_it_carries_a_site_value():
+def test_paperclip_ships_as_one_script_without_a_site_value():
+    script = (ROOT / 'claude-home/hooks/paperclip-inbox.sh').read_text(encoding='utf-8')
     assert not (ROOT / 'claude-home/hooks/paperclip-inbox.py').exists()
-    assert not (ROOT / 'claude-home/hooks/paperclip-inbox.sh').exists()
+    assert 'KSTACK_PAPERCLIP_MCP_URL' in script
+    assert 'https://' not in script and 'http://' not in script
 
 
 def test_jcodemunch_hooks_are_a_known_gap_under_the_hub_writer():

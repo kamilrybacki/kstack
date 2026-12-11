@@ -3,7 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 # Built from parts so this guard does not contain the string it forbids.
-FORBIDDEN = ('lw' + '-main',)
+FORBIDDEN = ('lw' + '-main', 'dpdns' + '.org', 'kamilandrzej' + 'rybacki.')
 SUFFIXES = {'.py', '.md', '.json', '.sh', '.ps1', '.yaml', '.yml', '.toml', '.txt'}
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', 'graft'}
 

@@ -40,7 +40,8 @@ def managed_off():
 
 def test_claude_home_static_files_are_in_the_bundle(managed):
     files = targets(managed)
-    assert {'.claude/hooks/rtk-rewrite.sh', '.claude/hooks/ov-mirror-reminder.sh', '.claude/RTK.md',
+    assert {'.claude/hooks/rtk-rewrite.sh', '.claude/hooks/ov-mirror-reminder.sh',
+            '.claude/hooks/paperclip-inbox.sh', '.claude/RTK.md',
             '.claude/hooks/.rtk-hook.sha256'} <= files
     assert '.pi/agent/extensions/jev-router.ts' in files
 
@@ -74,7 +75,7 @@ def test_claude_mappings_are_claude_only():
 
 @pytest.mark.skipif(os.name == 'nt', reason='NTFS has no exec bit; the hub renders in a Linux container')
 def test_hook_scripts_keep_their_exec_bit():
-    for name in ('rtk-rewrite.sh', 'ov-mirror-reminder.sh'):
+    for name in ('rtk-rewrite.sh', 'ov-mirror-reminder.sh', 'paperclip-inbox.sh'):
         assert os.stat(ROOT / 'claude-home/hooks' / name).st_mode & 0o100
 
 
