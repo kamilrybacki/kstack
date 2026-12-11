@@ -440,7 +440,7 @@ repos, versions and SHAs only, never an install path).
   repos, versions and SHAs that fail the validators are rejected before any write.
   Claude plugin versions are semver or a 7-40 hex commit prefix; the latter has no
   ordering, so any difference from the manifest means update.
-- **Unmanaged marketplaces (exceptions)**: a marketplace entry `{"unmanaged": true}`
+- **Unmanaged marketplaces (exceptions)**: a codex marketplace entry `{"unmanaged": true}`
   (no other key) tells the receiver to leave that marketplace and every plugin from it
   alone on the host: no marketplace add or remove, no plugin install, uninstall or
   remove, no drift. The manifest may not declare a plugin from an unmanaged
@@ -448,6 +448,8 @@ repos, versions and SHAs only, never an install path).
   for everything else. Use it for vendor-bundled sets such as Codex's
   `openai-bundled` and `openai-primary-runtime`. A receiver older than this rule
   rejects the key, so upgrade receivers before the hub ships a manifest that uses it.
+  Claude rejects it: `enabledPlugins` and `extraKnownMarketplaces` are replaced 1:1
+  with the flag on, so a Claude exception could not be honoured.
 - **`execute`** mirrors the subscription flag `plugins`. With `false` the receiver
   only reports: no CLI runs, and the hub does not send any settings key
   (`hooks`, `enabledPlugins`, `extraKnownMarketplaces`) and does not make `.claude/hooks`

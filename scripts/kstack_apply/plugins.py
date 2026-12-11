@@ -79,7 +79,7 @@ def _check_marketplaces(value, what):
         if not valid_name(name):
             raise ProtocolError(f'invalid {what} marketplace name')
         _object(entry, ('repo', 'implicit', 'unmanaged'), f'{what} marketplace')
-        if entry.get('unmanaged') is True and set(entry) == {'unmanaged'}:
+        if entry.get('unmanaged') is True and set(entry) == {'unmanaged'} and what == 'codex':
             result[name] = {'unmanaged': True}
         elif entry.get('implicit') is True and set(entry) == {'implicit'}:
             result[name] = {'implicit': True}

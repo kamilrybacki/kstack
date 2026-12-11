@@ -765,9 +765,8 @@ def test_plan_never_adds_unmanaged_marketplace_missing_on_host():
     assert plan['steps'] == []
 
 
-def test_plan_leaves_unmanaged_claude_marketplace_alone():
-    live = matching_live()
-    live['claude']['marketplaces']['local-market'] = {'repo': 'example/local'}
-    live['claude']['plugins']['mine@local-market'] = {'enabled': True, 'version': '1.0.0', 'sha': ''}
-    manifest = _with_unmanaged('claude', ('local-market',))
-    assert plugins.build_plan(desired(manifest), live, {}, prefix='/p')['steps'] == []
+def test_check_rejects_unmanaged_claude_marketplace():
+    # claude settings keys (enabledPlugins, extraKnownMarketplaces) are replaced 1:1,
+    # so an exception there could not be honoured.
+    with pytest.raises(ProtocolError):
+        desired(_with_unmanaged('claude', ('local-market',)))

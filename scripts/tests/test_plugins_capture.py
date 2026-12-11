@@ -198,11 +198,7 @@ def test_the_committed_manifest_is_valid_and_site_free():
 def test_unmanaged_marketplaces_are_kept_and_their_plugins_not_captured(home):
     _write(home / '.codex/config.toml', '[plugins."cx-one@openai-curated"]\nenabled = true\n'
            '[plugins."browser@vendor-bundled"]\nenabled = true\n')
-    unmanaged = {'claude': ['example-market'], 'codex': ['vendor-bundled']}
-    manifest, _ = capture.capture(home, npm={}, unmanaged=unmanaged)
-    assert manifest['claude']['marketplaces'] == {'example-market': {'unmanaged': True},
-                                                  'other-market': {'repo': 'example/other'}}
-    assert manifest['claude']['plugins'] == {}
+    manifest, _ = capture.capture(home, npm={}, unmanaged={'codex': ['vendor-bundled']})
     assert manifest['codex']['marketplaces'] == {'openai-curated': {'implicit': True},
                                                  'vendor-bundled': {'unmanaged': True}}
     assert manifest['codex']['plugins'] == {'cx-one@openai-curated': {'enabled': True}}
