@@ -91,7 +91,7 @@ def _plugins_drift(reply):
     items = []
     for item in drift:
         if isinstance(item, dict) and isinstance(item.get('harness'), str) and isinstance(item.get('kind'), str):
-            items.append({key: str(item[key])[:200] for key in ('harness', 'kind', 'target', 'detail')
+            items.append({key: str(item[key])[:200] for key in ('harness', 'kind', 'target', 'action', 'detail')
                           if isinstance(item.get(key), str)})
     return items[:MAX_DRIFT]
 

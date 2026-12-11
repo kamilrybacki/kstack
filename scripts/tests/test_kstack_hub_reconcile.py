@@ -662,3 +662,12 @@ def test_plugins_flag_changes_the_pushed_identity(lab):
     lab.store.set_subscription('main-host', ['claude', 'pi'], plugins=True)
     assert lab.reconcile()[1]['main-host']['status'] == 'applied'
     assert lab.store.get('main-host')['target']['identity'] != off
+
+
+def test_plugins_drift_keeps_the_action_field():
+    from kstack_hub import reconcile as hubreconcile
+    reply = {'plugins_drift': [{'harness': 'claude', 'kind': 'pending_step', 'target': 'alpha@example-market',
+                                'action': 'install', 'detail': 'x', 'extra': 'dropped'}]}
+    assert hubreconcile._plugins_drift(reply) == [
+        {'harness': 'claude', 'kind': 'pending_step', 'target': 'alpha@example-market',
+         'action': 'install', 'detail': 'x'}]
