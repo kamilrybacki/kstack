@@ -268,6 +268,63 @@ def test_plan_converged_update_does_not_loop():
     assert len(plugins.build_plan(desired(changed), live, state, prefix='/p')['steps']) == 1
 
 
+def _sha_versioned_loop():
+    """A SHA-versioned plugin whose live version stays behind the manifest after `claude plugin update`."""
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['version'] = '111111111111'
+    want = desired(hash_versioned_manifest())
+    plan = plugins.build_plan(want, live, {}, prefix='/p')
+    results = [{'harness': st['harness'], 'action': st['action'], 'target': st['target'], 'ok': True}
+               for st in plan['steps']]
+    return want, live, plan, results
+
+
+def test_update_that_cannot_reach_the_wanted_version_is_converged_as_latest():
+    want, live, plan, results = _sha_versioned_loop()
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+    state = plugins.update_state({}, want, plan, results, live)
+    assert state['converged']['alpha@example-market']['expected']['version'] == HASH_VERSION
+    again = plugins.build_plan(want, live, state, prefix='/p')
+    assert again['steps'] == []  # update is not re-run every cycle
+    assert [(i['kind'], i['target']) for i in again['info']] == [('version_differs', 'alpha@example-market')]
+    assert again['drift'] == []
+
+
+def test_version_differs_is_info_in_pending_and_final_drift_never_a_pending_step():
+    want, live, plan, results = _sha_versioned_loop()
+    state = plugins.update_state({}, want, plan, results, live)
+    again = plugins.build_plan(want, live, state, prefix='/p')
+    kinds = [item['kind'] for item in plugins.pending_drift(again)]
+    assert kinds == ['version_differs']
+    assert [item['kind'] for item in plugins.final_drift(again, [])] == ['version_differs']
+
+
+def test_converged_as_latest_is_retried_only_when_the_manifest_want_changes():
+    want, live, plan, results = _sha_versioned_loop()
+    state = plugins.update_state({}, want, plan, results, live)
+    changed = hash_versioned_manifest()
+    changed['claude']['plugins']['alpha@example-market']['version'] = '222222222222'
+    retry = plugins.build_plan(desired(changed), live, state, prefix='/p')
+    assert argvs(retry) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+    assert retry['info'] == []
+
+
+def test_failed_update_is_not_recorded_as_converged():
+    want, live, plan, _ = _sha_versioned_loop()
+    results = [{'harness': 'claude', 'action': 'update', 'target': 'alpha@example-market', 'ok': False}]
+    assert 'converged' not in plugins.update_state({}, want, plan, results, live)
+
+
+def test_missing_wrong_enabled_and_extra_plugins_stay_blocking_not_info():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['enabled'] = False
+    del live['claude']['plugins']['beta@example-market']
+    live['claude']['plugins']['old@example-market'] = {'enabled': True, 'version': '1.0.0', 'sha': ''}
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert plan['info'] == []
+    assert {item['kind'] for item in plugins.pending_drift(plan)} == {'pending_step'}
+
+
 def test_plan_removes_unmanaged_plugins_with_keep_data_and_marketplaces_last():
     live = matching_live()
     live['claude']['plugins']['old@example-market'] = {'enabled': True, 'version': '1.0.0', 'sha': ''}

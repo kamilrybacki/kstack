@@ -175,10 +175,12 @@ def _step(harness, action, target, argv, data=False):
 
 
 def _claude_plugin_steps(plugin_id, want, have, state):
-    """Returns (steps, version_ahead)."""
+    """Returns (steps, version_ahead, differs): ``differs`` marks a plugin an update could not bring to the
+    manifest version (it is converged as latest, so no update step is planned until the manifest changes)."""
     base = ['claude', 'plugin']
     steps = []
     enabled = have['enabled'] if have else None
+    differs = False
     if have is None:
         steps.append(_step('claude', 'install', plugin_id, base + ['install', plugin_id, '--scope', 'user']))
         enabled = True
@@ -186,20 +188,27 @@ def _claude_plugin_steps(plugin_id, want, have, state):
         if valid_semver(want['version']) and valid_semver(have['version']):
             want_key, have_key = _version_key(want['version']), _version_key(have['version'])
             if have_key > want_key:
-                return _flip(steps, plugin_id, want, enabled), True
+                return _flip(steps, plugin_id, want, enabled), True, False
             stale = have_key < want_key
         else:
             # commit-sha versions carry no ordering: any difference is stale
             stale = have['version'] != want['version']
         if not stale and want['sha'] and have['sha'] != want['sha']:
-            record = state.get('converged', {}).get(plugin_id)
-            converged = (isinstance(record, dict)
-                         and record.get('expected') == {'version': want['version'], 'sha': want['sha']}
-                         and record.get('live') == {'version': have['version'], 'sha': have['sha']})
-            stale = not converged
+            stale = True
         if stale:
-            steps.append(_step('claude', 'update', plugin_id, base + ['update', plugin_id, '-y']))
-    return _flip(steps, plugin_id, want, enabled), False
+            if _converged_as_latest(state, plugin_id, want, have):
+                differs = True
+            else:
+                steps.append(_step('claude', 'update', plugin_id, base + ['update', plugin_id, '-y']))
+    return _flip(steps, plugin_id, want, enabled), False, differs
+
+
+def _converged_as_latest(state, plugin_id, want, have):
+    """True when an update already ran for exactly this manifest want and left exactly this live version."""
+    record = state.get('converged', {}).get(plugin_id)
+    return (isinstance(record, dict)
+            and record.get('expected') == {'version': want['version'], 'sha': want['sha']}
+            and record.get('live') == {'version': have['version'], 'sha': have['sha']})
 
 
 def _flip(steps, plugin_id, want, enabled):
@@ -213,7 +222,7 @@ def build_plan(desired, live, state, *, prefix):
     """Diff the desired plugins against live host state; pure and side-effect free."""
     manifest = desired['manifest']
     markets_add, installs, removals, market_removals, npm_steps = [], [], [], [], []
-    drift, ahead = [], []
+    drift, ahead, info = [], [], []
     for harness in _HARNESSES:
         section = manifest.get(harness)
         if section is None:
@@ -229,10 +238,12 @@ def build_plan(desired, live, state, *, prefix):
         for plugin_id in sorted(section['plugins']):
             want, have = section['plugins'][plugin_id], host['plugins'].get(plugin_id)
             if harness == 'claude':
-                steps, is_ahead = _claude_plugin_steps(plugin_id, want, have, state)
+                steps, is_ahead, differs = _claude_plugin_steps(plugin_id, want, have, state)
                 installs.extend(steps)
                 if is_ahead:
                     ahead.append(plugin_id)
+                if differs:
+                    info.append({'harness': harness, 'kind': 'version_differs', 'target': plugin_id})
             elif have is None:
                 installs.append(_step('codex', 'add', plugin_id, ['codex', 'plugin', 'add', plugin_id]))
         for plugin_id in sorted(set(host['plugins']) - set(section['plugins'])):
@@ -258,11 +269,11 @@ def build_plan(desired, live, state, *, prefix):
                 if name in host['installed'] and valid_name(name):
                     npm_steps.append(_step('npm', 'uninstall', name, ['npm', 'uninstall', '-g', '--prefix', prefix, name]))
     return {'steps': markets_add + installs + removals + market_removals + npm_steps,
-            'drift': drift, 'version_ahead': ahead}
+            'drift': drift, 'version_ahead': ahead, 'info': info}
 
 
 def pending_drift(plan):
-    return list(plan['drift']) + [
+    return list(plan['drift']) + list(plan.get('info', [])) + [
         {'harness': step['harness'], 'kind': 'pending_step', 'target': step['target'], 'action': step['action']}
         for step in plan['steps']]
 
@@ -270,7 +281,7 @@ def pending_drift(plan):
 def final_drift(plan, results):
     failures = [{'harness': r['harness'], 'kind': r.get('kind', 'step_failed'), 'target': r['target']}
                 for r in results if not r['ok']]
-    return list(plan['drift']) + failures
+    return list(plan['drift']) + list(plan.get('info', [])) + failures
 
 
 # --- runner ---------------------------------------------------------------------------------
@@ -447,7 +458,7 @@ def update_state(state, desired, plan, results, live_after):
         if step['harness'] != 'claude' or step['action'] != 'update' or key not in ok:
             continue
         want, have = wanted[step['target']], live_after['claude']['plugins'].get(step['target'])
-        if have and have['version'] == want['version'] and want['sha'] and have['sha'] != want['sha']:
+        if have and (have['version'] != want['version'] or (want['sha'] and have['sha'] != want['sha'])):
             converged[step['target']] = {'expected': {'version': want['version'], 'sha': want['sha']},
                                          'live': {'version': have['version'], 'sha': have['sha']}}
     if converged:
@@ -517,5 +528,5 @@ def reconcile(desired, home, state_dir, *, env, windows, run=subprocess.run, whi
         report['results'] = results
         report['drift'] = final_drift(plan, results)
     else:
-        report['drift'] = pending_drift(plan) if not desired['execute'] else list(plan['drift'])
+        report['drift'] = pending_drift(plan) if not desired['execute'] else list(plan['drift']) + list(plan['info'])
     return report
