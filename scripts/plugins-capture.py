@@ -71,11 +71,14 @@ def _github_marketplaces(home: Path, warnings: list[str]) -> dict:
     return markets
 
 
-def _capture_claude(home: Path, warnings: list[str]) -> dict:
+def _capture_claude(home: Path, warnings: list[str], unmanaged=()) -> dict:
     plugin_map, _ = plugins._read_claude(home)
     markets = _github_marketplaces(home, warnings)
+    markets.update({name: {'unmanaged': True} for name in unmanaged})
     kept = {}
     for plugin_id in sorted(plugin_map):
+        if markets.get(plugin_id.split('@')[1], {}).get('unmanaged'):
+            continue
         if plugin_id.split('@')[1] not in markets:
             warnings.append(f'skipped plugin {plugin_id}: its marketplace is not captured')
             continue
@@ -83,24 +86,32 @@ def _capture_claude(home: Path, warnings: list[str]) -> dict:
     return {'marketplaces': markets, 'plugins': kept}
 
 
-def _capture_codex(home: Path, warnings: list[str]):
+def _capture_codex(home: Path, warnings: list[str], unmanaged=()):
     config = home / '.codex/config.toml'
     if not config.is_file():
         return None
     kept = {}
     for plugin_id in sorted(plugins._read_codex_plugins(config)):
+        if plugin_id.split('@')[1] in unmanaged:
+            continue
         if plugin_id.split('@')[1] != CODEX_BUILTIN:
             warnings.append(f'skipped codex plugin {plugin_id}: only the built-in {CODEX_BUILTIN} marketplace is known')
             continue
         kept[plugin_id] = {'enabled': True}
-    return {'marketplaces': {CODEX_BUILTIN: {'implicit': True}}, 'plugins': kept}
+    markets = {CODEX_BUILTIN: {'implicit': True}}
+    markets.update({name: {'unmanaged': True} for name in unmanaged})
+    return {'marketplaces': markets, 'plugins': kept}
 
 
-def capture(home, npm: dict) -> tuple[dict, list[str]]:
-    """Build and validate the manifest for ``home``; returns ``(manifest, warnings)``."""
-    root, warnings = Path(home), []
-    manifest = {'version': 1, 'claude': _capture_claude(root, warnings)}
-    codex = _capture_codex(root, warnings)
+def capture(home, npm: dict, unmanaged=None) -> tuple[dict, list[str]]:
+    """Build and validate the manifest for ``home``; returns ``(manifest, warnings)``.
+
+    ``unmanaged`` maps a harness to marketplace names the hub must leave alone: they are
+    written as ``{"unmanaged": true}`` and their plugins are not captured.
+    """
+    root, warnings, unmanaged = Path(home), [], unmanaged or {}
+    manifest = {'version': 1, 'claude': _capture_claude(root, warnings, unmanaged.get('claude', ()))}
+    codex = _capture_codex(root, warnings, unmanaged.get('codex', ()))
     if codex is not None:
         manifest['codex'] = codex
     if npm:
@@ -118,6 +129,20 @@ def _existing_npm(path: Path) -> dict:
     return section if isinstance(section, dict) else {}
 
 
+def _existing_unmanaged(path: Path) -> dict:
+    existing = plugins._load_json(path) or {}
+    result = {}
+    for harness in ('claude', 'codex'):
+        section = existing.get(harness)
+        markets = section.get('marketplaces') if isinstance(section, dict) else None
+        if isinstance(markets, dict):
+            names = sorted(name for name, entry in markets.items()
+                           if isinstance(entry, dict) and entry.get('unmanaged') is True)
+            if names:
+                result[harness] = names
+    return result
+
+
 def render(manifest: dict) -> str:
     return json.dumps(manifest, indent=2, sort_keys=True) + '\n'
 
@@ -133,7 +158,8 @@ def main(argv=None) -> int:
         npm = parse_npm(args.npm)
         if not npm and args.output:
             npm = _existing_npm(Path(args.output))
-        manifest, warnings = capture(args.home, npm)
+        unmanaged = _existing_unmanaged(Path(args.output)) if args.output else {}
+        manifest, warnings = capture(args.home, npm, unmanaged)
     except CaptureError as exc:
         print(f'plugins-capture: {exc}', file=sys.stderr)
         return 1

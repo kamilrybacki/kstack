@@ -716,3 +716,58 @@ def test_reconcile_runs_steps_under_the_budget_and_leaves_skipped_steps_as_drift
                                which=lambda name: name)
     assert captured['budget'] == 77
     assert {item['target'] for item in report['drift']} == {'p0@m', 'p1@m'}
+
+
+def _with_unmanaged(harness='codex', names=('vendor-bundled',)):
+    manifest = copy.deepcopy(MANIFEST)
+    for name in names:
+        manifest[harness]['marketplaces'][name] = {'unmanaged': True}
+    return manifest
+
+
+def test_check_accepts_unmanaged_marketplace():
+    result = desired(_with_unmanaged())
+    assert result['manifest']['codex']['marketplaces']['vendor-bundled'] == {'unmanaged': True}
+
+
+@pytest.mark.parametrize('entry', [
+    {'unmanaged': False},
+    {'unmanaged': 'yes'},
+    {'unmanaged': 1},
+    {'unmanaged': True, 'repo': 'example/market'},
+    {'unmanaged': True, 'implicit': True},
+])
+def test_check_rejects_invalid_unmanaged_entry(entry):
+    manifest = copy.deepcopy(MANIFEST)
+    manifest['codex']['marketplaces']['vendor-bundled'] = entry
+    with pytest.raises(ProtocolError):
+        desired(manifest)
+
+
+def test_check_rejects_plugin_from_unmanaged_marketplace():
+    manifest = _with_unmanaged()
+    manifest['codex']['plugins']['delta@vendor-bundled'] = {'enabled': True}
+    with pytest.raises(ProtocolError):
+        desired(manifest)
+
+
+def test_plan_leaves_unmanaged_codex_plugins_and_marketplace_alone():
+    live = matching_live()
+    live['codex']['marketplaces'] = {'vendor-bundled': {'repo': ''}}
+    live['codex']['plugins'].update({'browser@vendor-bundled': {'enabled': True},
+                                     'stale@openai-curated': {'enabled': True}})
+    plan = plugins.build_plan(desired(_with_unmanaged()), live, {}, prefix='/p')
+    assert argvs(plan) == [['codex', 'plugin', 'remove', 'stale@openai-curated']]
+
+
+def test_plan_never_adds_unmanaged_marketplace_missing_on_host():
+    plan = plugins.build_plan(desired(_with_unmanaged()), matching_live(), {}, prefix='/p')
+    assert plan['steps'] == []
+
+
+def test_plan_leaves_unmanaged_claude_marketplace_alone():
+    live = matching_live()
+    live['claude']['marketplaces']['local-market'] = {'repo': 'example/local'}
+    live['claude']['plugins']['mine@local-market'] = {'enabled': True, 'version': '1.0.0', 'sha': ''}
+    manifest = _with_unmanaged('claude', ('local-market',))
+    assert plugins.build_plan(desired(manifest), live, {}, prefix='/p')['steps'] == []
