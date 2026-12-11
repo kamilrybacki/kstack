@@ -1,5 +1,6 @@
 """claude-home.py and agents-sync.sh when the hub is the plugin writer."""
 import json
+import os
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -86,6 +87,7 @@ def test_hub_writer_leaves_the_hooks_key_to_the_hub(home_mod):
     assert 'hooks' not in home_mod.merged_settings({})
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='Windows receivers get no hooks key; jev registers POSIX bridge commands')
 def test_repo_jev_hooks_match_what_jev_registers_so_the_flag_off_merge_adds_no_duplicates(home_mod):
     sys.path.insert(0, str(ROOT / 'jev'))
     from register_hooks import TARGETS, updated_config

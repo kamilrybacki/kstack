@@ -427,6 +427,7 @@ def stub(dirpath, name, body='', exit_code=0):
     return log
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='stub CLIs are shebang scripts; Windows cannot exec them (PATHEXT resolution is covered by the which tests)')
 def test_execute_runs_argv_without_a_shell_and_records_failures(tmp_path):
     log = stub(tmp_path, 'claude')
     stub(tmp_path, 'codex', exit_code=3)
@@ -449,6 +450,7 @@ def test_execute_missing_executable_is_a_failed_step(tmp_path):
     assert results[0]['ok'] is False and results[0]['kind'] == 'cli_missing'
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='stub CLIs are shebang scripts; Windows cannot exec them (PATHEXT resolution is covered by the which tests)')
 def test_execute_times_out(tmp_path):
     stub(tmp_path, 'claude', body='import time; time.sleep(30)')
     plan = {'steps': [{'harness': 'claude', 'action': 'install', 'target': 'a@m',
@@ -458,6 +460,7 @@ def test_execute_times_out(tmp_path):
     assert results[0]['ok'] is False and results[0]['kind'] == 'step_failed'
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='stub CLIs are shebang scripts; Windows cannot exec them (PATHEXT resolution is covered by the which tests)')
 def test_execute_drops_posix_fd_state_from_environment(tmp_path):
     out = tmp_path / 'env.out'
     stub(tmp_path, 'claude', body=f"open({str(out)!r}, 'w').write(','.join(sorted(__import__('os').environ)))")
