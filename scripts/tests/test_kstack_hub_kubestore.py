@@ -162,3 +162,63 @@ def test_server_errors_are_hub_errors(fake, store):
     fake.handle = lambda method, path, body: (500, {'reason': 'InternalError', 'message': 'boom'})
     with pytest.raises(HubError, match='500'):
         store.get('main-host')
+
+
+# --- transient 429 / 503 on a read are retried with backoff ---------------------------------------
+
+def flaky(fake, failures):
+    """Answer the first `failures` requests with each status in turn, then behave normally."""
+    real, pending = fake.handle, list(failures)
+
+    def handle(method, path, body):
+        if pending:
+            return pending.pop(0), {'reason': 'TooManyRequests'}
+        return real(method, path, body)
+    fake.handle = handle
+    return pending
+
+
+def sleeping_store(fake, sa, sleeps):
+    return KubeStore(base_url=fake.url, sa_dir=sa, clock=lambda: NOW, sleep=sleeps.append)
+
+
+@pytest.mark.parametrize('status', [429, 503])
+def test_list_retries_a_transient_throttle(fake, sa, store, status):
+    sleeps = []
+    flaky(fake, [status, status])
+    assert sleeping_store(fake, sa, sleeps).list() == ['main-host']
+    assert len(sleeps) == 2 and all(0 < pause <= 5 for pause in sleeps)
+
+
+def test_throttle_gives_up_after_three_attempts(fake, sa, store):
+    sleeps = []
+    pending = flaky(fake, [429, 429, 429, 429])
+    with pytest.raises(HubError, match='429'):
+        sleeping_store(fake, sa, sleeps).list()
+    assert len(sleeps) == 2 and pending == [429]       # three requests made, one left unread
+
+
+@pytest.mark.parametrize('header, expected', [('2', 2), ('900', 5), ('0', 0), ('soon', None)])
+def test_retry_after_is_honored_and_capped(fake, sa, store, header, expected):
+    sleeps = []
+    fake.reply_headers = {'Retry-After': header}
+    flaky(fake, [429])
+    sleeping_store(fake, sa, sleeps).list()
+    assert len(sleeps) == 1
+    assert sleeps[0] == expected if expected is not None else 0 < sleeps[0] <= 5   # junk: default backoff
+
+
+def test_backoff_grows_without_retry_after(fake, sa, store):
+    sleeps = []
+    flaky(fake, [503, 503])
+    sleeping_store(fake, sa, sleeps).list()
+    assert 0 < sleeps[0] < sleeps[1] <= 5
+
+
+@pytest.mark.parametrize('status', [401, 403, 500, 502])
+def test_other_statuses_are_not_retried(fake, sa, store, status):
+    sleeps = []
+    pending = flaky(fake, [status, status])
+    with pytest.raises(HubError, match=str(status)):
+        sleeping_store(fake, sa, sleeps).list()
+    assert sleeps == [] and pending == [status]

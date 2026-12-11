@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,6 +28,10 @@ SA_DIR = Path('/var/run/secrets/kubernetes.io/serviceaccount')
 PLURAL = 'kstacksubscriptions'
 RETRIES = 5
 TIMEOUT = 10
+THROTTLE_STATUSES = (429, 503)   # the API server asking the client to come back shortly
+THROTTLE_ATTEMPTS = 3            # requests made for one read, the first included
+THROTTLE_BACKOFF = 0.5           # seconds before the second attempt; doubles each time
+THROTTLE_CAP = 5                 # longest single pause, whatever Retry-After says
 NAMESPACE = HOST_ID   # a namespace is a DNS-1123 label too
 
 
@@ -42,7 +47,7 @@ def in_cluster_url():
 
 class KubeStore(SubscriptionStore):
     def __init__(self, namespace=None, clock=utc_now, base_url=None, sa_dir=SA_DIR, timeout=TIMEOUT,
-                 retries=RETRIES):
+                 retries=RETRIES, sleep=time.sleep):
         super().__init__(clock)
         self.sa_dir = Path(sa_dir)
         self.base_url = (base_url or in_cluster_url()).rstrip('/')
@@ -53,6 +58,7 @@ class KubeStore(SubscriptionStore):
             raise HubError(f'namespace {self.namespace!r} is not a DNS-1123 label')
         self.timeout = timeout
         self.retries = retries
+        self._sleep = sleep
         self._context = None
 
     def _read_namespace(self):
@@ -81,7 +87,33 @@ class KubeStore(SubscriptionStore):
             raise HubError('cannot read the service-account token') from exc
 
     def _request(self, method, path, body=None):
-        """(status code, decoded JSON). 404 and 409 are returned; other failures raise HubError."""
+        """(status code, decoded JSON). 404 and 409 are returned; other failures raise HubError.
+
+        A read that meets 429 or 503 is tried again after a short, bounded pause (see `_pause`); it is
+        idempotent, so repeating it is safe. Writes are never repeated here: their conflicts are
+        handled by `_update`."""
+        attempts = THROTTLE_ATTEMPTS if method == 'GET' else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._send(method, path, body)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in THROTTLE_STATUSES or attempt == attempts:
+                    raise HubError(f'kubernetes API {method} {path}: HTTP {exc.code} {exc.reason}') from None
+                self._sleep(self._pause(exc, attempt))
+
+    def _pause(self, exc, attempt):
+        """Seconds to wait before the next attempt: Retry-After when it is a non-negative number of
+        seconds (an HTTP-date or junk is ignored), else exponential backoff; never over THROTTLE_CAP."""
+        try:
+            wanted = float(exc.headers.get('Retry-After'))
+        except (AttributeError, TypeError, ValueError):
+            wanted = -1
+        if not 0 <= wanted < float('inf'):
+            wanted = THROTTLE_BACKOFF * 2 ** (attempt - 1)
+        return min(wanted, THROTTLE_CAP)
+
+    def _send(self, method, path, body):
+        """One HTTP exchange. An HTTPError other than 404 and 409 propagates to `_request`."""
         data = None if body is None else json.dumps(body).encode('utf-8')
         request = urllib.request.Request(self.base_url + path, data=data, method=method, headers={
             'Authorization': f'Bearer {self._token()}', 'Accept': 'application/json',
@@ -94,7 +126,7 @@ class KubeStore(SubscriptionStore):
         except urllib.error.HTTPError as exc:
             if exc.code in (404, 409):
                 return exc.code, None
-            raise HubError(f'{where}: HTTP {exc.code} {exc.reason}') from None
+            raise
         except (urllib.error.URLError, OSError) as exc:
             reason = getattr(exc, 'reason', exc)
             raise HubError(f'{where}: unreachable ({type(reason).__name__})') from None

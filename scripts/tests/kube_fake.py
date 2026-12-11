@@ -25,6 +25,7 @@ class FakeKube:
         self.objects = {}                 # (namespace, name) -> object
         self.requests = []                # (method, path, authorization header)
         self.before_write = None          # hook(fake, namespace, name), called before a write
+        self.reply_headers = {}           # extra response headers, e.g. Retry-After
         self._counter = 0
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(('127.0.0.1', 0), _handler(self))
@@ -117,6 +118,8 @@ def _handler(fake):
             self.send_response(code)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(data)))
+            for key, value in fake.reply_headers.items():
+                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(data)
 
