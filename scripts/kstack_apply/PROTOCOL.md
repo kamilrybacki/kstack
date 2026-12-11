@@ -491,6 +491,11 @@ repos, versions and SHAs only, never an install path).
   `--plugins-timeout` (env `KSTACK_HUB_PLUGINS_TIMEOUT`, default 900 s, must be positive) instead
   of the 120 s SSH default; keep it above the receiver budget. A timed-out push is resolved by a
   status probe, and committed files with blocking plugin drift are `plugins_failed`, never `applied`.
+- **Node location**: an absolute `KSTACK_NODE_DIR` (process env or the kstack env file;
+  a relative value is ignored) is put first on the PATH of the plugin steps and of the `npm`
+  and `node` lookups. Use it when the `npm` on PATH is a shim that the sshd session cannot
+  run, e.g. on Windows a version-manager shim behind a user-created junction fails with
+  Windows error 448 (untrusted mount point).
 - **`converge` op**: a signed bundle with the same digest and managed set as the last apply,
   `op: "converge"`. The receiver re-runs only the plugin steps of the already committed manifest:
   it requires `generation` to equal the current high-water mark and the committed generation,

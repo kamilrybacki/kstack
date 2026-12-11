@@ -4,7 +4,9 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import ntpath
 import os
+import posixpath
 import re
 from pathlib import Path
 import shutil
@@ -82,6 +84,8 @@ class Config:
             raise ProtocolError('state path must be absolute')
         no_symlink_ancestors(self.state, include_leaf=True)
         self.subscription = get('KSTACK_SUBSCRIPTION')
+        node_dir = get('KSTACK_NODE_DIR')
+        self.node_dir = node_dir if node_dir and (ntpath.isabs(node_dir) if self.windows else posixpath.isabs(node_dir)) else None
         try:
             self.backup_keep = max(1, int(get('KSTACK_BACKUP_KEEP', DEFAULT_BACKUP_KEEP)))
         except ValueError:
@@ -915,7 +919,10 @@ def committed_fields(cfg, committed, pointer):
 def run_plugins(cfg, plugins, windows):
     """Post-commit plugin reconcile. A crash here is reported as drift: the file commit already happened."""
     try:
-        return plugin_sync.reconcile(plugins, cfg.home, cfg.state, env=cfg.env, windows=windows)
+        env = {key: value for key, value in cfg.env.items() if key != 'KSTACK_NODE_DIR'}
+        if cfg.node_dir:
+            env['KSTACK_NODE_DIR'] = cfg.node_dir
+        return plugin_sync.reconcile(plugins, cfg.home, cfg.state, env=env, windows=windows)
     except Exception as error:  # noqa: BLE001 - never turn a committed apply into an error
         return {'execute': plugins['execute'], 'plan': [], 'results': [], 'version_ahead': [],
                 'drift': [{'harness': 'all', 'kind': 'step_failed', 'target': 'reconcile',
