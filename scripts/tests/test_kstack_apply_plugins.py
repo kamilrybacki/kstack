@@ -4,6 +4,7 @@ import os
 import stat
 import sys
 import textwrap
+import types
 from pathlib import Path
 
 import pytest
@@ -644,3 +645,71 @@ def test_repo_manifest_plan_on_an_empty_home_is_pinned():
         'claude plugin install serena@claude-plugins-official --scope user',
         'npm install -g --prefix /home/example/.local optimaizr@0.10.1',
     ]
+
+
+# --- total plugin time budget ---------------------------------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def _steps(count):
+    return {'steps': [{'harness': 'claude', 'action': 'install', 'target': f'p{index}@m',
+                       'argv': ['claude', 'plugin', 'install', f'p{index}@m'], 'data': False}
+                      for index in range(count)], 'drift': [], 'version_ahead': []}
+
+
+def test_execute_caps_each_step_to_the_remaining_budget_and_skips_the_rest_once_spent():
+    clock, seen = _Clock(), []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs['timeout'])
+        clock.now += 60
+        return types.SimpleNamespace(returncode=0)
+
+    results = plugins.execute_plan(_steps(4), env={'PATH': ''}, timeout=300, which=lambda name: name,
+                                   run=run, budget=100, clock=clock)
+    assert seen == [100, 40]
+    assert [item['ok'] for item in results] == [True, True, False, False]
+    # a step that never ran is reported as incomplete, so the drift stays blocking and the push is not "applied"
+    assert [item['kind'] for item in results[2:]] == ['step_failed', 'step_failed']
+    assert [item['target'] for item in results[2:]] == ['p2@m', 'p3@m']
+
+
+def test_execute_without_a_budget_keeps_the_per_step_timeout():
+    seen = []
+    plugins.execute_plan(_steps(2), env={'PATH': ''}, timeout=300, which=lambda name: name,
+                         run=lambda argv, **kw: (seen.append(kw['timeout']), types.SimpleNamespace(returncode=0))[1])
+    assert seen == [300, 300]
+
+
+def test_plugin_budget_default_and_override():
+    assert plugins.plugin_budget({}) == plugins.TOTAL_BUDGET == 600
+    assert plugins.plugin_budget({'KSTACK_APPLY_PLUGIN_BUDGET': '90'}) == 90
+    for bad in ('0', '-5', 'abc', '', '99999', '1.5'):
+        assert plugins.plugin_budget({'KSTACK_APPLY_PLUGIN_BUDGET': bad}) == plugins.TOTAL_BUDGET
+
+
+def test_reconcile_runs_steps_under_the_budget_and_leaves_skipped_steps_as_drift(tmp_path, monkeypatch):
+    captured = {}
+    plan = dict(_steps(2), info=[])
+
+    def fake_execute(plan_, **kwargs):
+        captured.update(kwargs)
+        return [{'harness': s['harness'], 'action': s['action'], 'target': s['target'], 'ok': False, 'kind': 'step_failed'}
+                for s in plan_['steps']]
+
+    monkeypatch.setattr(plugins, 'execute_plan', fake_execute)
+    monkeypatch.setattr(plugins, 'make_plan', lambda *a, **k: (plan, {'PATH': ''}, {}, ''))
+    monkeypatch.setattr(plugins, 'read_live', lambda *a, **k: {})
+    monkeypatch.setattr(plugins, 'load_state', lambda *a, **k: {})
+    monkeypatch.setattr(plugins, 'update_state', lambda state, *a, **k: state)
+    env = {'PATH': str(tmp_path), 'KSTACK_APPLY_PLUGIN_BUDGET': '77'}
+    report = plugins.reconcile({'execute': True, 'manifest': {}}, tmp_path, tmp_path, env=env, windows=False,
+                               which=lambda name: name)
+    assert captured['budget'] == 77
+    assert {item['target'] for item in report['drift']} == {'p0@m', 'p1@m'}

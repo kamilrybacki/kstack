@@ -169,7 +169,9 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     generation = store.allocate(host_id, digest, ctx['source_sha'], 'apply', ctx['issued_at'],
                                 minimum=pre['generation'], identity=identity)
     bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'], plugins=plugins)
-    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
+    # A bundle that carries plugin steps gets the longer timeout; the status calls keep the short one.
+    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
+                  timeout=plugin_timeout(ctx) if plugins else ctx['timeout'])
     verdict = classify(result, host_id, generation, digest)
     if verdict == 'applied':
         store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
@@ -185,8 +187,12 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
         if (probe.reply.get('committed_generation') == generation and probe.reply.get('committed_digest') == digest
                 and probe.reply.get('committed_identity') == identity):
             store.record_result(host_id, generation, {'status': 'applied', 'digest': digest, 'fingerprint': fingerprint})
-            return _with_drift({'status': 'applied', 'generation': generation, 'digest': digest,
-                                'fingerprint': fingerprint}, drift, plugin_drift)
+            # The reply was lost (a timeout, say): the files landed, but plugin steps may be unfinished.
+            # What the receiver measures now decides; a timeout is never reported as applied over that.
+            probed = _plugins_drift(probe.reply)
+            incomplete = plugins and _blocking(probed)
+            return _with_drift({'status': 'plugins_failed' if incomplete else 'applied', 'generation': generation,
+                                'digest': digest, 'fingerprint': fingerprint}, drift, probed if plugins else plugin_drift)
         message = f'push outcome {result.transport or "unclear"}; the host did not apply it'
         return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message, drift, plugin_drift)
     message = f'push outcome {result.transport or "unclear"}; status probe failed'

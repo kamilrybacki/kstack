@@ -693,6 +693,66 @@ def test_info_only_version_differs_drift_does_not_block_in_sync(lab, monkeypatch
     assert lab.store.get('main-host')['target']['generation'] == allocated
 
 
+# --- a timeout is never "applied" while plugin steps are incomplete -----------------------
+
+def _timeout_after_real_push(monkeypatch, seen):
+    """Run each push for real, but make the second one (the full apply) look like an SSH timeout."""
+    from kstack_hub import reconcile as hubreconcile
+    from kstack_hub.push import PushResult
+    real, calls = hubreconcile.push, []
+
+    def wrapped(entry, payload, key, env=None, timeout=None):
+        calls.append(timeout)
+        seen.append(timeout)
+        result = real(entry, payload, key, env=env, timeout=timeout)
+        if len(calls) == 2:
+            return PushResult(reply=None, transport='timeout', stderr='', returncode=None)
+        return result
+
+    monkeypatch.setattr(hubreconcile, 'push', wrapped)
+
+
+def test_timed_out_plugin_push_with_incomplete_steps_is_plugins_failed_not_applied(lab, monkeypatch):
+    _plugin_lab(lab, plugins=True)
+    seen = []
+    _timeout_after_real_push(monkeypatch, seen)
+    outcome = _run_host_plain(lab, plugins=True)
+    assert outcome['status'] == 'plugins_failed', outcome
+    assert any(item['kind'] == 'cli_missing' for item in outcome['plugins_drift']), outcome
+    assert lab.store.get('main-host')['applied']['generation'] == outcome['generation']
+
+
+def test_timed_out_push_without_plugin_drift_is_still_applied(lab, monkeypatch):
+    _plugin_lab(lab, plugins=False)
+    _timeout_after_real_push(monkeypatch, [])
+    outcome = _run_host_plain(lab, plugins=False)
+    assert outcome['status'] == 'applied', outcome
+
+
+def test_plugin_carrying_push_uses_the_larger_plugins_timeout(lab, monkeypatch):
+    _plugin_lab(lab, plugins=True)
+    seen = []
+    _timeout_after_real_push(monkeypatch, seen)
+    ctx_timeouts = {'timeout': 20, 'plugins_timeout': 777}
+    from kstack_hub import reconcile as hubreconcile
+    original = _ctx
+    monkeypatch.setitem(globals(), '_ctx', lambda lab_: {**original(lab_), **ctx_timeouts})
+    _run_host_plain(lab, plugins=True)
+    # preflight status, apply push, status probe
+    assert seen == [20, 777, 20], seen
+    assert hubreconcile.plugin_timeout({'timeout': 20}) == 20
+
+
+def test_plain_push_keeps_the_default_timeout_even_when_plugins_timeout_is_set(lab, monkeypatch):
+    _plugin_lab(lab, plugins=False)
+    seen = []
+    _timeout_after_real_push(monkeypatch, seen)
+    original = _ctx
+    monkeypatch.setitem(globals(), '_ctx', lambda lab_: {**original(lab_), 'plugins_timeout': 777})
+    _run_host_plain(lab, plugins=False)
+    assert seen == [20, 20, 20], seen
+
+
 # --- plugin-only failures are not re-pushed every cycle --------------------------------------
 
 def _apply_state(lab):

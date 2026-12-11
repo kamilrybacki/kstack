@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from .protocol import ProtocolError, child_env
@@ -303,14 +304,27 @@ def _default_which(env):
     return lambda name: shutil.which(name, path=env.get('PATH'))
 
 
-def execute_plan(plan, *, env, timeout, windows=False, which=None, run=subprocess.run):
-    """Run each step in order; a failing step never aborts the rest. Output is not retained."""
+def execute_plan(plan, *, env, timeout, windows=False, which=None, run=subprocess.run, budget=None,
+                 clock=time.monotonic):
+    """Run each step in order; a failing step never aborts the rest. Output is not retained.
+
+    ``budget`` caps the whole run in seconds: each step gets at most the time left, and once it is
+    spent the remaining steps are reported as failed without running, so they stay drift."""
     which = which or _default_which(env)
     child = child_env(env)
+    started = clock()
     results = []
     for step in plan['steps']:
         outcome = {'harness': step['harness'], 'action': step['action'], 'target': step['target'], 'ok': False}
         argv = list(step['argv'])
+        step_limit = timeout
+        if budget is not None:
+            remaining = budget - (clock() - started)
+            if remaining <= 0:
+                outcome['kind'] = 'step_failed'
+                results.append(outcome)
+                continue
+            step_limit = min(timeout, remaining)
         try:
             exe = resolve_executable(argv[0], which=which)
             if exe is None:
@@ -319,7 +333,7 @@ def execute_plan(plan, *, env, timeout, windows=False, which=None, run=subproces
                 argv = [exe] + argv[1:]
                 check_argv(argv, windows=windows)
                 done = run(argv, shell=False, env=child, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=timeout)
+                           stderr=subprocess.DEVNULL, timeout=step_limit)
                 outcome['ok'] = done.returncode == 0
                 if not outcome['ok']:
                     outcome['kind'] = 'step_failed'
@@ -489,6 +503,19 @@ def step_timeout(env) -> int:
     return STEP_TIMEOUT
 
 
+# Total time one plugin run may take. The hub's SSH timeout for a plugin-carrying push
+# (kstack_hub.push.DEFAULT_PLUGINS_TIMEOUT) must stay above it.
+TOTAL_BUDGET = 600
+
+
+def plugin_budget(env) -> int:
+    """Total plugin run budget; ``KSTACK_APPLY_PLUGIN_BUDGET`` overrides it within 1..7200 seconds."""
+    raw = env.get('KSTACK_APPLY_PLUGIN_BUDGET')
+    if raw is not None and raw.isdigit() and 1 <= int(raw) <= 7200:
+        return int(raw)
+    return TOTAL_BUDGET
+
+
 def tool_env(env, home, *, prefix, windows):
     """Copy of ``env`` whose PATH also holds the user tool dirs; sshd forced commands get a minimal PATH."""
     join = ntpath.join if windows else posixpath.join
@@ -527,7 +554,7 @@ def reconcile(desired, home, state_dir, *, env, windows, run=subprocess.run, whi
               'drift': [], 'version_ahead': list(plan['version_ahead'])}
     if desired['execute'] and plan['steps']:
         results = execute_plan(plan, env=tools, timeout=step_timeout(env), windows=windows,
-                               which=which or _default_which(tools), run=run)
+                               which=which or _default_which(tools), run=run, budget=plugin_budget(env))
         after = read_live(home, windows=windows, which=which or _default_which(tools), prefix=prefix)
         state = load_state(state_dir)
         new_state = update_state(state, desired, plan, results, after)
