@@ -330,13 +330,23 @@ def member_bytes(members, bundle, name):
             return content.read(), members[resolved].mode & 0o777
 
 
+def path_key(windows):
+    """Comparison key for path strings: case and separators fold on Windows, identity elsewhere.
+
+    Only for comparing. What is stored (inventory, journal) keeps the spelling it was written with.
+    """
+    return ntpath.normcase if windows else (lambda path: path)
+
+
 def build_plan(managed, cfg, members, bundle, old):
     """Everything here is read-only. This must succeed before creating state."""
     desired = check_managed(managed, cfg, members)
     previous = legacy_commands(cfg)
     operations, merged, pruned = [], [], []
     next_inventory = {'files': [], 'symlinks': [], 'entries': {}, 'exclusive': desired.get('exclusive', [])}
-    owned = set(old['files']) | set(old['symlinks'])
+    windows = getattr(cfg, 'windows', os.name == 'nt')
+    key = path_key(windows)
+    owned = {key(path): path for path in (*old['files'], *old['symlinks'])}
     for kind in ('files', 'symlinks'):
         for item in desired[kind]:
             target = Path(item['target'])
@@ -347,7 +357,7 @@ def build_plan(managed, cfg, members, bundle, old):
                 if members[resolved].isdir():
                     raise ProtocolError('a directory symlink cannot be installed inside an exclusive directory')
             present = safefs.kind(target)
-            if present != 'missing' and str(target) not in owned:
+            if present != 'missing' and key(str(target)) not in owned:
                 # Adopt an unowned regular file whose bytes already match: no write.
                 if kind == 'files' and present == 'file' and safefs.read_bytes(target) == data:
                     next_inventory[kind].append(str(target))
@@ -367,7 +377,8 @@ def build_plan(managed, cfg, members, bundle, old):
                 link = cfg.state / 'releases' / storage.release_name(digest) / item['source']
                 operations.append({'action': 'symlink', 'path': target, 'target': str(link)})
     wanted = set(next_inventory['files']) | set(next_inventory['symlinks'])
-    for target in sorted(owned - wanted):
+    wanted_keys = {key(path) for path in wanted}
+    for target in sorted(path for name, path in owned.items() if name not in wanted_keys):
         path = cfg.target(target)
         present = safefs.kind(path)
         if present != 'missing':
@@ -377,12 +388,12 @@ def build_plan(managed, cfg, members, bundle, old):
             pruned.append(str(path))
     scheduled = {str(op['path']) for op in operations if op['action'] == 'delete'}
     for root in next_inventory['exclusive']:
-        for path in exclusive_extras(Path(root), wanted | scheduled):
+        for path in exclusive_extras(Path(root), wanted | scheduled, windows=windows):
             operations.append({'action': 'delete', 'path': path})
             pruned.append(str(path))
     deleted = {str(op['path']) for op in operations if op['action'] == 'delete'}
     for root in next_inventory['exclusive']:
-        for path in exclusive_empty_dirs(Path(root), deleted, wanted):
+        for path in exclusive_empty_dirs(Path(root), deleted, wanted, windows=windows):
             operations.append({'action': 'rmdir', 'path': path})
             pruned.append(str(path))
     authoritative = desired.get('settings', {})
@@ -421,7 +432,7 @@ class BudgetExceeded(ProtocolError):
     """A bounded scan ran out of its shared entry or byte budget."""
 
 
-def exclusive_extras(root, keep, limit=10000, budget=None):
+def exclusive_extras(root, keep, limit=10000, budget=None, *, windows=False):
     """Regular files and links under root that are not in keep. Never follows links.
 
     `budget` is a shared one-element list holding the entries still allowed, so several roots draw on one limit.
@@ -451,10 +462,12 @@ def exclusive_extras(root, keep, limit=10000, budget=None):
             extras.append(entry.path)
         else:
             raise ProtocolError('refusing special file inside exclusive directory')
-    return sorted(path for path in extras if str(path) not in keep)
+    key = path_key(windows)
+    kept = {key(str(path)) for path in keep}
+    return sorted(path for path in extras if key(str(path)) not in kept)
 
 
-def exclusive_empty_dirs(root, deleted, wanted, limit=10000):
+def exclusive_empty_dirs(root, deleted, wanted, limit=10000, *, windows=False):
     """Directories under root (never root itself) that are empty once `deleted` is gone, deepest first.
 
     A directory counts as occupied when any entry that is not being deleted, or any path in `wanted`,
@@ -463,6 +476,8 @@ def exclusive_empty_dirs(root, deleted, wanted, limit=10000):
     info = safefs.lstat(root)
     if info is None or not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
         return []
+    key = path_key(windows)
+    gone = {key(str(path)) for path in deleted}
     directories, occupied = set(), set()
 
     def occupy(path):
@@ -479,7 +494,7 @@ def exclusive_empty_dirs(root, deleted, wanted, limit=10000):
         path = Path(entry.path)
         if entry.is_dir():
             directories.add(path)
-        elif str(path) not in deleted:
+        elif key(str(path)) not in gone:
             occupy(path)
     for path in wanted:
         if root in Path(path).parents:
@@ -710,7 +725,7 @@ def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             unchecked.append(root)
             continue
         try:
-            found.extend(str(path) for path in exclusive_extras(Path(root), wanted, budget=entries))
+            found.extend(str(path) for path in exclusive_extras(Path(root), wanted, budget=entries, windows=windows))
         except BudgetExceeded:
             incomplete = True
             unchecked.append(root)
@@ -721,13 +736,15 @@ def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
 
 def candidates(cfg, owned):
     result = []
+    key = path_key(getattr(cfg, 'windows', os.name == 'nt'))
+    owned_keys = {key(str(path)) for path in owned}
     directories = {cfg.home / '.local/bin', cfg.config_home / 'jev/fragments', cfg.config_home / 'systemd/user',
                    cfg.home / '.config/jev/fragments', cfg.home / '.config/systemd/user'}
     for directory in sorted(directories):
         no_symlink_ancestors(directory, include_leaf=True)
         for name, entry_kind, detail in safefs.survey(directory, 1024 * 1024, 2048):
             path = directory / name
-            if str(path) in owned:
+            if key(str(path)) in owned_keys:
                 continue
             if entry_kind == 'link':
                 target, dangling = Path(detail[0]), detail[1]
@@ -1155,13 +1172,15 @@ def execute(header, bundle, cfg, result):
         if (record and record['before_current'] == digest and record.get('before_identity') == identity
                 and recovered.get('id') != record['id']):
             # Restore the actual before-state, including user edits preceding that apply.
-            fresh_merges = {str(item['path']): item for item in operations if item['action'] == 'merge'}
+            cfg_windows = getattr(cfg, 'windows', windows)
+            pkey = path_key(cfg_windows)
+            fresh_merges = {pkey(str(item['path'])): item for item in operations if item['action'] == 'merge'}
             operations, pruned = [], []
             for operation in record['ops']:
                 path = Path(operation['path'])
                 if cfg.state == path or cfg.state in path.parents:
                     continue
-                fresh_merge = fresh_merges.pop(str(path), None)
+                fresh_merge = fresh_merges.pop(pkey(str(path)), None)
                 before = operation['before']
                 if not storage.matches(path, operation['after'], allow_dir=operation.get('action') in ('rmdir', 'mkdir')):
                     if path in (cfg.paths[key] for key in SUPPORTED):
@@ -1172,7 +1191,7 @@ def execute(header, bundle, cfg, result):
                 operations.append(restore_operation(cfg, path, before, operation.get('action')))
             operations.extend(fresh_merges.values())
             # Inventory must describe restored ownership, including adopted legacy hooks.
-            inv_op = next((item for item in record['ops'] if item['path'] == str(cfg.state / 'inventory.json')), None)
+            inv_op = next((item for item in record['ops'] if pkey(item['path']) == pkey(str(cfg.state / 'inventory.json'))), None)
             if inv_op and inv_op['before']['kind'] == 'file':
                 next_inventory = json.loads(safefs.read_text(cfg.state / inv_op['before']['backup']))
             # Files added under a restored exclusive root since that apply are not in the before-state: remove them.
@@ -1186,7 +1205,7 @@ def execute(header, bundle, cfg, result):
                     # Unknown before-membership: delete nothing rather than guess.
                     continue
                 keep = restored | scheduled | set(existing[root])
-                for found in exclusive_extras(root_path, keep):
+                for found in exclusive_extras(root_path, keep, windows=cfg_windows):
                     path = cfg.target(str(found))
                     operations.append({'action': 'delete', 'path': path})
                     pruned.append(str(path))
