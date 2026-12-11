@@ -9,6 +9,7 @@ Standard library only, so it runs before any pip install.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -68,6 +69,30 @@ def check(condition: bool, message: str) -> None:
     print("ok:", message)
 
 
+def hook_commands(settings: Path) -> list[str]:
+    """Commands of every hook in a harness settings file ([] when absent)."""
+    if not settings.is_file():
+        return []
+    root = json.loads(settings.read_text(encoding="utf-8"))
+    return [hook["command"] for groups in root.get("hooks", {}).values()
+            for group in groups for hook in group.get("hooks", [])]
+
+
+def runs_program(command: str, program: str) -> bool:
+    """True when a rendered hook command invokes program.
+
+    Windows renders an encoded PowerShell script, so the program name is only
+    visible after decoding; POSIX renders the plain shell words.
+    """
+    marker = "-EncodedCommand "
+    if os.name == "nt":
+        if marker not in command:
+            return False
+        script = base64.b64decode(command.split(marker, 1)[1]).decode("utf-16le")
+        return "& '" + program + "'" in script
+    return command.split()[0] == program
+
+
 def run_apply(work: Path, launcher: str) -> None:
     key = work / "hub-sign"
     home = work / "home"
@@ -95,8 +120,9 @@ def run_apply(work: Path, launcher: str) -> None:
     check(code == 0 and result.get("ok"), "apply succeeds" if code == 0 else f"apply succeeds: {result}")
     check(target.read_bytes() == PAYLOAD, "payload landed byte for byte (CRLF, CR, 0x1A, BOM, NUL kept)")
     settings = home / ".claude" / "settings.json"
-    check(settings.is_file() and "tool" in settings.read_text(encoding="utf-8"), "hook entry rendered into settings.json")
-    json.loads(settings.read_text(encoding="utf-8"))
+    commands = hook_commands(settings)
+    check(len(commands) == 1, "one hook entry rendered into settings.json (found %d)" % len(commands))
+    check(bool(commands) and runs_program(commands[0], "tool"), "hook command runs the declared program")
 
     code, result = receive(launcher, env, envelope(work, key, op="apply", generation=1, bundle=bundle, managed=managed))
     check(code != 0 and not result.get("ok"), "replayed generation is refused")
@@ -104,7 +130,7 @@ def run_apply(work: Path, launcher: str) -> None:
     code, result = receive(launcher, env, envelope(work, key, op="apply", generation=2, bundle=archive("x", b""), managed={"files": [], "entries": {}, "symlinks": []}))
     check(code == 0 and result.get("ok"), "second apply prunes the first")
     check(not target.exists(), "pruned payload is gone")
-    check("tool" not in settings.read_text(encoding="utf-8"), "pruned hook entry is gone from settings.json")
+    check(not hook_commands(settings), "pruned hook entry is gone from settings.json")
 
     other = work / "hub-other"
     keygen(other)
