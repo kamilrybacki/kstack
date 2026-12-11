@@ -156,3 +156,68 @@ def test_kstack_env_reads_non_ascii_utf8(tmp_path):
     path.write_text('KSTACK_MAIN_HOST=h\u00e9llo.example.invalid\n', encoding='utf-8')
     values = kstack_env.load_file(path)
     assert values['KSTACK_MAIN_HOST'] == 'h\u00e9llo.example.invalid'
+
+
+def test_lock_write_failure_closes_fd_and_removes_half_written_lockfile(monkeypatch, tmp_path):
+    state = tmp_path / 'state'
+    state.mkdir()
+    real_open, real_close, real_write = os.open, os.close, os.write
+    lock_fds, closed = [], []
+
+    def spy_open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if Path(path).name == 'apply.lock':
+            lock_fds.append(fd)
+        return fd
+
+    def failing_write(fd, data):
+        if fd in lock_fds:
+            raise OSError(28, 'No space left on device')
+        return real_write(fd, data)
+
+    def spy_close(fd):
+        closed.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(os, 'open', spy_open)
+    monkeypatch.setattr(os, 'write', failing_write)
+    monkeypatch.setattr(os, 'close', spy_close)
+    with pytest.raises(OSError):
+        with storage.ApplyLock(state, windows=True):
+            pytest.fail('must not acquire')
+    assert lock_fds and set(lock_fds) <= set(closed)
+    assert not (state / 'apply.lock').exists()
+    monkeypatch.undo()
+    with storage.ApplyLock(state, windows=True):
+        pass
+
+
+def test_windows_lock_release_unlinks_under_the_claim_guard(monkeypatch, tmp_path):
+    state = tmp_path / 'state'
+    state.mkdir()
+    held = []
+    real_claim, real_unlink = storage.claim_lock, fsretry.unlink
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def tracking_claim(path):
+        with real_claim(path):
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    unlinks = []
+
+    def spy_unlink(path, *args, **kwargs):
+        unlinks.append((Path(path).name, bool(held)))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(storage, 'claim_lock', tracking_claim)
+    monkeypatch.setattr(fsretry, 'unlink', spy_unlink)
+    with storage.ApplyLock(state, windows=True):
+        pass
+    assert ('apply.lock', True) in unlinks
+    assert not (state / 'apply.lock').exists()

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 import uuid
 
 from .protocol import ProtocolError
@@ -174,8 +175,7 @@ class ApplyLock:
             for attempt in range(2):
                 try:
                     self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
-                    os.write(self.fd, json.dumps({'pid': os.getpid(), 'token': self.token}).encode())
-                    os.fsync(self.fd)
+                    self._write_owner()
                     return self
                 except FileExistsError:
                     try:
@@ -202,13 +202,40 @@ class ApplyLock:
             raise
         return self
 
+    def _write_owner(self):
+        """Record the owner; a half-written lockfile would be unreclaimable, so undo the create."""
+        try:
+            os.write(self.fd, json.dumps({'pid': os.getpid(), 'token': self.token}).encode())
+            os.fsync(self.fd)
+        except BaseException:
+            fd, self.fd = self.fd, None
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            with contextlib.suppress(OSError):
+                fsretry.unlink(self.path)
+            raise
+
     def __exit__(self, *exc):
         if self.fd is not None:
             os.close(self.fd)
+            self.fd = None
         if self.windows:
-            with contextlib.suppress(OSError, ValueError):
-                if read_json(self.path, {}).get('token') == self.token:
-                    fsretry.unlink(self.path)
+            self._release_windows()
+
+    def _release_windows(self):
+        """Check the token and unlink under the claim guard so a reclaimer cannot interleave."""
+        for attempt in range(20):
+            try:
+                with claim_lock(self.path.parent):
+                    with contextlib.suppress(OSError, ValueError):
+                        if read_json(self.path, {}).get('token') == self.token:
+                            fsretry.unlink(self.path)
+                    return
+            except Locked:
+                time.sleep(0.05)
+            except OSError:
+                return
+        # Still contended: the lockfile stays and is reclaimed as stale once this pid is gone.
 
 
 @contextlib.contextmanager
