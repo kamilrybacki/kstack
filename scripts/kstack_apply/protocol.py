@@ -91,17 +91,43 @@ def check_header(header, bundle, host):
         raise ProtocolError('missing managed set')
 
 
-def ssh_keygen_path(*, windows=None, environ=None):
-    """Windows never searches PATH: the inbox OpenSSH client under SystemRoot is the only trusted copy."""
+def _trusted_windows_dir(path):
+    """A local drive-letter absolute path with no dot components; never UNC, device or drive-relative."""
+    drive, rest = ntpath.splitdrive(path) if isinstance(path, str) else ('', '')
+    parts = [part for part in rest.replace('/', '\\').split('\\')[1:] if part != ''] if rest[:1] in ('\\', '/') else []
+    if not re.fullmatch(r'[A-Za-z]:', drive) or not parts or any(part in ('.', '..') for part in parts):
+        raise ProtocolError('SystemRoot is required to locate ssh-keygen')
+    return ntpath.normpath(path)
+
+
+def _system_directory_from_api():
+    """GetSystemDirectoryW: the OS's own answer, which a child-environment variable cannot spoof."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(260)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
+    return buffer.value if 0 < length < len(buffer) else None
+
+
+def ssh_keygen_path(*, windows=None, environ=None, system_directory=None):
+    """Windows never searches PATH: the inbox OpenSSH client under System32 is the only trusted copy.
+
+    The directory comes from GetSystemDirectoryW when running against the real environment; an
+    injected or environment-derived SystemRoot must pass the same local-absolute-path check.
+    """
     if windows is None:
         windows = os.name == 'nt'
     if not windows:
         return 'ssh-keygen'
-    environ = os.environ if environ is None else environ
-    root = environ.get('SystemRoot') or environ.get('windir') or ''
-    if not ntpath.isabs(root) or not ntpath.splitdrive(root)[0]:
-        raise ProtocolError('SystemRoot is required to locate ssh-keygen')
-    return ntpath.join(root, 'System32', 'OpenSSH', 'ssh-keygen.exe')
+    if system_directory is None and environ is None:
+        system_directory = _system_directory_from_api
+    directory = system_directory() if system_directory is not None else None
+    if directory is None:
+        environ = os.environ if environ is None else environ
+        root = environ.get('SystemRoot') or environ.get('windir') or ''
+        directory = ntpath.join(_trusted_windows_dir(root), 'System32')
+    return ntpath.join(_trusted_windows_dir(directory), 'OpenSSH', 'ssh-keygen.exe')
 
 
 def child_env(environ=None):

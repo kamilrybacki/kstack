@@ -212,3 +212,33 @@ def test_windows_fingerprints_ignore_mode_bits():
     assert not storage.same(a, b, windows=False)
     assert not storage.same(a, {'kind': 'file', 'digest': 'e', 'mode': 0o644}, windows=True)
     assert not storage.same(a, None, windows=True)
+
+
+@pytest.mark.parametrize('root', [
+    '\\\\attacker\\share\\Windows', '//attacker/share/Windows', '\\\\?\\C:\\Windows', '\\\\.\\C:\\Windows',
+    'C:Windows', 'C:\\Windows\\..\\Temp', 'C:\\..\\Windows', '\\Windows', 'C:', 'C:\\',
+])
+def test_ssh_keygen_path_rejects_untrusted_system_root(root):
+    with pytest.raises(protocol.ProtocolError):
+        protocol.ssh_keygen_path(windows=True, environ={'SystemRoot': root})
+    with pytest.raises(protocol.ProtocolError):
+        protocol.ssh_keygen_path(windows=True, environ={'windir': root})
+
+
+def test_ssh_keygen_path_trusts_the_system_directory_over_the_environment():
+    env = {'SystemRoot': 'D:\\Spoofed'}
+    path = protocol.ssh_keygen_path(windows=True, environ=env, system_directory=lambda: 'C:\\Windows\\System32')
+    assert path == 'C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe'
+
+
+@pytest.mark.parametrize('system_directory', ['\\\\srv\\share\\System32', 'System32', 'C:\\Windows\\..\\System32'])
+def test_ssh_keygen_path_validates_the_system_directory_too(system_directory):
+    with pytest.raises(protocol.ProtocolError):
+        protocol.ssh_keygen_path(windows=True, environ={'SystemRoot': 'C:\\Windows'},
+                                 system_directory=lambda: system_directory)
+
+
+def test_ssh_keygen_path_falls_back_to_the_environment_when_the_api_is_unavailable():
+    assert protocol.ssh_keygen_path(windows=True, environ={'SystemRoot': 'C:\\Windows'},
+                                    system_directory=lambda: None) == \
+        'C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe'
