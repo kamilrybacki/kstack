@@ -11,6 +11,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 from . import fsretry, safefs, storage
 from . import plugins as plugin_sync
@@ -921,6 +922,39 @@ def run_plugins(cfg, plugins, windows):
                            'detail': type(error).__name__}]}
 
 
+ATTEMPT_FILE = 'plugins-attempt.json'
+
+
+def record_plugins_attempt(cfg, identity, report):
+    """Remember which plugin steps failed for this manifest, so the hub does not re-push a hopeless bundle.
+
+    Best effort: a write failure here must never turn a committed apply into an error."""
+    try:
+        drift = plugin_sync.blocking_drift(report.get('drift', []))
+        path = cfg.state / ATTEMPT_FILE
+        if not report.get('execute') or not drift:
+            safefs.remove_tree(path)
+            return
+        failed = sorted({(item['harness'], item['kind'], item['target']) for item in drift})
+        payload = {'identity': identity, 'at': time.time(),
+                   'failed': [{'harness': h, 'kind': k, 'target': t} for h, k, t in failed]}
+        storage.atomic_write(path, json.dumps(payload).encode())
+    except Exception:  # noqa: BLE001 - see docstring
+        return
+
+
+def plugins_attempt(cfg, committed):
+    """The last attempt for the committed manifest, with its age computed on this host; ``None`` when unknown."""
+    identity = committed.get('identity') if committed else None
+    stored = storage.read_json(cfg.state / ATTEMPT_FILE)
+    if not identity or not isinstance(stored, dict) or stored.get('identity') != identity:
+        return None
+    failed, at = stored.get('failed'), stored.get('at')
+    if not isinstance(failed, list) or not isinstance(at, (int, float)):
+        return None
+    return {'identity': identity, 'failed': failed, 'age': max(0, int(time.time() - at))}
+
+
 def committed_plugins(cfg, committed):
     """The ``managed.plugins`` block of the last committed generation (status headers carry no managed)."""
     identity = committed.get('identity') if committed else None
@@ -991,13 +1025,34 @@ def plan_report(cfg, desired, operations, merged, pruned):
     return report
 
 
+def converge_plugins(header, cfg, result, desired, committed, active, current_generation, windows):
+    """Re-run the plugin steps of the already committed manifest: no generation, journal, backups or file writes."""
+    digest = header['digest']
+    identity = managed_identity(digest, header['managed'])
+    if (committed is None or header['generation'] != committed['generation']
+            or header['generation'] != current_generation or committed.get('digest') != digest
+            or active != digest or committed.get('identity') != identity):
+        raise ProtocolError('converge must match the committed generation, digest and identity')
+    if desired.get('plugins') is None:
+        raise ProtocolError('converge needs a plugins manifest')
+    with storage.ApplyLock(cfg.state):
+        if (storage.generation(cfg.state) != current_generation
+                or storage.read_pointer(cfg.state / 'current', windows=windows) != active):
+            raise ProtocolError('state changed while planning; retry')
+        if (cfg.state / 'pending.json').exists():
+            raise ProtocolError('unfinished transaction; run local recover')
+        report = run_plugins(cfg, desired['plugins'], windows)
+        record_plugins_attempt(cfg, identity, report)
+    result['applied'] = {'written': [], 'merged': [], 'pruned': [], 'plugins': report}
+
+
 def execute(header, bundle, cfg, result):
     op = header['op']
     if bundle and op in ('status', 'recover'):
         validate_tar(bundle)
     windows = os.name == 'nt'
     # Reject corrupt/symlinked local metadata before following any local pointers.
-    for name in ('inventory.json', 'generation', 'pending.json', 'journal.jsonl', 'active', 'last-good', 'staged', 'recovered.json', 'releases', 'manifests', 'backups'):
+    for name in ('inventory.json', 'generation', 'pending.json', 'journal.jsonl', 'active', 'last-good', 'staged', 'recovered.json', 'releases', 'manifests', 'backups', ATTEMPT_FILE):
         no_symlink_ancestors(cfg.state / name)
         if (cfg.state / name).is_symlink():
             raise ProtocolError('symlinked receiver metadata')
@@ -1014,6 +1069,7 @@ def execute(header, bundle, cfg, result):
         result['drift'], result['incomplete'], unchecked = drift_scan(cfg, old, active)
         result['drift_complete'], result['drift_unchecked'] = not result['incomplete'], unchecked
         result.update(plugins_status(cfg, last_committed, windows))
+        result['plugins_attempt'] = plugins_attempt(cfg, last_committed)
         return
     if op in ('apply', 'rollback') and header['generation'] <= current_generation:
         raise ProtocolError('generation must be strictly increasing')
@@ -1067,6 +1123,9 @@ def execute(header, bundle, cfg, result):
     if op == 'plan':
         # Read-only: no lock, no transaction, no generation check; reports what an apply would do.
         result['plan'] = plan_report(cfg, desired, operations, merged, pruned)
+        return
+    if op == 'converge':
+        converge_plugins(header, cfg, result, desired, last_committed, active, current_generation, windows)
         return
     digest = header['digest']
     release = cfg.state / 'releases' / storage.release_name(digest)
@@ -1179,3 +1238,4 @@ def execute(header, bundle, cfg, result):
         # undo them); a rollback runs them too, converging plugins on the restored generation's manifest.
         if desired.get('plugins') is not None:
             result['applied']['plugins'] = run_plugins(cfg, desired['plugins'], windows)
+            record_plugins_attempt(cfg, identity, result['applied']['plugins'])

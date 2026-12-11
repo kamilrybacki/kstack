@@ -25,6 +25,8 @@ from . import HubError
 from .inventory import known_hosts_lines
 
 DEFAULT_TIMEOUT = 120
+# A push that carries plugin steps outlasts the receiver's plugin time budget (kstack_apply.plugins.TOTAL_BUDGET).
+DEFAULT_PLUGINS_TIMEOUT = 900
 MAX_STDOUT = 1 << 20
 MAX_STDERR = 4096
 CHUNK = 65536

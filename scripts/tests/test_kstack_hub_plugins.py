@@ -156,7 +156,7 @@ def test_status_op_stays_empty(repo):
 
 
 def test_unknown_op_is_rejected(repo):
-    with pytest.raises(HubError, match='apply, status or plan'):
+    with pytest.raises(HubError, match='apply, status, plan or converge'):
         managed(repo, 'claude', op='rollback')
 
 

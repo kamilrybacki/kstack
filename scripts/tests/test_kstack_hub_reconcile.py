@@ -691,3 +691,80 @@ def test_info_only_version_differs_drift_does_not_block_in_sync(lab, monkeypatch
     assert second['status'] == 'in_sync', second
     assert second['plugins_drift'] == info
     assert lab.store.get('main-host')['target']['generation'] == allocated
+
+
+# --- plugin-only failures are not re-pushed every cycle --------------------------------------
+
+def _apply_state(lab):
+    state = lab.tmp / 'main-host' / 'apply'
+    journal = state / 'journal.jsonl'
+    backups = sorted(str(p) for p in (state / 'backups').rglob('*')) if (state / 'backups').exists() else []
+    return (journal.read_bytes() if journal.exists() else b''), backups
+
+
+def test_plugin_only_failure_is_not_repushed_within_the_backoff(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    assert first['status'] == 'plugins_failed', first
+    generation = lab.store.get('main-host')['target']['generation']
+    before, calls = _apply_state(lab), len(lab.calls())
+    for _ in range(3):
+        again = lab.reconcile()[1]['main-host']
+        assert again['status'] == 'plugins_failed', again
+        assert any(item['kind'] == 'cli_missing' for item in again['plugins_drift']), again
+        assert again['generation'] == generation
+    assert lab.store.get('main-host')['target']['generation'] == generation
+    assert _apply_state(lab) == before
+    assert len(lab.calls()) == calls + 3  # the status preflight only
+
+
+def test_plugin_retry_after_the_backoff_is_a_converge_without_journal_or_backups(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    generation = lab.store.get('main-host')['target']['generation']
+    before, calls = _apply_state(lab), len(lab.calls())
+    again = lab.reconcile('--plugins-backoff', '0')[1]['main-host']
+    assert again['status'] == 'plugins_failed' and again['generation'] == first['generation'], again
+    assert lab.store.get('main-host')['target']['generation'] == generation
+    assert _apply_state(lab) == before
+    assert len(lab.calls()) == calls + 2  # the preflight and one converge push
+
+
+def test_a_changed_bundle_is_pushed_again_with_a_new_generation(lab):
+    _plugin_lab(lab, plugins=True)
+    first = lab.reconcile()[1]['main-host']
+    changed = json.loads(json.dumps(PLUGIN_MANIFEST))
+    changed['claude']['plugins']['alpha@example-market']['version'] = '1.2.4'
+    write(lab.repo / 'plugins/manifest.json', json.dumps(changed).encode())
+    second = lab.reconcile()[1]['main-host']
+    assert second['status'] == 'plugins_failed', second
+    assert second['generation'] > first['generation']
+
+
+def test_plugins_backoff_option_is_validated(lab):
+    _plugin_lab(lab, plugins=True)
+    proc, _ = lab.reconcile('--plugins-backoff', '-1')
+    assert proc.returncode != 0
+
+
+def test_plugins_failed_makes_the_cli_exit_non_zero(lab):
+    _plugin_lab(lab, plugins=True)
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'plugins_failed'
+    assert proc.returncode == 1
+
+
+def test_receiver_rejects_converge_at_a_generation_it_has_not_committed(lab):
+    from kstack_hub.bundle import build_bundle, envelope
+    from kstack_hub.sign import sign
+    _plugin_lab(lab, plugins=True)
+    lab.reconcile()
+    committed = lab.store.get('main-host')['target']['generation']
+    profile = {'host': 'main-host', 'home': str(lab.tmp / 'main-host' / 'home'), 'harnesses': ['claude', 'pi']}
+    replies = {}
+    for generation in (committed + 1, committed - 1):
+        bundle = build_bundle(lab.repo, profile, generation, ISSUED, 'converge', plugins=True)
+        result = hubpush.push(entry(lab), envelope(bundle, sign(bundle.raw, lab.signing_key)), lab.ssh_key, env=lab.env)
+        replies[generation] = result.reply
+    assert all(reply and reply['ok'] is False for reply in replies.values()), replies
+    assert lab.store.get('main-host')['target']['generation'] == committed

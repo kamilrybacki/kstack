@@ -272,6 +272,14 @@ def build_plan(desired, live, state, *, prefix):
             'drift': drift, 'version_ahead': ahead, 'info': info}
 
 
+INFO_KINDS = ('version_differs',)
+
+
+def blocking_drift(drift):
+    """Drift that needs action; info-only kinds (a version that differs but needs no step) are left out."""
+    return [item for item in drift if item.get('kind') not in INFO_KINDS]
+
+
 def pending_drift(plan):
     return list(plan['drift']) + list(plan.get('info', [])) + [
         {'harness': step['harness'], 'kind': 'pending_step', 'target': step['target'], 'action': step['action']}

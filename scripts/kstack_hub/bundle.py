@@ -13,7 +13,7 @@ from kstack_apply import protocol
 from kstack_apply.merge import validate_entries
 from kstack_apply.plugins import check_plugins
 
-OPS = ('apply', 'status', 'plan')
+OPS = ('apply', 'status', 'plan', 'converge')
 PLUGIN_HARNESSES = ('claude', 'codex')
 
 
@@ -82,7 +82,7 @@ def _settings_keys(repo, plugins_block, execute, os_name='posix'):
 
 def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False):
     if op not in OPS:
-        raise HubError('op must be apply, status or plan')
+        raise HubError('op must be apply, status, plan or converge')
     if type(generation) is not int or generation < 0:
         raise HubError('generation must be a non-negative integer')
     repo = Path(repo)

@@ -17,6 +17,8 @@ OK_STATUSES = ('applied', 'in_sync')
 # An offline host stays healthy until its last contact is older than ctx['offline_after'] seconds.
 HEALTHY_STATUSES = OK_STATUSES + ('offline',)
 DEFAULT_OFFLINE_AFTER = 7 * 24 * 3600
+# After a plugin step failed, the same bundle is not pushed again until this many seconds have passed.
+DEFAULT_PLUGINS_BACKOFF = 6 * 3600
 
 
 class HostError(HubError):
@@ -149,12 +151,16 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     # Plugin drift only gates sync when the subscription lets the receiver act on it; otherwise it is
     # reported and never causes a push (a push could not fix it).
     blocking_plugin_drift = _blocking(plugin_drift) if plugins else []
-    if (applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
-            and pre.get('committed_digest') == digest and pre.get('committed_generation') == applied['generation']
-            and pre.get('committed_identity') == identity
-            and not drift and not blocking_plugin_drift and not pre.get('incomplete')):
+    files_in_sync = bool(applied and applied['digest'] == digest and applied.get('fingerprint') == fingerprint
+                         and pre.get('committed_digest') == digest
+                         and pre.get('committed_generation') == applied['generation']
+                         and pre.get('committed_identity') == identity and not drift and not pre.get('incomplete'))
+    if files_in_sync and not blocking_plugin_drift:
         return _with_drift({'status': 'in_sync', 'generation': applied['generation'], 'digest': digest,
                             'fingerprint': fingerprint}, [], plugin_drift)
+    if files_in_sync:
+        return _converge_plugins(ctx, host_id, entry, profile, pre, applied, (digest, fingerprint, identity),
+                                 plugin_drift, blocking_plugin_drift)
     override = state['subscription'].get('override_digest')
     if override and override != digest:
         raise HostError('pinned', 'an override digest pins this host to a different bundle')
@@ -185,6 +191,47 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
         return _fail(store, host_id, generation, digest, 'rejected', 'not_applied', message, drift, plugin_drift)
     message = f'push outcome {result.transport or "unclear"}; status probe failed'
     return _fail(store, host_id, generation, digest, 'unknown', 'unknown', message, drift, plugin_drift)
+
+
+def plugin_timeout(ctx):
+    """SSH timeout for a push that carries plugin steps; it must outlast the receiver's plugin time budget."""
+    return ctx.get('plugins_timeout') or ctx['timeout']
+
+
+def _attempt_blocks(attempt, identity, blocking, backoff):
+    """True when the host already failed these plugin steps for this manifest and the backoff has not run out."""
+    if not isinstance(attempt, dict) or attempt.get('identity') != identity:
+        return False
+    age, failed = attempt.get('age'), attempt.get('failed')
+    if type(age) is not int or not isinstance(failed, list) or age >= backoff:
+        return False
+    known = {(item.get('harness'), item.get('target')) for item in failed if isinstance(item, dict)}
+    return all((item.get('harness'), item.get('target')) in known for item in blocking)
+
+
+def _converge_plugins(ctx, host_id, entry, profile, pre, applied, rendered, plugin_drift, blocking):
+    """Files are in sync and only plugin drift is left: retry the plugin steps without a new generation.
+
+    A host that already failed the same steps for this bundle is left alone until the backoff expires or the
+    bundle changes, so a missing CLI cannot rotate the file backups out. No store write: nothing was applied."""
+    digest, fingerprint, identity = rendered
+    base = {'generation': applied['generation'], 'digest': digest, 'fingerprint': fingerprint}
+    backoff = ctx.get('plugins_backoff', DEFAULT_PLUGINS_BACKOFF)
+    if _attempt_blocks(pre.get('plugins_attempt'), identity, blocking, backoff):
+        return _with_drift({'status': 'plugins_failed', **base}, [], plugin_drift)
+    bundle = build_bundle(ctx['repo'], profile, applied['generation'], ctx['issued_at'], 'converge', plugins=True)
+    result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
+                  timeout=plugin_timeout(ctx))
+    verdict = classify(result, host_id, applied['generation'], digest)
+    if verdict == 'applied':
+        after, measured = _post_apply_plugins(result.reply, plugin_drift)
+        failed = measured and _blocking(after)
+        return _with_drift({'status': 'plugins_failed' if failed or not measured else 'applied', **base}, [], after)
+    if verdict == 'rejected':
+        error = {'code': _error_code(result.reply), 'message': _error_message(result.reply)}
+        return _with_drift({'status': 'rejected', **base, 'error': error}, [], plugin_drift)
+    error = {'code': 'unknown', 'message': f'plugin retry outcome {result.transport or "unclear"}'}
+    return _with_drift({'status': 'unknown', **base, 'error': error}, [], plugin_drift)
 
 
 def _fail(store, host_id, generation, digest, status, code, message, drift=None, plugin_drift=None):
