@@ -59,14 +59,15 @@ def _plugins_block(repo, harnesses, execute):
 AUTHORITATIVE_HOOKS_DIR = '.claude/hooks'
 
 
-def _settings_keys(repo, plugins_block, execute):
+def _settings_keys(repo, plugins_block, execute, os_name='posix'):
     """Keys the hub owns in the claude settings.json. Only with the subscription flag (execute):
-    hooks, enabledPlugins and extraKnownMarketplaces. Without it the host's additive merge stays in charge."""
+    hooks, enabledPlugins and extraKnownMarketplaces. Without it the host's additive merge stays in charge.
+    The hooks are POSIX bash scripts, so a windows host gets no hooks key until windows hooks are defined."""
     keys = {}
     if not execute:
         return keys
     path = repo / 'claude-home/settings.json'
-    if path.is_file():
+    if os_name == 'posix' and path.is_file():
         hooks = _read_json(path, 'claude-home/settings.json').get('hooks')
         if isinstance(hooks, dict):
             keys['hooks'] = hooks
@@ -106,7 +107,7 @@ def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False
                    'symlinks': [{'source': m.source, 'target': m.target} for m in symlinks],
                    'harnesses': list(profile['harnesses'])}
         exclusive = exclusive_dirs(manifest, profile['harnesses'], os_name)
-        if not plugins:  # authoritative hooks follow the subscription flag; rules predate it and stay exclusive
+        if not plugins or os_name != 'posix':  # authoritative hooks follow the flag and exist for posix only; rules stay exclusive
             exclusive = [target for target in exclusive if target != AUTHORITATIVE_HOOKS_DIR]
         if exclusive:
             managed['exclusive'] = exclusive
@@ -114,7 +115,7 @@ def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False
         if block:
             managed['plugins'] = block
         if 'claude' in profile['harnesses']:
-            keys = _settings_keys(repo, block, plugins)
+            keys = _settings_keys(repo, block, plugins, os_name)
             if keys:
                 managed['settings'] = {'claude': {'mode': 'keys', 'keys': keys}}
     digest = 'sha256:' + hashlib.sha256(tar).hexdigest()

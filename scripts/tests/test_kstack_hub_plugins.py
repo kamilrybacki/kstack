@@ -177,3 +177,34 @@ def test_flag_changes_identity_so_the_host_converges(repo):
     _, off = managed(repo, 'claude')
     _, on = managed(repo, 'claude', plugins=True)
     assert off.summary['identity'] != on.summary['identity']
+
+
+def _hooks_repo(repo):
+    write(repo / 'claude-home/hooks/x.sh', '#!/bin/sh\n')
+    manifest = json.loads(PI_ONLY_MANIFEST)
+    manifest['files'].append({'root': 'claude-home/hooks', 'pattern': '*.sh', 'recursive': False,
+                              'target': '.claude/hooks', 'harness': 'claude', 'os': 'posix', 'mode': 'exclusive'})
+    write(repo / 'hub/bundle.json', manifest)
+
+
+def _managed_for(repo, os_name, plugins=True):
+    prof = {**profile('claude', 'pi'), 'os': os_name}
+    bundle = build_bundle(repo, prof, 1, '2026-01-01T00:00:00Z', 'apply', plugins=plugins)
+    return json.loads(bundle.raw)['managed']
+
+
+def test_posix_host_gets_hooks_and_an_exclusive_hooks_dir_with_the_flag(repo):
+    _hooks_repo(repo)
+    block = _managed_for(repo, 'posix')
+    assert block['settings']['claude']['keys']['hooks'] == HOOKS
+    assert '.claude/hooks' in block['exclusive']
+
+
+def test_windows_host_gets_no_hooks_key_and_no_exclusive_hooks_dir_even_with_the_flag(repo):
+    _hooks_repo(repo)
+    block = _managed_for(repo, 'windows')
+    keys = block['settings']['claude']['keys']
+    assert 'hooks' not in keys
+    assert '.claude/hooks' not in block.get('exclusive', [])
+    assert keys['enabledPlugins'] and keys['extraKnownMarketplaces']  # plugins still apply
+    assert block['plugins']['execute'] is True
