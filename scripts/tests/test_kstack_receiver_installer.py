@@ -47,8 +47,10 @@ def test_push_key_is_a_mandatory_parameter(text):
 
 
 def test_push_key_is_validated_like_hub_key(text):
-    # The same OpenSSH public-key regex must guard both keys.
-    assert len(re.findall(r"-notmatch '\^\(ssh-ed25519", text)) == 2
+    # One validator guards both keys.
+    assert len(re.findall(r"-cnotmatch '\^\(ssh-ed25519", text)) == 1
+    assert "Test-PublicKey $HubPublicKey" in text
+    assert "Test-PublicKey $PushPublicKey" in text
 
 
 def test_hub_key_to_allowed_signers_and_push_key_to_authorized_keys(text):
@@ -153,4 +155,73 @@ def test_launcher_takes_install_paths_from_its_own_location(text):
     # Unicode or spaces in %LOCALAPPDATA% must not be encoded into the batch file.
     assert 'KSTACK_APPLY_ALLOWED_SIGNERS=%~dp0allowed_signers' in text
     assert '"%~dp0' in text
-    assert 'OEMCodePage' in text
+    # The code page comes from the system (GetOEMCP), not from the user's culture.
+    assert 'GetOEMCP' in text
+    assert 'OEMCodePage' not in text
+
+
+def _code(text):
+    return re.sub(r'(?m)^\s*#.*$', '', text)
+
+
+def test_key_types_are_matched_case_sensitively(text):
+    # -match is case-insensitive in PowerShell; ssh-keygen only knows the lowercase names.
+    code = _code(text)
+    assert not re.search(r'-(?<!c)notmatch|-match\b[^\n]*ssh-ed25519', code)
+    assert len(re.findall(r"-cnotmatch '\^\(ssh-ed25519", code)) == 1
+
+
+def test_keys_with_line_breaks_are_refused_not_flattened(text):
+    code = _code(text)
+    assert not re.search(r"-replace '\[\\r\\n\]\+'", code)
+    assert re.search(r"\[\\r\\n\]", code.split('function Test-PublicKey', 1)[1].split('\n}\n', 1)[0])
+
+
+def test_host_id_uses_the_hub_and_posix_installer_rule(text):
+    # Same label rule as kstack_hub.profile.HOST_ID and scripts/install-kstack-receiver.
+    hub = Path(__file__).resolve().parents[1] / 'kstack_hub' / 'profile.py'
+    hub_rule = re.search(r"HOST_ID = re\.compile\(r'(\^.*\$)'\)", hub.read_text(encoding='utf-8')).group(1)
+    ps = re.search(r"\$HostId -cnotmatch '([^']*)'", text)
+    assert ps, 'HostId must be validated with -cnotmatch'
+    assert ps.group(1).replace('\\z', '$') == hub_rule
+
+
+def test_host_id_default_is_valid_under_the_rule():
+    rule = re.compile(r'^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+    for good in ('main-host', 'a', 'host-01', 'a' * 63):
+        assert rule.fullmatch(good)
+    for bad in ('Main', 'host.name', '-x', 'x-', 'a' * 64, '', 'a b'):
+        assert not rule.fullmatch(bad)
+
+
+def test_writes_are_atomic_replaces_that_skip_unchanged_content(text):
+    code = _code(text)
+    assert 'MoveFileEx' in code
+    body = code.split('function Write-AtomicFile', 1)[1].split('\n}\n', 1)[0]
+    assert 'ReadAllBytes' in body            # compare first ...
+    assert 'return' in body                  # ... and skip an identical file
+    assert '[guid]::NewGuid()' in body       # unique temp name, never a fixed '.new'
+    assert 'Remove-Item' in body or 'File]::Delete' in body   # temp removed on failure
+    assert '.new' not in code
+    # allowed_signers and the launcher both go through it
+    assert re.search(r'Write-AtomicFile\s+\$signers', code)
+    assert re.search(r'Write-AtomicFile\s+\$launcher', code)
+    # MoveFileEx flags: REPLACE_EXISTING (1) | WRITE_THROUGH (8)
+    assert re.search(r'MoveFileEx\([^)]*,\s*(9|0x9|0x1\s*-bor\s*0x8)\)', code)
+
+
+def test_install_root_acl_is_checked_but_never_changed(text):
+    code = _code(text)
+    assert 'function Assert-InstallRootAcl' in code
+    body = code.split('function Assert-InstallRootAcl', 1)[1].split('\n}\n', 1)[0]
+    assert 'Get-Acl' in body
+    for sid in ('S-1-5-18', 'S-1-5-32-544'):
+        assert sid in body
+    assert 'throw' in body
+    assert 'Set-Acl' not in code and 'SetAccessControl' not in code and 'icacls' not in code
+    assert '-SkipAclCheck' in text or 'SkipAclCheck' in text
+
+
+def test_installer_still_pure_ascii_and_ps51_safe(text):
+    text.encode('ascii')
+    assert '[Parser]' not in text

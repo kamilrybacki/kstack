@@ -24,6 +24,13 @@ Defaults to %LOCALAPPDATA%\kstack\receiver.
 .PARAMETER SourceRoot
 Directory holding kstack_apply\ and lib\kstack_env.py. Defaults to this script's
 directory (the repo scripts\ folder).
+
+.PARAMETER SkipAclCheck
+By default the install refuses to continue when InstallRoot is writable by a
+principal other than SYSTEM, Administrators or the installing user (anyone who can
+write there can replace the code the hub's forced command runs). The check only
+reads the ACL; this script never changes one. Pass this switch only for a
+throwaway test install.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -33,7 +40,8 @@ param(
     [string]$PushPublicKey,
     [string]$HostId = 'main-host',
     [string]$InstallRoot = '',
-    [string]$SourceRoot = ''
+    [string]$SourceRoot = '',
+    [switch]$SkipAclCheck
 )
 
 Set-StrictMode -Version 2
@@ -47,6 +55,71 @@ if (-not $InstallRoot) {
 
 function Assert-PlainPath([string]$Path, [string]$What) {
     if ($Path -match '[%"^&|<>!();,=`\r\n]') { throw "$What contains a character unsafe for cmd.exe: $Path" }
+}
+
+# Win32 helpers: MoveFileEx for an atomic replace, GetOEMCP for the console code page cmd.exe reads.
+if (-not ('Kstack.Native' -as [type])) {
+    Add-Type -Namespace Kstack -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool MoveFileEx(string existing, string replacement, uint flags);
+[DllImport("kernel32.dll")]
+public static extern uint GetOEMCP();
+'@
+}
+
+# Writes Bytes to Path by way of a unique temp file and MoveFileEx
+# (MOVEFILE_REPLACE_EXISTING 1 + MOVEFILE_WRITE_THROUGH 8), so a reader never sees a
+# half-written file. Returns $false and touches nothing when Path already holds the bytes.
+function Write-AtomicFile([string]$Path, [byte[]]$Bytes) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $current = [System.IO.File]::ReadAllBytes($Path)
+        if ([Convert]::ToBase64String($current) -ceq [Convert]::ToBase64String($Bytes)) { return $false }
+    }
+    $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [System.IO.File]::WriteAllBytes($tmp, $Bytes)
+        if (-not [Kstack.Native]::MoveFileEx($tmp, $Path, 9)) {
+            $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw (New-Object System.ComponentModel.Win32Exception($code))
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    }
+    return $true
+}
+
+# Refuses an InstallRoot that a non-admin, non-installing principal can write to. Reads the
+# ACL only; it never changes one.
+function Assert-InstallRootAcl([string]$Path) {
+    # SYSTEM, Administrators, TrustedInstaller, CREATOR OWNER
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0')
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $allowed = $trusted + @($me)
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner($sidType).Value
+    if ($allowed -notcontains $owner) { throw "InstallRoot $Path is owned by $owner, not SYSTEM, Administrators or the installing user. Fix the folder permissions or choose another -InstallRoot." }
+    $write = [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        if (([int]$rule.FileSystemRights -band [int]$write) -eq 0) { continue }
+        $sid = $rule.IdentityReference.Translate($sidType).Value
+        if ($allowed -contains $sid) { continue }
+        throw "InstallRoot $Path is writable by $($rule.IdentityReference) ($sid). Anyone who can write there can replace the code the hub runs. Fix the folder permissions or choose another -InstallRoot."
+    }
+}
+
+function Test-PublicKey([string]$Value, [string]$What) {
+    # A line break is a smuggled second line, not whitespace to flatten.
+    if ($Value -match '[\r\n]') { throw "$What must be a single line (found a line break)." }
+    $t = $Value.Trim()
+    # -cnotmatch: ssh-keygen knows only the lowercase key type names.
+    if ($t -cnotmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]+={0,2}( [^\r\n]*)?$') {
+        throw "$What is not a single OpenSSH public key line."
+    }
+    $parts = $t.Split(' ')
+    return ($parts[0] + ' ' + $parts[1])
 }
 
 function Find-Python {
@@ -79,20 +152,10 @@ function Find-Python {
 }
 
 # --- validate inputs -------------------------------------------------------
-$keyText = ($HubPublicKey -replace '[\r\n]+', ' ').Trim()
-if ($keyText -notmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( [^\r\n]*)?$') {
-    throw 'HubPublicKey is not a single OpenSSH public key line.'
-}
-$keyParts = $keyText.Split(' ')
-$keyOnly = $keyParts[0] + ' ' + $keyParts[1]
-
-$pushText = ($PushPublicKey -replace '[\r\n]+', ' ').Trim()
-if ($pushText -notmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+( [^\r\n]*)?$') {
-    throw 'PushPublicKey is not a single OpenSSH public key line.'
-}
-$pushParts = $pushText.Split(' ')
-$pushOnly = $pushParts[0] + ' ' + $pushParts[1]
-if ($HostId -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "Invalid HostId: $HostId" }
+$keyOnly = Test-PublicKey $HubPublicKey 'HubPublicKey'
+$pushOnly = Test-PublicKey $PushPublicKey 'PushPublicKey'
+# Same label rule as kstack_hub.profile.HOST_ID and scripts/install-kstack-receiver.
+if ($HostId -cnotmatch '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z') { throw "Invalid HostId: $HostId" }
 
 $srcApply = Join-Path $SourceRoot 'kstack_apply'
 $srcEnv = Join-Path $SourceRoot 'lib\kstack_env.py'
@@ -123,12 +186,17 @@ Assert-PlainPath $releaseDir 'release dir'
 Write-Host "kstack receiver version $version"
 Write-Host "python: $python"
 
+# --- install root (created, then checked: nobody else may write there) ------
+if ($PSCmdlet.ShouldProcess($InstallRoot, 'prepare install root')) {
+    New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
+    if (-not $SkipAclCheck) { Assert-InstallRootAcl $InstallRoot }
+}
+
 # --- install the release (copy to temp name, then rename) --------------------
 if (Test-Path -LiteralPath $releaseDir) {
     Write-Host "release $version already installed"
 }
 elseif ($PSCmdlet.ShouldProcess($releaseDir, 'install receiver release')) {
-    New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
     $tmp = Join-Path $InstallRoot ('.tmp-' + $version + '-' + [guid]::NewGuid().ToString('N'))
     try {
         New-Item -ItemType Directory -Path (Join-Path $tmp 'kstack_apply') | Out-Null
@@ -160,11 +228,11 @@ elseif ($PSCmdlet.ShouldProcess($releaseDir, 'install receiver release')) {
 # --- allowed_signers ---------------------------------------------------------
 $signersLine = 'kstack-hub namespaces="kstack-bundle" ' + $keyOnly
 if ($PSCmdlet.ShouldProcess($signers, 'write allowed_signers')) {
-    New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
-    [System.IO.File]::WriteAllText($signers, $signersLine + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    $signersBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($signersLine + "`n")
+    if (Write-AtomicFile $signers $signersBytes) { Write-Host 'wrote allowed_signers' } else { Write-Host 'allowed_signers unchanged' }
 }
 
-# --- stable launcher (never a symlink; rewritten in place each run) ----------
+# --- stable launcher (never a symlink; atomically replaced, untouched when identical) ---
 # Paths under InstallRoot are taken from %~dp0 at run time, so a user profile with
 # spaces or non-ASCII letters never has to be encoded into the batch file. Only the
 # python path is baked in; cmd.exe reads batch files in the OEM code page, so the
@@ -178,15 +246,13 @@ $cmdLines = @(
     ('"' + $python + '" "%~dp0' + $version + '\kstack-apply.py"'),
     'exit /b %ERRORLEVEL%'
 )
-$oem = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+$oem = [System.Text.Encoding]::GetEncoding([int][Kstack.Native]::GetOEMCP())
 $cmdText = ($cmdLines -join "`r`n") + "`r`n"
 if ($oem.GetString($oem.GetBytes($cmdText)) -ne $cmdText) {
     throw "python path cannot be written in the OEM code page $($oem.CodePage): $python. Install Python under a path with plain letters."
 }
 if ($PSCmdlet.ShouldProcess($launcher, 'write launcher')) {
-    $tmpCmd = $launcher + '.new'
-    [System.IO.File]::WriteAllBytes($tmpCmd, $oem.GetBytes($cmdText))
-    Move-Item -LiteralPath $tmpCmd -Destination $launcher -Force
+    if (Write-AtomicFile $launcher ($oem.GetBytes($cmdText))) { Write-Host 'wrote launcher' } else { Write-Host 'launcher unchanged' }
 }
 
 # --- authorized_keys guidance (printed, never applied) -----------------------
