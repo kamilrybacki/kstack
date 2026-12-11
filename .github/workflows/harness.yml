@@ -58,7 +58,7 @@ jobs:
           # The runner's temp directory grants write to Users, which the installer refuses on purpose.
           ./scripts/install-kstack-receiver.ps1 -HubPublicKey $hub -PushPublicKey $push -HostId main-host -InstallRoot $root -SkipAclCheck
           if (-not (Test-Path "$root\kstack-apply.cmd")) { throw 'launcher missing' }
-          ./scripts/install-kstack-receiver.ps1 -HubPublicKey $hub -PushPublicKey $push -HostId main-host -InstallRoot $root -SkipAclCheck | Tee-Object -Variable again
+          ./scripts/install-kstack-receiver.ps1 -HubPublicKey $hub -PushPublicKey $push -HostId main-host -InstallRoot $root -SkipAclCheck *>&1 | Out-String | Tee-Object -Variable again
           if (-not ($again -match 'launcher unchanged')) { throw 'second install was not idempotent' }
       - name: Installer refuses a root that others can write to
         shell: powershell

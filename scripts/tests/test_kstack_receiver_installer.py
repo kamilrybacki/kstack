@@ -225,3 +225,17 @@ def test_install_root_acl_is_checked_but_never_changed(text):
 def test_installer_still_pure_ascii_and_ps51_safe(text):
     text.encode('ascii')
     assert '[Parser]' not in text
+
+
+def test_win32_native_calls_are_guarded_so_pwsh_on_linux_can_dry_run(text):
+    # CI runs the -WhatIf dry run with pwsh on Linux, where kernel32 imports do not resolve.
+    assert "OSVersion.Platform -eq 'Win32NT'" in text
+    assert re.search(r"if \(\$IsWin32 -and -not \('Kstack\.Native'", text)
+    assert re.search(r"if \(\$IsWin32\) \{\s*\$oem = .*GetOEMCP", text, re.S)
+    assert re.search(r"if \(\$IsWin32\) \{\s*if \(-not \[Kstack\.Native\]::MoveFileEx", text, re.S)
+
+
+def test_workflow_idempotence_check_captures_the_information_stream():
+    wf = (Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'harness.yml').read_text()
+    # Write-Host output is not on the success pipeline in Windows PowerShell 5.1.
+    assert '-SkipAclCheck *>&1 | Out-String | Tee-Object -Variable again' in wf

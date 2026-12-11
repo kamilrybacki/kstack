@@ -58,7 +58,10 @@ function Assert-PlainPath([string]$Path, [string]$What) {
 }
 
 # Win32 helpers: MoveFileEx for an atomic replace, GetOEMCP for the console code page cmd.exe reads.
-if (-not ('Kstack.Native' -as [type])) {
+# Only on Windows: the DllImports do not resolve elsewhere (the installer is still
+# dry-run-able with pwsh on Linux, which the test-suite does).
+$IsWin32 = ([System.Environment]::OSVersion.Platform -eq 'Win32NT')
+if ($IsWin32 -and -not ('Kstack.Native' -as [type])) {
     Add-Type -Namespace Kstack -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern bool MoveFileEx(string existing, string replacement, uint flags);
@@ -78,9 +81,13 @@ function Write-AtomicFile([string]$Path, [byte[]]$Bytes) {
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [System.IO.File]::WriteAllBytes($tmp, $Bytes)
-        if (-not [Kstack.Native]::MoveFileEx($tmp, $Path, 9)) {
-            $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            throw (New-Object System.ComponentModel.Win32Exception($code))
+        if ($IsWin32) {
+            if (-not [Kstack.Native]::MoveFileEx($tmp, $Path, 9)) {
+                $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw (New-Object System.ComponentModel.Win32Exception($code))
+            }
+        } else {
+            Move-Item -LiteralPath $tmp -Destination $Path -Force
         }
     }
     finally {
@@ -246,7 +253,11 @@ $cmdLines = @(
     ('"' + $python + '" "%~dp0' + $version + '\kstack-apply.py"'),
     'exit /b %ERRORLEVEL%'
 )
-$oem = [System.Text.Encoding]::GetEncoding([int][Kstack.Native]::GetOEMCP())
+if ($IsWin32) {
+    $oem = [System.Text.Encoding]::GetEncoding([int][Kstack.Native]::GetOEMCP())
+} else {
+    $oem = New-Object System.Text.UTF8Encoding($false)
+}
 $cmdText = ($cmdLines -join "`r`n") + "`r`n"
 if ($oem.GetString($oem.GetBytes($cmdText)) -ne $cmdText) {
     throw "python path cannot be written in the OEM code page $($oem.CodePage): $python. Install Python under a path with plain letters."
