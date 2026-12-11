@@ -471,6 +471,30 @@ repos, versions and SHAs only, never an install path).
   informational, never drift. Status reports `plugins_drift` and `plugins_execute`,
   computed from the committed manifest; a pending step counts as drift. With the flag
   on the hub treats a host as in sync only when files and plugins both match.
+  `version_differs` (a sha-versioned plugin already converged as `latest`) is info-only: it
+  is listed in `plan.info` and `plugins_drift` but never blocks sync. The kinds that block are
+  `cli_missing`, `node_missing`, `step_failed` and a pending step.
+- **Time budget**: one plugin run is bounded by `KSTACK_APPLY_PLUGIN_BUDGET` (default 600 s,
+  1..7200). Each step gets at most `KSTACK_APPLY_PLUGIN_TIMEOUT` (default 300 s) and at most the
+  time left; once the budget is spent the remaining steps are not run and are reported as
+  `step_failed`, so they stay blocking drift. The hub sends a push that carries plugin steps with
+  `--plugins-timeout` (env `KSTACK_HUB_PLUGINS_TIMEOUT`, default 900 s, must be positive) instead
+  of the 120 s SSH default; keep it above the receiver budget. A timed-out push is resolved by a
+  status probe, and committed files with blocking plugin drift are `plugins_failed`, never `applied`.
+- **`converge` op**: a signed bundle with the same digest and managed set as the last apply,
+  `op: "converge"`. The receiver re-runs only the plugin steps of the already committed manifest:
+  it requires `generation` to equal the current high-water mark and the committed generation,
+  the committed digest to equal the header digest and the active pointer, and the committed
+  identity to equal the identity of that digest and managed set. It writes no journal, backups
+  or files and does not raise the generation. An older receiver rejects the unknown op.
+- **`plugins_attempt`**: after a plugin run with blocking drift the receiver records the
+  identity and the failed `(harness, kind, target)` steps in `plugins-attempt.json` (removed
+  when a run ends clean). `status` returns `plugins_attempt = {identity, failed, age}` (`age` in
+  seconds, measured on the receiver) only when that identity is the committed one. The hub
+  does not push again while the same steps failed for the same identity and `age` is under
+  `--plugins-backoff` (env `KSTACK_HUB_PLUGINS_BACKOFF`, default 21600 s, 0 = always retry,
+  negative rejected); it reports `plugins_failed` without a push. After the backoff it sends a
+  `converge` push. A changed bundle digest goes through the normal apply with a new generation.
 - **Host opt-in**: `KSTACK_PLUGINS_WRITER=hub` (process env or the kstack env file) makes
   `claude-home.py` stop merging the plugin settings keys and the `hooks` key,
   `agents-sync.sh` skip its plugin and npm writes, `hooks-sync.py` skip the Claude
