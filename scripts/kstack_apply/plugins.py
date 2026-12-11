@@ -78,10 +78,12 @@ def _check_marketplaces(value, what):
     for name, entry in value.items():
         if not valid_name(name):
             raise ProtocolError(f'invalid {what} marketplace name')
-        _object(entry, ('repo', 'implicit'), f'{what} marketplace')
-        if entry.get('implicit') is True and 'repo' not in entry:
+        _object(entry, ('repo', 'implicit', 'unmanaged'), f'{what} marketplace')
+        if entry.get('unmanaged') is True and set(entry) == {'unmanaged'} and what == 'codex':
+            result[name] = {'unmanaged': True}
+        elif entry.get('implicit') is True and set(entry) == {'implicit'}:
             result[name] = {'implicit': True}
-        elif 'implicit' not in entry and valid_repo(entry.get('repo')):
+        elif set(entry) == {'repo'} and valid_repo(entry.get('repo')):
             result[name] = {'repo': entry['repo']}
         else:
             raise ProtocolError(f'invalid {what} marketplace source')
@@ -96,7 +98,8 @@ def _check_harness(value, what):
         raise ProtocolError(f'invalid {what} plugins')
     result = {}
     for plugin_id, entry in plugin_map.items():
-        if not valid_plugin_id(plugin_id) or plugin_id.split('@')[1] not in markets:
+        market = plugin_id.split('@')[1] if valid_plugin_id(plugin_id) else None
+        if market not in markets or markets[market].get('unmanaged'):
             raise ProtocolError(f'invalid {what} plugin id')
         if what == 'claude':
             _object(entry, ('enabled', 'version', 'sha'), 'claude plugin')
@@ -232,8 +235,9 @@ def build_plan(desired, live, state, *, prefix):
         if not host['cli']:
             drift.append({'harness': harness, 'kind': 'cli_missing', 'target': ''})
             continue
+        unmanaged = {name for name, entry in section['marketplaces'].items() if entry.get('unmanaged')}
         for name, entry in section['marketplaces'].items():
-            if not entry.get('implicit') and name not in host['marketplaces']:
+            if 'repo' in entry and name not in host['marketplaces']:
                 markets_add.append(_step(harness, 'marketplace-add', name,
                                          [harness, 'plugin', 'marketplace', 'add', entry['repo']]))
         for plugin_id in sorted(section['plugins']):
@@ -248,6 +252,8 @@ def build_plan(desired, live, state, *, prefix):
             elif have is None:
                 installs.append(_step('codex', 'add', plugin_id, ['codex', 'plugin', 'add', plugin_id]))
         for plugin_id in sorted(set(host['plugins']) - set(section['plugins'])):
+            if plugin_id.split('@')[-1] in unmanaged:
+                continue
             argv = ([harness, 'plugin', 'uninstall', plugin_id, '--scope', 'user', '--keep-data'] if harness == 'claude'
                     else [harness, 'plugin', 'remove', plugin_id])
             removals.append(_step(harness, 'uninstall' if harness == 'claude' else 'remove', plugin_id, argv, True))

@@ -18,6 +18,11 @@ drift. See `scripts/kstack_hub/PROTOCOL.md`.
   semver, or a commit-sha prefix for plugins that ship no semver. `sha` is 40 hex or `""`.
 - `codex.marketplaces` / `codex.plugins` — the same shape; codex plugins are enabled-only
   and `openai-curated` is implicit.
+- Exceptions — a codex marketplace entry `{"unmanaged": true}` (codex only: Claude's
+  `enabledPlugins` / `extraKnownMarketplaces` are replaced 1:1, so it is rejected there). The hub never
+  adds or removes that marketplace and never installs or removes plugins from it, so a
+  host keeps whatever it has there. No plugin may name an unmanaged marketplace.
+  `plugins-capture.py` keeps existing unmanaged entries when it rewrites `--output`.
 - `npm` — `name -> {"version": "x.y.z", "bin": [...]}`, installed with exact pins.
 
 ## Regenerate from a live host

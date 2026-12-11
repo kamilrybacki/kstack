@@ -193,3 +193,20 @@ def test_the_committed_manifest_is_valid_and_site_free():
     assert manifest['npm']['optimaizr']['version'] == '0.10.1'
     assert 'optimaizr@optimaizr' in manifest['claude']['plugins']
     assert text.endswith('\n')
+
+
+def test_unmanaged_marketplaces_are_kept_and_their_plugins_not_captured(home):
+    _write(home / '.codex/config.toml', '[plugins."cx-one@openai-curated"]\nenabled = true\n'
+           '[plugins."browser@vendor-bundled"]\nenabled = true\n')
+    manifest, _ = capture.capture(home, npm={}, unmanaged={'codex': ['vendor-bundled']})
+    assert manifest['codex']['marketplaces'] == {'openai-curated': {'implicit': True},
+                                                 'vendor-bundled': {'unmanaged': True}}
+    assert manifest['codex']['plugins'] == {'cx-one@openai-curated': {'enabled': True}}
+
+
+def test_main_keeps_existing_unmanaged_marketplaces(home, tmp_path):
+    out = tmp_path / 'manifest.json'
+    _write(out, {'version': 1, 'codex': {'marketplaces': {'vendor-bundled': {'unmanaged': True}}, 'plugins': {}}})
+    assert capture.main(['--home', str(home), '--output', str(out)]) == 0
+    written = json.loads(out.read_text(encoding='utf-8'))
+    assert written['codex']['marketplaces']['vendor-bundled'] == {'unmanaged': True}
