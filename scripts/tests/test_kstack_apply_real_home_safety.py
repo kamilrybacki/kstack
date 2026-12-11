@@ -1,5 +1,6 @@
 """Real-HOME safety: a fleet apply must never touch credentials, sessions or history. Fixtures only."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -106,6 +107,7 @@ def test_protected_paths_cannot_be_file_targets(client, target):
     assert not (client.home / '.codex/sessions/new').exists()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='stub CLIs are shebang scripts; Windows cannot exec them (PATHEXT resolution is covered by the which tests)')
 def test_plugin_sync_leaves_credentials_history_and_plugin_data_intact(client):
     from test_kstack_apply_plugins_integration import desired as plugin_desired, plugins as plugin_value, stubs
     inodes = seed(client.home)

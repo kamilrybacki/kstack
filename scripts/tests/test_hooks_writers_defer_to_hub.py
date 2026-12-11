@@ -17,7 +17,7 @@ REGISTRY = {'hooks': [{
 
 def run(script: Path, tmp_path: Path, writer: str | None, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if not k.startswith(('KSTACK_', 'XDG_'))}
-    env.update(HOME=str(tmp_path / 'home'), XDG_CONFIG_HOME=str(tmp_path / 'cfg'),
+    env.update(HOME=str(tmp_path / 'home'), USERPROFILE=str(tmp_path / 'home'), XDG_CONFIG_HOME=str(tmp_path / 'cfg'),
                XDG_STATE_HOME=str(tmp_path / 'state'))
     if writer:
         env['KSTACK_PLUGINS_WRITER'] = writer
