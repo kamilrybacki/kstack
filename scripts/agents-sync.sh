@@ -18,7 +18,7 @@ bash splicedock/install.sh
 
 # Local agents → their live global paths.
 # rules: claudecode supports global; codexcli does not, so it needs -o ~/.codex.
-# mcp:   both support global (-g) and MERGE into the existing config, preserving
+# mcp:   both support global (-g); rulesync REPLACES the MCP server set but keeps
 #        all other settings (model/auth in config.toml, projects/history in
 #        ~/.claude.json). Rendered per host from a staged copy (lib/stage-mcp.sh);
 #        no secret is ever written — the token stays in ~/.config/splicedock/token.
@@ -26,8 +26,9 @@ bash splicedock/install.sh
 mcp_generate claudecode
 "$RS" generate --targets codexcli --features rules -o "$HOME/.codex"
 mcp_generate codexcli
-# rulesync merges MCP servers and never removes one, so drop the pre-rename
-# names (cellarette, cellarette-operator) once; a no-op when they are gone.
+# rulesync replaces the MCP server set, so the pre-rename names (cellarette,
+# cellarette-operator) are already gone after mcp_generate; this stays as a
+# belt-and-braces cleanup and is a no-op when they are absent.
 if command -v claude >/dev/null; then
   for s in cellarette cellarette-operator; do
     claude mcp remove -s user "$s" >/dev/null 2>&1 && echo "claude: removed legacy MCP server $s"

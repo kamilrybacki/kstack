@@ -205,31 +205,61 @@ def splicedock_url() -> str:
 
 
 def render_mcp(path: str, target: str) -> int:
-    """Pin the splicedock server to this host's URL. Claude Code keeps the
-    headersHelper (it decides per URL whether to send the token); Codex has no
-    headersHelper, so it gets bearer_token_env_var for the edge and nothing for
-    localhost (the :8788 aggregator rejects any Authorization header)."""
+    """Pin the splicedock server to this host's URL and render the host-local
+    herdr server. Claude Code keeps the headersHelper (it decides per URL
+    whether to send the token); Codex has no headersHelper, so it gets
+    bearer_token_env_var for https URLs, and `required` + a startup timeout so
+    a dead splicedock fails loudly instead of silently dropping every tool."""
     if target not in ("claudecode", "codexcli"):
         sys.exit(f"render-mcp: unknown target {target}")
     url = splicedock_url()
     entry = {"type": "http", "url": url}
     if target == "claudecode":
         entry["headersHelper"] = "splicedock-headers"
-    elif url.startswith("https://"):
-        entry["bearer_token_env_var"] = "SPLICEDOCK_MCP_TOKEN"
+    else:
+        entry["required"] = True
+        entry["startup_timeout_sec"] = 30
+        if url.startswith("https://"):
+            entry["bearer_token_env_var"] = "SPLICEDOCK_MCP_TOKEN"
     src = Path(path)
-    text = src.read_text().replace(PLACEHOLDER, splicedock_base())
-    lines = text.splitlines(keepends=True)
-    hits = [i for i, line in enumerate(lines) if line.lstrip().startswith('"splicedock":')]
-    if len(hits) != 1:
-        sys.exit(f"render-mcp: expected exactly one splicedock line in {path}, found {len(hits)}")
-    i = hits[0]
-    indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
-    comma = "," if lines[i].rstrip().endswith(",") else ""
-    lines[i] = f'{indent}"splicedock": {json.dumps(entry)}{comma}\n'
+    lines = src.read_text().replace(PLACEHOLDER, splicedock_base()).splitlines(keepends=True)
+    lines = _set_server_line(lines, "splicedock", entry, path)
+    herdr = herdr_entry()
+    lines = _set_server_line(lines, "herdr", herdr, path)
     src.write_text("".join(lines))
     print(f"splicedock ({target}): {url}")
+    print(f"herdr ({target}): {herdr['args'][0] if herdr else 'not configured on this host, omitted'}")
     return 0
+
+
+def herdr_entry() -> dict | None:
+    """The herdr MCP server lives in a per-host checkout, so its path comes from
+    KSTACK_HERDR_MCP_JS; a host without it gets no herdr server. HERDR_MCP_HC
+    pins the hc binary when the MCP process PATH may not include it."""
+    js = kstack_env.get("KSTACK_HERDR_MCP_JS", required=False)
+    if not js:
+        return None
+    entry: dict = {"type": "stdio", "command": kstack_env.get("KSTACK_NODE", required=False) or "node", "args": [expand(js)]}
+    hc = kstack_env.get("KSTACK_HERDR_HC", required=False)
+    if hc:
+        entry["env"] = {"HERDR_MCP_HC": expand(hc)}
+    return entry
+
+
+def _set_server_line(lines: list[str], name: str, entry: dict | None, path: str) -> list[str]:
+    """Replace the one-line `"<name>": ...` server entry, or drop it when entry
+    is None (the line must then end with a comma, so the JSON stays valid)."""
+    hits = [i for i, line in enumerate(lines) if line.lstrip().startswith(f'"{name}":')]
+    if len(hits) != 1:
+        sys.exit(f"render-mcp: expected exactly one {name} line in {path}, found {len(hits)}")
+    i = hits[0]
+    comma = "," if lines[i].rstrip().endswith(",") else ""
+    if entry is None:
+        if not comma:
+            sys.exit(f"render-mcp: the {name} line in {path} must not be the last server")
+        return lines[:i] + lines[i + 1 :]
+    indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
+    return lines[:i] + [f'{indent}"{name}": {json.dumps(entry)}{comma}\n'] + lines[i + 1 :]
 
 
 if __name__ == "__main__":

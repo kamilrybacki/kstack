@@ -1,31 +1,47 @@
 {
-  // Canonical MCP server set every CLI agent should have. Generated into each
-  // agent's native MCP config (~/.claude.json, ~/.codex/config.toml) by
-  // `npm run agents:sync` — rulesync MERGES these in, preserving all other
-  // settings. No secrets here, so this file is safe to commit.
+  // Canonical MCP server set every CLI agent gets. Generated into each agent's
+  // native MCP config (~/.claude.json mcpServers, ~/.codex/config.toml
+  // [mcp_servers]) by `npm run agents:sync`. rulesync REPLACES the whole server
+  // set of each target (other settings in those files are kept), so a server
+  // that is not listed here is removed: add every server you want here, never
+  // by hand with `claude mcp add` / `codex mcp add`. No secrets here, so this
+  // file is safe to commit.
   //
-  // splicedock is reached two ways, chosen per host:
-  //   - any machine (laptop, off-LAN too): the public edge
-  //     ${KSTACK_SPLICEDOCK_URL} (Cloudflare -> Caddy -> in-cluster
-  //     splicedock, profile `workspace`). It needs `Authorization: Bearer`; the
-  //     `splicedock-headers` headersHelper (splicedock/, linked into ~/.local/bin)
-  //     adds it from ~/.config/splicedock/token (filled by splicedock-token-sync).
-  //   - the main host: the local aggregator on :8788 (profile `default` = all tools; it
-  //     REJECTS any Authorization header, so the helper sends none to localhost).
+  // splicedock: every host, main host included, uses the public edge
+  // ${KSTACK_SPLICEDOCK_URL} (Cloudflare -> Caddy -> in-cluster splicedock,
+  // profile `workspace`). It needs `Authorization: Bearer`; the
+  // `splicedock-headers` headersHelper (splicedock/, linked into ~/.local/bin)
+  // adds it from ~/.config/splicedock/token (filled by splicedock-token-sync).
+  // The old :8788 local aggregator is retired: do not set SPLICEDOCK_MCP_URL
+  // unless you really pin a host to another instance.
+  //
   // agents:sync never generates from this file directly: scripts/lib/stage-mcp.sh
-  // copies it and `claude-home.py render-mcp` fills ${KSTACK_SPLICEDOCK_URL}
-  // and pins the splicedock line to this host's URL: SPLICEDOCK_MCP_URL (env or
-  // ~/.config/kstack/env), else the edge with profile `workspace`. Real values
-  // live only in ~/.config/kstack/env (see config/kstack.env.example). Codex has no headersHelper, so it
-  // gets bearer_token_env_var = SPLICEDOCK_MCP_TOKEN (export it in your shell rc).
-  // Keep the splicedock entry on ONE line — render-mcp matches it.
+  // copies it and `claude-home.py render-mcp`:
+  //   - fills ${KSTACK_SPLICEDOCK_URL} and rewrites the splicedock line to this
+  //     host's URL. Claude Code keeps the headersHelper; Codex (no
+  //     headersHelper) gets bearer_token_env_var = SPLICEDOCK_MCP_TOKEN plus
+  //     required = true and startup_timeout_sec = 30.
+  //   - rewrites the herdr line from KSTACK_HERDR_MCP_JS (path of the host's
+  //     herdr-mcp dist/index.js) and optional KSTACK_HERDR_HC / KSTACK_NODE, or
+  //     drops it on a host that does not set KSTACK_HERDR_MCP_JS.
+  // Real values live only in ~/.config/kstack/env (see config/kstack.env.example).
+  // Keep the splicedock and herdr entries on ONE line each (render-mcp matches
+  // them), and keep herdr off the last line of the block.
+  //
+  // Claude-only servers go in the "claudecode" block below (the per-server
+  // `targets` field is deprecated in rulesync 16).
   //
   // headersHelper only runs in a workspace you have trusted (the folder trust
   // dialog); headless `claude -p` in an untrusted dir connects without headers.
   "mcpServers": {
     "graft": { "command": "graft", "args": ["mcp"] },
     "jcodemunch": { "command": "uvx", "args": ["--from", "jcodemunch-mcp==1.108.401", "jcodemunch-mcp"] },
-    "splicedock-operator": { "targets": ["claudecode"], "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=operator", "headersHelper": "splicedock-headers" },
+    "herdr": { "command": "node", "args": ["${KSTACK_HERDR_MCP_JS}"] },
     "splicedock": { "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=workspace", "headersHelper": "splicedock-headers" }
+  },
+  "claudecode": {
+    "mcpServers": {
+      "splicedock-operator": { "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=operator", "headersHelper": "splicedock-headers" }
+    }
   }
 }

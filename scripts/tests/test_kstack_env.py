@@ -13,7 +13,7 @@ import kstack_env  # noqa: E402
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL"):
+    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL", "KSTACK_HERDR_MCP_JS", "KSTACK_HERDR_HC", "KSTACK_NODE"):
         monkeypatch.delenv(key, raising=False)
     path = tmp_path / "kstack" / "env"
     path.parent.mkdir()
@@ -97,6 +97,47 @@ def test_render_mcp_fills_placeholder(cfg, tmp_path):
     assert "${KSTACK_SPLICEDOCK_URL}" not in out
     assert "https://s.example.invalid/mcp?profile=operator" in out
     assert "https://s.example.invalid/mcp?profile=workspace" in out
+
+
+def _render(mod, tmp_path, target):
+    import json, re
+    src = tmp_path / f"mcp-{target}.jsonc"
+    src.write_text((ROOT / ".rulesync" / "mcp.jsonc").read_text())
+    assert mod.render_mcp(str(src), target) == 0
+    body = re.sub(r"^\s*//.*$", "", src.read_text(), flags=re.M)
+    return json.loads(body)
+
+
+def test_render_mcp_codex_splicedock_required(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    sd = _render(mod, tmp_path, "codexcli")["mcpServers"]["splicedock"]
+    assert sd == {"type": "http", "url": "https://s.example.invalid/mcp?profile=workspace", "required": True,
+                  "startup_timeout_sec": 30, "bearer_token_env_var": "SPLICEDOCK_MCP_TOKEN"}
+    cl = _render(mod, tmp_path, "claudecode")["mcpServers"]["splicedock"]
+    assert "required" not in cl and cl["headersHelper"] == "splicedock-headers"
+
+
+def test_render_mcp_herdr_from_env(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n"
+                   "KSTACK_HERDR_MCP_JS=/home/example/herdr-mcp/dist/index.js\nKSTACK_HERDR_HC=/home/example/.local/bin/hc\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    herdr = _render(mod, tmp_path, "claudecode")["mcpServers"]["herdr"]
+    assert herdr == {"type": "stdio", "command": "node", "args": ["/home/example/herdr-mcp/dist/index.js"],
+                     "env": {"HERDR_MCP_HC": "/home/example/.local/bin/hc"}}
+
+
+def test_render_mcp_herdr_omitted_when_unset(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    out = _render(mod, tmp_path, "codexcli")
+    assert "herdr" not in out["mcpServers"]
+    assert "${" not in json_dump(out)
+
+
+def json_dump(obj):
+    import json
+    return json.dumps(obj)
 
 
 def test_headers_edge_host_from_config(cfg, monkeypatch, capsys):
