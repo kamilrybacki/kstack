@@ -132,9 +132,17 @@ def run_apply(work: Path, launcher: str) -> None:
     check(not target.exists(), "pruned payload is gone")
     check(not hook_commands(settings), "pruned hook entry is gone from settings.json")
 
+    # Rollback restores the first generation from the retained release; this is the path that
+    # compares stored journal paths with freshly planned ones through path_key on Windows.
+    code, result = receive(launcher, env, envelope(work, key, op="rollback", generation=3, bundle=bundle, managed=managed))
+    check(code == 0 and result.get("ok"), "rollback succeeds" if code == 0 else f"rollback succeeds: {result}")
+    check(target.exists() and target.read_bytes() == PAYLOAD, "rollback restored the payload byte for byte")
+    restored = hook_commands(settings)
+    check(len(restored) == 1 and runs_program(restored[0], "tool"), "rollback restored the hook entry")
+
     other = work / "hub-other"
     keygen(other)
-    code, result = receive(launcher, env, envelope(work, other, op="status", generation=3, bundle=b"", managed={"files": [], "entries": {}, "symlinks": []}))
+    code, result = receive(launcher, env, envelope(work, other, op="status", generation=4, bundle=b"", managed={"files": [], "entries": {}, "symlinks": []}))
     check(code != 0 and not result.get("ok"), "a request signed by another key is refused")
 
 
