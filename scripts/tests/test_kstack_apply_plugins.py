@@ -595,6 +595,20 @@ def test_tool_env_windows_uses_semicolons_and_npm_prefix():
     assert new['PATH'] == r'C:\Windows\System32;C:\Users\example\AppData\Roaming\npm'
 
 
+def test_tool_env_node_dir_goes_first_once():
+    node = r'C:\Users\example\node'
+    env = {'PATH': r'C:\shim;' + node, 'KSTACK_NODE_DIR': node}
+    new = plugins.tool_env(env, r'C:\Users\example', prefix=r'C:\npm', windows=True)
+    assert new['PATH'] == node + r';C:\shim;C:\npm'
+    assert plugins.tool_env(new, r'C:\Users\example', prefix=r'C:\npm', windows=True)['PATH'] == new['PATH']
+
+
+def test_tool_env_ignores_relative_node_dir():
+    env = {'PATH': '/usr/bin', 'KSTACK_NODE_DIR': 'node/bin'}
+    new = plugins.tool_env(env, '/home/example', prefix='/home/example/.local', windows=False)
+    assert 'node/bin' not in new['PATH'].split(':')
+
+
 def test_step_timeout_default_override_and_bounds():
     assert plugins.step_timeout({}) == plugins.STEP_TIMEOUT
     assert plugins.step_timeout({'KSTACK_APPLY_PLUGIN_TIMEOUT': '45'}) == 45

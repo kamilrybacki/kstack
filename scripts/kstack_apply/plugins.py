@@ -523,13 +523,20 @@ def plugin_budget(env) -> int:
 
 
 def tool_env(env, home, *, prefix, windows):
-    """Copy of ``env`` whose PATH also holds the user tool dirs; sshd forced commands get a minimal PATH."""
+    """Copy of ``env`` whose PATH also holds the user tool dirs; sshd forced commands get a minimal PATH.
+
+    An absolute ``KSTACK_NODE_DIR`` is moved to the front, so its node and npm are used."""
     join = ntpath.join if windows else posixpath.join
     extra = [prefix if windows else join(prefix, 'bin')]
     if not windows:
         extra.insert(0, join(str(home), '.local', 'bin'))
     separator = ';' if windows else ':'
     current = [part for part in env.get('PATH', '').split(separator) if part]
+    node_dir = (env.get('KSTACK_NODE_DIR') or '').strip()
+    absolute = ntpath.isabs(node_dir) if windows else posixpath.isabs(node_dir)
+    if node_dir and absolute:
+        # A host-chosen Node install wins over PATH shims (e.g. ones sshd cannot run).
+        current = [node_dir] + [part for part in current if part != node_dir]
     merged = list(current)
     for part in extra:
         if part not in merged:
