@@ -44,9 +44,10 @@ if host is None:
     fail('unknown destination')
 try:
     known = [a for a in argv if a.startswith('UserKnownHostsFile=')][0][len('UserKnownHostsFile='):]
+    connect = [a for a in argv if a.startswith('ConnectTimeout=')][0][len('ConnectTimeout='):]   # follows --timeout
     expected = ['-F', 'none', '-T', '-a', '-x', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                 '-o', 'UserKnownHostsFile=' + known, '-o', 'GlobalKnownHostsFile=/dev/null',
-                '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10',
+                '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=' + connect,
                 '-i', CONFIG['key'], '-p', str(host['port']), '--', dest]
 except IndexError:
     fail('bad argv')
@@ -201,6 +202,14 @@ def test_ssh_argv_is_exact(lab):
                     '-o', 'UserKnownHostsFile=/tmp/known', '-o', 'GlobalKnownHostsFile=/dev/null',
                     '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10',
                     '-i', str(lab.ssh_key), '-p', '22', '--', 'example@10.0.0.10']
+
+
+@pytest.mark.parametrize('timeout, expected', [(120, 10), (20, 10), (21, 10), (10, 5), (5, 2), (2, 1), (1, 1)])
+def test_connect_timeout_stays_inside_the_push_timeout(lab, timeout, expected):
+    # ssh must give up on a dead host (-> offline) before the outer subprocess timeout fires (-> failing).
+    lab.add_host('main-host', '10.0.0.10')
+    argv = hubpush.ssh_argv(entry(lab), lab.ssh_key, '/tmp/known', timeout)
+    assert f'ConnectTimeout={expected}' in argv
 
 
 def status_envelope(lab, host_id='main-host'):

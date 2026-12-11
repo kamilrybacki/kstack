@@ -40,10 +40,20 @@ class PushResult:
     returncode: int | None
 
 
-def ssh_argv(entry, key_path, known_path):
+MAX_CONNECT_TIMEOUT = 10
+
+
+def connect_timeout(timeout):
+    """ssh's ConnectTimeout in seconds, always inside the push `timeout`. A host that never answers must
+    fail in ssh's connect phase (exit 255, 'Connection timed out': offline), not run into the outer
+    subprocess timeout, which is never offline. Half the budget leaves the rest for a slow handshake."""
+    return min(MAX_CONNECT_TIMEOUT, max(1, int(timeout) // 2))
+
+
+def ssh_argv(entry, key_path, known_path, timeout=DEFAULT_TIMEOUT):
     return ['ssh', '-F', 'none', '-T', '-a', '-x', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', f'UserKnownHostsFile={known_path}', '-o', 'GlobalKnownHostsFile=/dev/null',
-            '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10',
+            '-o', 'IdentitiesOnly=yes', '-o', 'ForwardAgent=no', '-o', f'ConnectTimeout={connect_timeout(timeout)}',
             '-i', str(key_path), '-p', str(entry['port']), '--', f"{entry['user']}@{entry['address']}"]
 
 
@@ -114,7 +124,7 @@ def push(entry, payload, key_path, env=None, timeout=DEFAULT_TIMEOUT):
     with tempfile.TemporaryDirectory(prefix='kstack-hub-ssh-') as tmp:
         known = Path(tmp) / 'known_hosts'
         known.write_text(''.join(line + '\n' for line in known_hosts_lines(entry)), encoding='utf-8')
-        argv = ssh_argv(entry, key_path, known)
+        argv = ssh_argv(entry, key_path, known, timeout)
         try:
             proc = subprocess.Popen([ssh] + argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, env=env, start_new_session=True)
@@ -166,7 +176,8 @@ def classify_transport(result):
 
     Only ssh's own connect phase counts: it exits 255 with a connect marker (ConnectTimeout gives
     'Connection timed out'). The outer push timeout is never offline: it also fires on a receiver
-    that connected and authenticated, then hung, and that receiver is failing, not away."""
+    that connected and authenticated, then hung, and that receiver is failing, not away. That is why
+    ssh_argv keeps ConnectTimeout below the push timeout, so a dead host never reaches the outer one."""
     if result.reply is not None or result.transport == 'timeout' or result.returncode != 255:
         return None
     if any(marker in result.stderr for marker in AUTH_FAILURES):
