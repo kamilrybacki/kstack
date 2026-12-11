@@ -1,6 +1,6 @@
-"""The authoritative hooks block must not shrink what lw-main registers today.
+"""The authoritative hooks block must not shrink what main-host registers today.
 
-LIVE_HOOKS is a fixture copy of the hook commands registered on lw-main (paths normalized to
+LIVE_HOOKS is a fixture copy of the hook commands registered on main-host (paths normalized to
 /home/example). With the subscription flag on, the hub replaces the whole hooks key, so anything the
 bundle does not render is wiped on the host.
 """
@@ -60,7 +60,7 @@ def test_paperclip_is_not_shipped_because_it_carries_a_site_value():
 def test_jcodemunch_hooks_are_a_known_gap_under_the_hub_writer():
     """claude-home.py registers jcodemunchHooks only when jcodemunch-mcp is on PATH. The hub cannot express that
     condition and ships only the `hooks` block, so with KSTACK_PLUGINS_WRITER=hub nothing installs them.
-    lw-main has none registered today (LIVE_HOOKS), so nothing is lost there; hosts that do would lose them."""
+    main-host has none registered today (LIVE_HOOKS), so nothing is lost there; hosts that do would lose them."""
     managed = json.loads(build_bundle(ROOT, PROFILE, 1, '2026-01-01T00:00:00Z', plugins=True).raw)['managed']
     keys = managed['settings']['claude']['keys']
     assert 'jcodemunchHooks' not in keys
