@@ -38,8 +38,14 @@
   },
   "codex": {
     "marketplaces": {
+      "openai-bundled": {
+        "unmanaged": true
+      },
       "openai-curated": {
         "implicit": true
+      },
+      "openai-primary-runtime": {
+        "unmanaged": true
       }
     },
     "plugins": {}
