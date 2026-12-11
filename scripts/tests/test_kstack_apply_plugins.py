@@ -80,6 +80,22 @@ def test_validators_reject_shell_metacharacters_and_whitespace(bad):
     assert not plugins.valid_sha(bad)
 
 
+@pytest.mark.parametrize('bad', ['--flag/repo', '-x/repo', '-/repo', '--/x', 'owner/-x', 'owner/.x', 'owner/../x', 'a/b/c'])
+def test_repo_rejects_leading_dash_owner_and_option_lookalikes(bad):
+    assert not plugins.valid_repo(bad)
+
+
+def test_every_validated_token_is_anchored_on_an_alphanumeric():
+    """No token that reaches an argv may start with '-' (it would parse as an option)."""
+    assert not plugins.valid_name('-pkg')
+    assert not plugins.valid_plugin_id('-p@market')
+    assert not plugins.valid_plugin_id('p@-market')
+    assert not plugins.valid_semver('-1.0.0')
+    assert not plugins.valid_plugin_version('-abcdef1')
+    assert not plugins.valid_sha('-' + SHA[1:])
+    assert plugins.valid_repo('0wner/repo')
+
+
 def test_validators_accept_expected_shapes():
     assert plugins.valid_plugin_id('rust-analyzer-lsp@claude-plugins-official')
     assert plugins.valid_plugin_id('a.b_c@m-1')

@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover - exercised through the fallback parser 
 
 STATE_FILE = 'plugins.json'
 _NAME = re.compile(r'[a-z0-9][a-z0-9._-]*')
-_REPO = re.compile(r'[A-Za-z0-9-]+/[A-Za-z0-9][A-Za-z0-9._-]*')
+_REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*')
 _SEMVER = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z][0-9A-Za-z.-]*)?')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _SHA_PREFIX = re.compile(r'[0-9a-f]{7,40}')
