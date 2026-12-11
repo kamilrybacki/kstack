@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -391,6 +392,13 @@ def test_settings_validation_precedes_file_writes(client):
     assert proc.returncode != 0 and not (client.home / 'tool').exists()
 
 
+def visible_commands(text):
+    """Decode PowerShell -EncodedCommand payloads (Windows hook form) so asserts see the program."""
+    import base64
+    return re.sub(r'-EncodedCommand ([A-Za-z0-9+/=]+)',
+                  lambda m: base64.b64decode(m.group(1)).decode('utf-16le'), text)
+
+
 def test_rollback_remerges_live_user_hook_edits_after_last_apply(client):
     settings = client.home / '.claude/settings.json'
     settings.parent.mkdir()
@@ -403,7 +411,7 @@ def test_rollback_remerges_live_user_hook_edits_after_last_apply(client):
     proc, result = client('rollback', generation=3, bundle=bundle, managed=desired)
     assert proc.returncode == 0, result
     assert 'user after' in settings.read_text()
-    assert 'tool' in settings.read_text()
+    assert 'tool' in visible_commands(settings.read_text())
 
 
 def test_recover_snapshots_later_user_edits_before_restoring(client):
@@ -484,7 +492,7 @@ def test_rollback_restores_hook_even_if_last_apply_did_not_change_settings(clien
 
     assert proc.returncode == 0, result
     text = settings.read_text()
-    assert 'managed-tool' in text
+    assert 'managed-tool' in visible_commands(text)
     assert user_hook in text
     assert json.loads(text)['user_edit'] is True
 
