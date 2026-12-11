@@ -13,7 +13,6 @@ so `git log -- packages/use-jev` and `git blame` still work.
 |------|------------|
 | `.rulesync/` | Source of truth for every agent's instruction file and MCP config. Rendered by [rulesync](https://github.com/dyoshikawa/rulesync). See `.rulesync/AGENTS-SYNC.md`. |
 | `claude-home/` | Files copied into `~/.claude`: global rules, settings fragment, hook scripts, per-host overrides. |
-| `skills/` | Claude Code skills, copied to `~/.claude/skills` by `agents:sync`. |
 | `hooks/` | `registry.json`: one list of hooks, synced into Claude Code, Codex, Pi and opencode by `scripts/hooks-sync.py`. `systemd/` re-syncs it when the file changes. |
 | `jev/` | `jev-bridge` (formerly `jev-gate`): Jev auto-route, conditional instruction fragments, budget and sensitivity routing. |
 | `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. |

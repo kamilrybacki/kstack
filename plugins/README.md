@@ -35,5 +35,4 @@ Review the diff before committing: the manifest is what every subscribed host co
 
 Bulk of the reusable skills (design set, tdd, review, deep-research, grill-me, …) come
 from these plugins — that is why `~/.claude/skills/` is mostly symlinks into plugin
-caches. Our own hand-authored skills live in `.rulesync/skills/` and ship via
-`npm run agents:sync`.
+caches. kstack does not manage skills itself; they are served by Splicedock.

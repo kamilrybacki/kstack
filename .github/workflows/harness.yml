@@ -3,9 +3,9 @@ name: harness
 on:
   push:
     branches: [main]
-    paths: ['jev/**', 'scripts/**', 'hooks/**', 'skills/**', 'splicedock/**', '.rulesync/**', 'config/**', 'hub/**', 'pi/**', '.github/workflows/harness.yml']
+    paths: ['jev/**', 'scripts/**', 'hooks/**', 'splicedock/**', '.rulesync/**', 'config/**', 'hub/**', 'pi/**', '.github/workflows/harness.yml']
   pull_request:
-    paths: ['jev/**', 'scripts/**', 'hooks/**', 'skills/**', 'splicedock/**', '.rulesync/**', 'config/**', 'hub/**', 'pi/**', '.github/workflows/harness.yml']
+    paths: ['jev/**', 'scripts/**', 'hooks/**', 'splicedock/**', '.rulesync/**', 'config/**', 'hub/**', 'pi/**', '.github/workflows/harness.yml']
 
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -c "import json; json.load(open('hooks/registry.json'))"
       - run: for f in scripts/*.sh scripts/lib/*.sh jev/install.sh; do bash -n "$f"; done
-      - run: python3 -m py_compile scripts/hooks-sync.py scripts/claude-home.py scripts/lib/kstack_env.py skills/gen-validate/gen-validate.py splicedock/splicedock-headers
+      - run: python3 -m py_compile scripts/hooks-sync.py scripts/claude-home.py scripts/lib/kstack_env.py splicedock/splicedock-headers
 
   hub-image:
     runs-on: ubuntu-latest
