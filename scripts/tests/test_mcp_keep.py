@@ -82,3 +82,45 @@ def test_json_split_and_restore():
 def test_committed_list_has_codex_node_repl_and_no_overlap():
     assert "node_repl" in mcp_keep.kept_names("codexcli")
     mcp_keep.check_no_overlap(mcp_keep.kept_names("codexcli"))
+
+
+def test_toml_restore_matches_file_eol():
+    crlf = TOML.replace("\n", "\r\n")
+    rest, kept = mcp_keep.toml_split(crlf, ["node_repl"])
+    lf_rest = rest.replace("\r\n", "\n")
+    out = mcp_keep.toml_restore(lf_rest, kept, ["node_repl"])
+    assert "\r" not in out and "node_repl" in out
+    out2 = mcp_keep.toml_restore(rest, kept.replace("\r\n", "\n"), ["node_repl"])
+    assert "\n" not in out2.replace("\r\n", "")
+
+
+def test_cli_strip_and_restore_keep_bytes(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_bytes(TOML.replace("\n", "\r\n").encode())
+    out = tmp_path / "stripped.toml"
+    assert mcp_keep.main(["strip", "codexcli", str(cfg), str(out)]) == 0
+    assert b"\r\n" in out.read_bytes() and b"node_repl" not in out.read_bytes()
+    saved = tmp_path / "kept"
+    mcp_keep.main(["extract", "codexcli", str(cfg), str(saved)])
+    before = saved.read_bytes()
+    cfg.write_bytes(out.read_bytes())
+    mcp_keep.main(["restore", "codexcli", str(cfg), str(saved)])
+    assert before.rstrip() in cfg.read_bytes() and cfg.read_bytes().count(b"\n") == cfg.read_bytes().count(b"\r\n")
+
+
+def test_mcp_generate_aborts_when_render_fails(tmp_path):
+    """No KSTACK_SPLICEDOCK_URL: render-mcp fails, so rulesync must never run."""
+    import os
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    marker = tmp_path / "rulesync-ran"
+    fake = tmp_path / "rulesync"
+    fake.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    fake.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("KSTACK_", "SPLICEDOCK_"))}
+    env.update(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / "cfg"), RS=str(fake),
+               HOME_DIR=str(tmp_path))
+    r = subprocess.run(["bash", "-c", ". scripts/lib/stage-mcp.sh && mcp_generate codexcli"],
+                       cwd=root, env=env, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert not marker.exists()

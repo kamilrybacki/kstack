@@ -22,7 +22,8 @@ mcp_generate() {
   keep="$(python3 scripts/mcp_keep.py names "$target")" || return 1
   stage="$(mktemp -d)"
   cp -a .rulesync rulesync.jsonc "$stage/"
-  python3 scripts/claude-home.py render-mcp "$stage/.rulesync/mcp.jsonc" "$target" >/dev/null
+  python3 scripts/claude-home.py render-mcp "$stage/.rulesync/mcp.jsonc" "$target" >/dev/null \
+    || { rm -rf "$stage"; return 1; }
   if [ -z "$keep" ] || [ ! -f "$home/$rel" ]; then
     (cd "$stage" && "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?
   elif [ "$check" = 1 ]; then

@@ -48,6 +48,17 @@ def check_no_overlap(names: list[str], mcp_jsonc: Path = MCP_JSONC) -> None:
             sys.exit(f"mcp_keep: {name} is both app-managed and defined in {mcp_jsonc}")
 
 
+def _read(p: Path) -> str:
+    """Bytes-faithful read: no newline translation (Windows would turn CRLF/LF around)."""
+    with open(p, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def _write(p: Path, text: str) -> None:
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
 # --- TOML (codexcli): text-level, so the app's formatting survives untouched ---
 
 def _header_server(line: str) -> str | None:
@@ -84,8 +95,15 @@ def toml_restore(text: str, saved: str, names: list[str]) -> str:
     _, block = toml_split(saved, missing)
     if not block.strip():
         return text
-    sep = "" if text.endswith("\n\n") or not text else ("\n" if text.endswith("\n") else "\n\n")
-    return text + sep + block.rstrip("\n") + "\n"
+    eol = "\r\n" if "\r\n" in text else "\n"
+    block = block.replace("\r\n", "\n").rstrip("\n").replace("\n", eol) + eol
+    if not text or text.endswith(eol + eol):
+        sep = ""
+    elif text.endswith(eol):
+        sep = eol
+    else:
+        sep = eol + eol
+    return text + sep + block
 
 
 # --- JSON (claudecode) ---
@@ -119,23 +137,23 @@ def main(argv: list[str]) -> int:
     names = kept_names(target)
     check_no_overlap(names)
     cfg = Path(config)
-    text = cfg.read_text() if cfg.exists() else ""
+    text = _read(cfg) if cfg.exists() else ""
     toml = target == "codexcli"
     if cmd == "extract":
         kept = toml_split(text, names)[1] if toml else json.dumps(json_split(text, names)[1])
-        Path(other).write_text(kept)
+        _write(Path(other), kept)
     elif cmd == "strip":
         rest = toml_split(text, names)[0] if toml else json.dumps(json_split(text, names)[0], indent=2) + "\n"
         Path(other).parent.mkdir(parents=True, exist_ok=True)
-        Path(other).write_text(rest)
+        _write(Path(other), rest)
     else:
-        saved = Path(other).read_text() if Path(other).exists() else ""
+        saved = _read(Path(other)) if Path(other).exists() else ""
         if toml:
             new = toml_restore(text, saved, names)
         else:
             new = json_restore(text, json.loads(saved) if saved.strip() else {})
         if new != text:
-            cfg.write_text(new)
+            _write(cfg, new)
             print(f"{target}: kept app-managed MCP server(s): {', '.join(names)}")
     return 0
 
