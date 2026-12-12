@@ -133,7 +133,7 @@ def test_native_path_converts_only_on_msys(tmp_path):
     shim = tmp_path / "bin"
     shim.mkdir()
     (shim / "uname").write_text("#!/bin/sh\necho MINGW64_NT-10.0\n")
-    (shim / "cygpath").write_text("#!/bin/sh\necho 'C:\\Users\\example\\.codex'\n")
+    (shim / "cygpath").write_text("#!/bin/sh\nprintf '%s\\n' 'C:\\Users\\example\\.codex'\n")
     for f in shim.iterdir():
         f.chmod(0o755)
     cmd = '. scripts/lib/stage-mcp.sh && native_path /c/Users/example/.codex'
