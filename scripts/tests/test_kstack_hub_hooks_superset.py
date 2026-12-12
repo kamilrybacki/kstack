@@ -55,13 +55,9 @@ def test_paperclip_is_retired():
     assert 'paperclip' not in rendered_hooks().__repr__()
 
 
-def test_jcodemunch_hooks_are_a_known_gap_under_the_hub_writer():
-    """claude-home.py registers jcodemunchHooks only when jcodemunch-mcp is on PATH. The hub cannot express that
-    condition and ships only the `hooks` block, so with KSTACK_PLUGINS_WRITER=hub nothing installs them.
-    main-host has none registered today (LIVE_HOOKS), so nothing is lost there; hosts that do would lose them."""
-    managed = json.loads(build_bundle(ROOT, PROFILE, 1, '2026-01-01T00:00:00Z', plugins=True).raw)['managed']
-    keys = managed['settings']['claude']['keys']
-    assert 'jcodemunchHooks' not in keys
-    shipped = json.dumps(keys['hooks'])
-    assert 'jcodemunch-mcp' not in shipped
-    assert 'jcodemunchHooks' in json.loads((ROOT / 'claude-home/settings.json').read_text())
+def test_serena_and_jcodemunch_are_retired():
+    assert 'jcodemunch' not in (ROOT / 'claude-home/settings.json').read_text(encoding='utf-8')
+    assert 'serena' not in (ROOT / 'claude-home/settings.json').read_text(encoding='utf-8')
+    assert 'serena' not in (ROOT / 'plugins/manifest.json').read_text(encoding='utf-8')
+    assert 'jcodemunch' not in (ROOT / '.rulesync/mcp.jsonc').read_text(encoding='utf-8')
+    assert 'jcodemunch' not in rendered_hooks().__repr__()

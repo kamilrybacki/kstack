@@ -62,7 +62,7 @@ if ((${#missing[@]})); then
   echo "install them (Claude Code: https://docs.claude.com/claude-code), then re-run." >&2
   exit 1
 fi
-for cmd in codex rtk jcodemunch-mcp; do
+for cmd in codex rtk; do
   have "$cmd" && echo "  $cmd: present" || echo "  $cmd: absent (optional)"
 done
 have rtk || todo+=("install rtk (RTK hook is a no-op without it): https://github.com/rtk-ai/rtk")

@@ -20,7 +20,6 @@
     "superpowers@claude-plugins-official": false,
     "context7@claude-plugins-official": false,
     "github@claude-plugins-official": false,
-    "serena@claude-plugins-official": true,
     "ecc@ecc": true,
     "n8n-mcp-skills@n8n-mcp-skills": true,
     "codex@openai-codex": true,
@@ -52,13 +51,5 @@
     "Stop": [
       { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/jev-bridge --harness claude autoroute stop", "timeout": 5 }] }
     ]
-  },
-  "jcodemunchHooks": {
-    "$comment": "Registered only when jcodemunch-mcp is on PATH.",
-    "WorktreeCreate": [{ "matcher": "", "hooks": [{ "type": "command", "command": "jcodemunch-mcp hook-event create" }] }],
-    "WorktreeRemove": [{ "matcher": "", "hooks": [{ "type": "command", "command": "jcodemunch-mcp hook-event remove" }] }],
-    "PreToolUse": [{ "matcher": "Read", "hooks": [{ "type": "command", "command": "jcodemunch-mcp hook-pretooluse" }] }],
-    "PostToolUse": [{ "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "jcodemunch-mcp hook-posttooluse" }] }],
-    "PreCompact": [{ "matcher": "", "hooks": [{ "type": "command", "command": "jcodemunch-mcp hook-precompact" }] }]
   }
 }

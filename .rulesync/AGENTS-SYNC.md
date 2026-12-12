@@ -69,8 +69,7 @@ rulesync does not model `settings.json`, hooks or the rules tree, so
 
 The merge never touches `permissions`, `sandbox`, `autoMode`, the dangerous-mode
 flag or env keys it does not own. Preferences (`model`, `effortLevel`, `statusLine`,
-…) are set only when absent, so `/model` choices survive. jcodemunch hooks are
-registered only when `jcodemunch-mcp` is on PATH.
+…) are set only when absent, so `/model` choices survive.
 
 ## MCP: one config, any host
 

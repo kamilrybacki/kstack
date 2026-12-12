@@ -100,10 +100,6 @@ def merged_settings(current: dict) -> dict:
     if plugins_writer() == "hub":  # the hub replaces the whole hooks key (authoritative hooks)
         return out
     wanted = dict(base["hooks"])
-    if shutil.which("jcodemunch-mcp"):
-        for event, groups in base["jcodemunchHooks"].items():
-            if not event.startswith("$"):
-                wanted[event] = wanted.get(event, []) + groups
     out["hooks"] = merge_hooks(out.get("hooks", {}), wanted)
     return out
 

@@ -694,7 +694,6 @@ def test_repo_manifest_plan_on_an_empty_home_is_pinned():
         'claude plugin disable github@claude-plugins-official --scope user',
         'claude plugin install optimaizr@optimaizr --scope user',
         'claude plugin install rust-analyzer-lsp@claude-plugins-official --scope user',
-        'claude plugin install serena@claude-plugins-official --scope user',
         'npm install -g --prefix /home/example/.local optimaizr@0.10.1',
     ]
 

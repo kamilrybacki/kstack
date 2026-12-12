@@ -35,7 +35,6 @@
   // dialog); headless `claude -p` in an untrusted dir connects without headers.
   "mcpServers": {
     "graft": { "command": "graft", "args": ["mcp"] },
-    "jcodemunch": { "command": "uvx", "args": ["--from", "jcodemunch-mcp==1.108.401", "jcodemunch-mcp"] },
     "herdr": { "command": "node", "args": ["${KSTACK_HERDR_MCP_JS}"] },
     "splicedock": { "type": "http", "url": "${KSTACK_SPLICEDOCK_URL}?profile=workspace", "headersHelper": "splicedock-headers" }
   }

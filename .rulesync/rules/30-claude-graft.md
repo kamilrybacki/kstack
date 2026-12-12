@@ -23,14 +23,6 @@ Use Graft to *find and understand* code, then `Read` only the specific file you'
 CLI equivalents when shell is easier: `graft ask "<question>"`, `graft callers <fn>`, `graft viz`.
 Graft's post-edit hook re-syncs the graph automatically after edits — no manual re-index needed.
 
-**jCodemunch / Serena — fallback only**, for capabilities Graft does not cover:
-- database columns (dbt/SQLMesh) → `search_columns`
-- unreachable / dead code → `find_dead_code`
-- class hierarchy → `get_class_hierarchy`
-- LSP-exact rename/reference safety → Serena `find_referencing_symbols`, `rename_symbol`
-Do NOT open with `plan_turn` / `resolve_repo` / `search_symbols` anymore — Graft is the default. Use
-jCodemunch only when the query maps to one of the fallback capabilities above.
-
 **Config-only repos** (argocd-apps, dbt, dotfiles, grafana-dashboards, homelab-watchdog)
 have empty graphs (no parseable code) — Graft won't help there; use Grep/Read directly.
 

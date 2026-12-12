@@ -28,11 +28,6 @@
         "enabled": true,
         "sha": "",
         "version": "1.0.0"
-      },
-      "serena@claude-plugins-official": {
-        "enabled": true,
-        "sha": "c976f697a0dd00000000dc827c8a1b68c62c2563",
-        "version": "c976f697a0dd"
       }
     }
   },
