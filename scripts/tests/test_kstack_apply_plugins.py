@@ -208,6 +208,41 @@ def test_plan_empty_expected_sha_compares_by_version_only():
     assert plugins.build_plan(desired(), live, {}, prefix='/p')['steps'] == []
 
 
+SYNTH_VER = 'c976f697a0dd'
+SYNTH_A = SYNTH_VER + '0' * 8 + 'dc827c8a1b68c62c2563'
+SYNTH_B = SYNTH_VER + '0' * 8 + '49a8b8b52626bfff20d2'
+
+
+def _synthetic_manifest(sha):
+    manifest = copy.deepcopy(MANIFEST)
+    manifest['claude']['plugins']['alpha@example-market'].update(version=SYNTH_VER, sha=sha)
+    return manifest
+
+
+def test_plan_synthetic_shas_with_same_version_prefix_match_across_hosts():
+    """Claude Code writes '<12-hex version>00000000<host-specific suffix>' for git-subdir plugins:
+    the suffix differs per host, so two synthetic shas match when the version prefix does."""
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market'].update(version=SYNTH_VER, sha=SYNTH_B)
+    plan = plugins.build_plan(desired(_synthetic_manifest(SYNTH_A)), live, {}, prefix='/p')
+    assert plan['steps'] == [] and plan['info'] == []
+
+
+def test_plan_synthetic_sha_with_other_version_prefix_is_stale():
+    live = matching_live()
+    other = 'aaa21dd8e098' + '0' * 8 + 'dc827c8a1b68c62c2563'
+    live['claude']['plugins']['alpha@example-market'].update(version=SYNTH_VER, sha=other)
+    plan = plugins.build_plan(desired(_synthetic_manifest(SYNTH_A)), live, {}, prefix='/p')
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+
+
+def test_plan_real_commit_sha_still_compared_exactly():
+    live = matching_live()
+    live['claude']['plugins']['alpha@example-market']['sha'] = SHA[:12] + 'b' * 28
+    plan = plugins.build_plan(desired(), live, {}, prefix='/p')
+    assert argvs(plan) == [['claude', 'plugin', 'update', 'alpha@example-market', '-y']]
+
+
 def test_plan_version_ahead_is_informational_not_drift():
     live = matching_live()
     live['claude']['plugins']['alpha@example-market']['version'] = '1.3.0'

@@ -197,7 +197,7 @@ def _claude_plugin_steps(plugin_id, want, have, state):
         else:
             # commit-sha versions carry no ordering: any difference is stale
             stale = have['version'] != want['version']
-        if not stale and want['sha'] and have['sha'] != want['sha']:
+        if not stale and want['sha'] and not _sha_matches(want['sha'], have['sha']):
             stale = True
         if stale:
             if _converged_as_latest(state, plugin_id, want, have):
@@ -205,6 +205,18 @@ def _claude_plugin_steps(plugin_id, want, have, state):
             else:
                 steps.append(_step('claude', 'update', plugin_id, base + ['update', plugin_id, '-y']))
     return _flip(steps, plugin_id, want, enabled), False, differs
+
+
+_SYNTHETIC_SHA = re.compile(r'[0-9a-f]{12}0{8}[0-9a-f]{20}')
+
+
+def _sha_matches(want_sha, have_sha):
+    """Exact match, except Claude Code's synthetic shas ('<12-hex version>00000000<suffix>', written for
+    git-subdir marketplace plugins): their suffix is host-specific, so only the version prefix is compared."""
+    if want_sha == have_sha:
+        return True
+    both_synthetic = all(isinstance(s, str) and _SYNTHETIC_SHA.fullmatch(s) for s in (want_sha, have_sha))
+    return bool(both_synthetic) and want_sha[:12] == have_sha[:12]
 
 
 def _converged_as_latest(state, plugin_id, want, have):
@@ -486,7 +498,7 @@ def update_state(state, desired, plan, results, live_after):
         if step['harness'] != 'claude' or step['action'] != 'update' or key not in ok:
             continue
         want, have = wanted[step['target']], live_after['claude']['plugins'].get(step['target'])
-        if have and (have['version'] != want['version'] or (want['sha'] and have['sha'] != want['sha'])):
+        if have and (have['version'] != want['version'] or (want['sha'] and not _sha_matches(want['sha'], have['sha']))):
             converged[step['target']] = {'expected': {'version': want['version'], 'sha': want['sha']},
                                          'live': {'version': have['version'], 'sha': have['sha']}}
     if converged:
