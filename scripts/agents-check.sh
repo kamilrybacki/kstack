@@ -12,12 +12,12 @@ rc=0
 
 "$RS" generate -g --targets claudecode --features rules --check || rc=1
 mcp_generate claudecode --check || rc=1
-"$RS" generate --targets codexcli --features rules -o "$HOME/.codex" --check || rc=1
+"$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")" --check || rc=1
 mcp_generate codexcli --check || rc=1
 python3 scripts/claude-home.py check || rc=1
 PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 if [ -d "$PI_DIR" ]; then
-  "$RS" generate --targets pi --features rules -o "$PI_DIR" --check || rc=1
+  "$RS" generate --targets pi --features rules -o "$(native_path "$PI_DIR")" --check || rc=1
   for f in pi/extensions/*.ts; do
     cmp -s "$f" "$PI_DIR/extensions/$(basename "$f")" || { echo "DRIFT  pi extension: $(basename "$f")"; rc=1; }
   done

@@ -24,7 +24,7 @@ bash splicedock/install.sh
 #        no secret is ever written — the token stays in ~/.config/splicedock/token.
 "$RS" generate -g --targets claudecode --features rules
 mcp_generate claudecode
-"$RS" generate --targets codexcli --features rules -o "$HOME/.codex"
+"$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")"
 mcp_generate codexcli
 # rulesync replaces the MCP server set, so retired names (cellarette,
 # cellarette-operator, splicedock-operator) are already gone after mcp_generate; this stays as a
@@ -42,7 +42,7 @@ fi
 PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 if command -v pi >/dev/null || [ -d "$PI_DIR" ]; then
   mkdir -p "$PI_DIR/extensions"
-  "$RS" generate --targets pi --features rules -o "$PI_DIR"
+  "$RS" generate --targets pi --features rules -o "$(native_path "$PI_DIR")"
   for f in pi/extensions/*.ts; do
     [ -f "$f" ] && cp -f "$f" "$PI_DIR/extensions/$(basename "$f")"
   done

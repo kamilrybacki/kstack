@@ -124,3 +124,21 @@ def test_mcp_generate_aborts_when_render_fails(tmp_path):
                        cwd=root, env=env, capture_output=True, text=True)
     assert r.returncode != 0
     assert not marker.exists()
+
+
+def test_native_path_converts_only_on_msys(tmp_path):
+    import os
+    import subprocess
+    ROOT = Path(__file__).resolve().parents[2]
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "uname").write_text("#!/bin/sh\necho MINGW64_NT-10.0\n")
+    (shim / "cygpath").write_text("#!/bin/sh\necho 'C:\\Users\\example\\.codex'\n")
+    for f in shim.iterdir():
+        f.chmod(0o755)
+    cmd = '. scripts/lib/stage-mcp.sh && native_path /c/Users/example/.codex'
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+    win = subprocess.run(["bash", "-c", cmd], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert win.stdout.strip() == "C:\\Users\\example\\.codex"
+    nix = subprocess.run(["bash", "-c", cmd], cwd=ROOT, capture_output=True, text=True)
+    assert nix.stdout.strip() == "/c/Users/example/.codex"

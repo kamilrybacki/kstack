@@ -5,6 +5,16 @@
 #   feature from there, so the committed .rulesync/mcp.jsonc stays host-neutral.
 #   App-managed servers (config/mcp-app-managed.txt, scripts/mcp_keep.py) are
 #   kept: a sync saves and restores them, a --check compares a copy without them.
+# native_path <path>: the path as the native OS spells it. rulesync rejects the
+# C:/Users/... form Git Bash (MSYS) hands to Windows programs ("outputRoot must
+# be a normalized absolute path"), so convert to C:\Users\... there.
+native_path() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) cygpath -w "$1" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 mcp_live_config() {
   case "$1" in
     codexcli) echo ".codex/config.toml" ;;
@@ -29,7 +39,7 @@ mcp_generate() {
   elif [ "$check" = 1 ]; then
     # Compare against a copy of the live config without the app-managed servers.
     python3 scripts/mcp_keep.py strip "$target" "$home/$rel" "$stage/home/$rel" || rc=$?
-    [ "$rc" = 0 ] && { (cd "$stage" && HOME_DIR="$stage/home" "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?; }
+    [ "$rc" = 0 ] && { (cd "$stage" && HOME_DIR="$(native_path "$stage/home")" "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?; }
   else
     python3 scripts/mcp_keep.py extract "$target" "$home/$rel" "$stage/kept" || rc=$?
     [ "$rc" = 0 ] && { (cd "$stage" && "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?; }
