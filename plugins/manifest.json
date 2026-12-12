@@ -11,13 +11,13 @@
     "plugins": {
       "context7@claude-plugins-official": {
         "enabled": false,
-        "sha": "aaa21dd8e09817a8baf92d7cc6cb93d15a16040f",
-        "version": "aaa21dd8e098"
+        "sha": "c976f697a0dd00000000dc827c8a1b68c62c2563",
+        "version": "c976f697a0dd"
       },
       "github@claude-plugins-official": {
         "enabled": false,
-        "sha": "aaa21dd8e09817a8baf92d7cc6cb93d15a16040f",
-        "version": "aaa21dd8e098"
+        "sha": "c976f697a0dd00000000dc827c8a1b68c62c2563",
+        "version": "c976f697a0dd"
       },
       "optimaizr@optimaizr": {
         "enabled": true,
@@ -31,8 +31,8 @@
       },
       "serena@claude-plugins-official": {
         "enabled": true,
-        "sha": "aaa21dd8e09817a8baf92d7cc6cb93d15a16040f",
-        "version": "aaa21dd8e098"
+        "sha": "c976f697a0dd00000000dc827c8a1b68c62c2563",
+        "version": "c976f697a0dd"
       }
     }
   },
