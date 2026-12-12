@@ -1,0 +1,33 @@
+# Sourced first by agents-sync.sh / agents-check.sh. Puts host-chosen tools on PATH
+# from the process env or the kstack env file (${XDG_CONFIG_HOME:-~/.config}/kstack/env):
+#   KSTACK_NODE_DIR  absolute dir holding node (beats PATH shims sshd/Git Bash can't run)
+#   KSTACK_PYTHON    python interpreter to use as python3 (e.g. on Windows, where
+#                    python3 on PATH is the WindowsApps stub)
+# Read in bash: python itself may not be usable yet.
+kstack_conf_get() {
+  local key="$1" val="${!1:-}" file="${XDG_CONFIG_HOME:-$HOME/.config}/kstack/env"
+  if [ -z "$val" ] && [ -f "$file" ]; then
+    val="$(sed -n "s/^[[:space:]]*$key=//p" "$file" | tail -n1 | tr -d '\r')"
+    val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
+  fi
+  printf '%s' "$val"
+}
+
+kstack_host_tools() {
+  local node py shim
+  node="$(kstack_conf_get KSTACK_NODE_DIR)"
+  if [ -n "$node" ]; then
+    command -v cygpath >/dev/null 2>&1 && node="$(cygpath -u "$node")"
+    PATH="$node:$PATH"
+  fi
+  py="$(kstack_conf_get KSTACK_PYTHON)"
+  if [ -n "$py" ]; then
+    command -v cygpath >/dev/null 2>&1 && py="$(cygpath -u "$py")"
+    shim="$(mktemp -d)"
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$py" > "$shim/python3"
+    chmod +x "$shim/python3"
+    PATH="$shim:$PATH"
+  fi
+  export PATH
+}
+kstack_host_tools

@@ -142,3 +142,22 @@ def test_native_path_converts_only_on_msys(tmp_path):
     assert win.stdout.strip() == "C:\\Users\\example\\.codex"
     nix = subprocess.run(["bash", "-c", cmd], cwd=ROOT, capture_output=True, text=True)
     assert nix.stdout.strip() == "/c/Users/example/.codex"
+
+
+def test_host_tools_reads_python_and_node_from_env_file(tmp_path):
+    import os
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    cfg = tmp_path / "cfg" / "kstack"
+    cfg.mkdir(parents=True)
+    py = tmp_path / "py"
+    py.write_text("#!/bin/sh\necho fake-python \"$@\"\n")
+    py.chmod(0o755)
+    (cfg / "env").write_text(f"KSTACK_PYTHON={py}\r\nKSTACK_NODE_DIR=/opt/example-node\r\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KSTACK_")}
+    env.update(XDG_CONFIG_HOME=str(tmp_path / "cfg"))
+    r = subprocess.run(["bash", "-c", '. scripts/lib/host-tools.sh && python3 hi && echo "$PATH"'],
+                       cwd=root, env=env, capture_output=True, text=True)
+    out = r.stdout.splitlines()
+    assert out[0] == "fake-python hi"
+    assert "/opt/example-node" in out[1].split(":")

@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+. scripts/lib/host-tools.sh
 RS=./node_modules/.bin/rulesync
 [ -x "$RS" ] || { echo "rulesync not installed — run: npm install" >&2; exit 1; }
 

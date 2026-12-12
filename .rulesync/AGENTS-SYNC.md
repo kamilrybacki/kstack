@@ -93,6 +93,9 @@ one line per host and agent. Values come from the env or `~/.config/kstack/env`
   `KSTACK_HERDR_APP`, `KSTACK_NODE`); omitted on hosts that do not set it.
 - rulesync **replaces** each agent's MCP server set: a server added by hand is
   removed on the next sync. Add it to `.rulesync/mcp.jsonc` instead.
+- Host tools: `KSTACK_NODE_DIR` and `KSTACK_PYTHON` (env or kstack env file) are put
+  on PATH by `scripts/lib/host-tools.sh` before agents:sync/check run anything; on
+  Windows set `KSTACK_PYTHON` because `python3` is the WindowsApps stub.
 - Exception: servers an agent's own app writes into its live config (e.g. the
   Codex desktop app's `node_repl` on Windows) are listed in
   `config/mcp-app-managed.txt` (`<target> <name>`). `scripts/mcp_keep.py`
