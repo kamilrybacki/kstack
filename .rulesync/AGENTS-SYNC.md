@@ -93,6 +93,13 @@ one line per host and agent. Values come from the env or `~/.config/kstack/env`
   `KSTACK_NODE`); omitted on hosts that do not set it.
 - rulesync **replaces** each agent's MCP server set: a server added by hand is
   removed on the next sync. Add it to `.rulesync/mcp.jsonc` instead.
+- Exception: servers an agent's own app writes into its live config (e.g. the
+  Codex desktop app's `node_repl` on Windows) are listed in
+  `config/mcp-app-managed.txt` (`<target> <name>`). `scripts/mcp_keep.py`
+  saves them before the generate and restores them verbatim after it;
+  `agents:check` strips them into a temp `HOME_DIR` before diffing, so they
+  are neither removed nor reported as drift. A listed name must not also be
+  in `.rulesync/mcp.jsonc`.
   Export it in your shell rc from `~/.config/splicedock/token`.
 
 The token lives only in `~/.config/splicedock/token` (0600), written by

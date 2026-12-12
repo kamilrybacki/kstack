@@ -1,0 +1,11 @@
+# MCP servers that an agent's own app writes into its live config, and that
+# kstack must neither remove (agents:sync) nor report as drift (agents:check).
+# kstack still owns every other server: anything not in .rulesync/mcp.jsonc and
+# not listed here is removed on the next sync.
+#
+# Format: <target> <server-name>   (target: claudecode | codexcli)
+# A name listed here must not also be defined in .rulesync/mcp.jsonc.
+
+# Codex desktop app (Windows, WindowsApps package): its computer-use / browser
+# server. The app re-adds it on start; removing it breaks the app's browser.
+codexcli node_repl

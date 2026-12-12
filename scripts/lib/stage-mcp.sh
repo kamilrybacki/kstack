@@ -3,14 +3,37 @@
 #   Copies the rulesync sources to a temp dir, pins the splicedock server to this
 #   host (claude-home.py render-mcp) and runs `rulesync generate -g` for the MCP
 #   feature from there, so the committed .rulesync/mcp.jsonc stays host-neutral.
+#   App-managed servers (config/mcp-app-managed.txt, scripts/mcp_keep.py) are
+#   kept: a sync saves and restores them, a --check compares a copy without them.
+mcp_live_config() {
+  case "$1" in
+    codexcli) echo ".codex/config.toml" ;;
+    claudecode) echo ".claude.json" ;;
+  esac
+}
+
 mcp_generate() {
   local target="$1"; shift
-  local rs stage rc=0
+  local rs stage rc=0 home rel check=0 keep a
   rs="$(cd "$(dirname "$RS")" && pwd)/$(basename "$RS")"
+  home="${HOME_DIR:-$HOME}"
+  rel="$(mcp_live_config "$target")"
+  for a in "$@"; do [ "$a" = "--check" ] && check=1; done
+  keep="$(python3 scripts/mcp_keep.py names "$target")" || return 1
   stage="$(mktemp -d)"
   cp -a .rulesync rulesync.jsonc "$stage/"
   python3 scripts/claude-home.py render-mcp "$stage/.rulesync/mcp.jsonc" "$target" >/dev/null
-  (cd "$stage" && "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?
+  if [ -z "$keep" ] || [ ! -f "$home/$rel" ]; then
+    (cd "$stage" && "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?
+  elif [ "$check" = 1 ]; then
+    # Compare against a copy of the live config without the app-managed servers.
+    python3 scripts/mcp_keep.py strip "$target" "$home/$rel" "$stage/home/$rel" || rc=$?
+    [ "$rc" = 0 ] && { (cd "$stage" && HOME_DIR="$stage/home" "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?; }
+  else
+    python3 scripts/mcp_keep.py extract "$target" "$home/$rel" "$stage/kept" || rc=$?
+    [ "$rc" = 0 ] && { (cd "$stage" && "$rs" generate -g --targets "$target" --features mcp "$@") || rc=$?; }
+    [ "$rc" = 0 ] && { python3 scripts/mcp_keep.py restore "$target" "$home/$rel" "$stage/kept" || rc=$?; }
+  fi
   rm -rf "$stage"
   return "$rc"
 }
