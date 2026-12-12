@@ -13,7 +13,7 @@ import kstack_env  # noqa: E402
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL", "KSTACK_HERDR_MCP_JS", "KSTACK_HERDR_HC", "KSTACK_NODE"):
+    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL", "KSTACK_HERDR_MCP_JS", "KSTACK_HERDR_HC", "KSTACK_HERDR_APP", "KSTACK_NODE"):
         monkeypatch.delenv(key, raising=False)
     path = tmp_path / "kstack" / "env"
     path.parent.mkdir()
@@ -125,6 +125,16 @@ def test_render_mcp_herdr_from_env(cfg, tmp_path):
     herdr = _render(mod, tmp_path, "claudecode")["mcpServers"]["herdr"]
     assert herdr == {"type": "stdio", "command": "node", "args": ["/home/example/herdr-mcp/dist/index.js"],
                      "env": {"HERDR_MCP_HC": "/home/example/.local/bin/hc"}}
+
+
+def test_render_mcp_herdr_app_pinned(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n"
+                   "KSTACK_HERDR_MCP_JS=/home/example/herdr-mcp/dist/index.js\n"
+                   "KSTACK_HERDR_HC=/home/example/.local/bin/hc\nKSTACK_HERDR_APP=/home/example/.local/bin/herdr-app\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    herdr = _render(mod, tmp_path, "codexcli")["mcpServers"]["herdr"]
+    assert herdr["env"] == {"HERDR_MCP_HC": "/home/example/.local/bin/hc",
+                            "HERDR_MCP_APP": "/home/example/.local/bin/herdr-app"}
 
 
 def test_render_mcp_herdr_omitted_when_unset(cfg, tmp_path):

@@ -90,7 +90,7 @@ one line per host and agent. Values come from the env or `~/.config/kstack/env`
 - Codex: `required = true`, `startup_timeout_sec = 30`, and
   `bearer_token_env_var = "SPLICEDOCK_MCP_TOKEN"` for https URLs only.
 - herdr: rendered from `KSTACK_HERDR_MCP_JS` (+ optional `KSTACK_HERDR_HC`,
-  `KSTACK_NODE`); omitted on hosts that do not set it.
+  `KSTACK_HERDR_APP`, `KSTACK_NODE`); omitted on hosts that do not set it.
 - rulesync **replaces** each agent's MCP server set: a server added by hand is
   removed on the next sync. Add it to `.rulesync/mcp.jsonc` instead.
 - Exception: servers an agent's own app writes into its live config (e.g. the

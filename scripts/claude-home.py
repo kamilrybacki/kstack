@@ -235,14 +235,21 @@ def render_mcp(path: str, target: str) -> int:
 def herdr_entry() -> dict | None:
     """The herdr MCP server lives in a per-host checkout, so its path comes from
     KSTACK_HERDR_MCP_JS; a host without it gets no herdr server. HERDR_MCP_HC
-    pins the hc binary when the MCP process PATH may not include it."""
+    (KSTACK_HERDR_HC) and HERDR_MCP_APP (KSTACK_HERDR_APP) pin the hc and
+    herdr-app binaries when the MCP process PATH may not include them."""
     js = kstack_env.get("KSTACK_HERDR_MCP_JS", required=False)
     if not js:
         return None
     entry: dict = {"type": "stdio", "command": kstack_env.get("KSTACK_NODE", required=False) or "node", "args": [expand(js)]}
+    env = {}
     hc = kstack_env.get("KSTACK_HERDR_HC", required=False)
     if hc:
-        entry["env"] = {"HERDR_MCP_HC": expand(hc)}
+        env["HERDR_MCP_HC"] = expand(hc)
+    app = kstack_env.get("KSTACK_HERDR_APP", required=False)
+    if app:
+        env["HERDR_MCP_APP"] = expand(app)
+    if env:
+        entry["env"] = env
     return entry
 
 
