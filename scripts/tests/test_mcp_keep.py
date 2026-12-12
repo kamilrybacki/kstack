@@ -126,6 +126,7 @@ def test_mcp_generate_aborts_when_render_fails(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='bash on a Windows runner is the WSL stub; shebang shims need a POSIX shell')
 def test_native_path_converts_only_on_msys(tmp_path):
     import os
     import subprocess
@@ -144,6 +145,7 @@ def test_native_path_converts_only_on_msys(tmp_path):
     assert nix.stdout.strip() == "/c/Users/example/.codex"
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='bash on a Windows runner is the WSL stub; shebang shims need a POSIX shell')
 def test_host_tools_reads_python_and_node_from_env_file(tmp_path):
     import os
     import subprocess
