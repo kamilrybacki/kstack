@@ -1,10 +1,10 @@
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
 
@@ -22,7 +22,7 @@ class QA(unittest.TestCase):
 
     def cli(self, name, *args, code=0):
         proc = subprocess.run([sys.executable, SKILLS / name, *args], cwd=self.root,
-                              text=True, capture_output=True)
+                              text=True, capture_output=True, check=False)
         self.assertEqual(proc.returncode, code, proc.stderr)
         return proc.stdout.strip()
 
@@ -30,28 +30,35 @@ class QA(unittest.TestCase):
         script = "kbenchmark/scripts/compare.py"
         suite = self.write("suite", {"evals": [{"id": n, "kind": "regression"} for n in "ABC"]})
         ok, unstable, fail = ["PASS"] * 3, ["FAIL", "PASS", "PASS"], ["FAIL"] * 3
-        base = self.write("base", dict(A=ok, B=fail, C=fail))
-        cand = self.write("cand", dict(A=unstable, B=ok, C=fail))
+        base = self.write("base", {"A": ok, "B": fail, "C": fail})
+        cand = self.write("cand", {"A": unstable, "B": ok, "C": fail})
         report = json.loads(self.cli(script, suite, base, cand, "--k", "3"))["regression"]
         self.assertEqual(report["pass^3"]["lost"], ["A"])
         self.assertEqual(report["pass^3"]["gained"], ["B"])
         self.assertEqual(report["pass@3"]["failed_both"], ["C"])
         self.assertEqual(report["pass@3"]["lost"], [])
-        self.write("cand", dict(A=ok))
+        self.write("cand", {"A": ok})
         self.cli(script, suite, base, cand, "--k", "3", code=2)
 
     def test_replay(self):
         script = "kreplay/scripts/capsule.py"
         req = {"tool": "test.write", "args": {"value": True}}
-        doc = dict(version=1, run="trial", revision="r1", environment="demo",
-                   versions={"model": "fixture"}, contract={"AC1": "write"},
-                   outcome={"AC1": "PASS"}, calls=[dict(request=req, response="recorded")])
+        doc = {
+            "version": 1,
+            "run": "trial",
+            "revision": "r1",
+            "environment": "demo",
+            "versions": {"model": "fixture"},
+            "contract": {"AC1": "write"},
+            "outcome": {"AC1": "PASS"},
+            "calls": [{"request": req, "response": "recorded"}],
+        }
         path = self.write("capsule", doc)
         digest = self.cli(script, "seal", path)
         requests = self.write("requests", [req])
         replay = (script, "replay", path, digest, requests)
         self.assertEqual(json.loads(self.cli(*replay))["responses"], ["recorded"])
-        for calls in ([], [req, req], [dict(tool="test.write", args={"value": 1})]):
+        for calls in ([], [req, req], [{"tool": "test.write", "args": {"value": 1}}]):
             self.write("requests", calls)
             self.assertEqual(self.cli(*replay, code=2), "")
         self.write("requests", [req])

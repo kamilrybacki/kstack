@@ -1,15 +1,14 @@
 import json
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
-NAMES = "kvoice-creator kvoice kwrite kedit kcopy ksocial kdeck".split()
+NAMES = ["kvoice-creator", "kvoice", "kwrite", "kedit", "kcopy", "ksocial", "kdeck"]
 
 
 class EditorialTests(unittest.TestCase):
@@ -20,7 +19,7 @@ class EditorialTests(unittest.TestCase):
         self.skill = self.root / "kvoice-creator"
         shutil.copytree(SKILLS / self.skill.name, self.skill)
         example = (self.skill / "references/format.md").read_text(encoding="utf-8")
-        self.guide, metadata = re.findall(r"^\x60{3}(?:markdown|json)\n(.*?)^\x60{3}", example, re.M | re.S)
+        self.guide, metadata = re.findall(r"^\x60{3}(?:markdown|json)\n(.*?)^\x60{3}", example, re.MULTILINE | re.DOTALL)
         self.meta = json.loads(metadata)
 
     def build(self, staging="out", ok=True, raw=None):
@@ -28,7 +27,7 @@ class EditorialTests(unittest.TestCase):
             raw if raw is not None else json.dumps(self.meta), encoding="utf-8")
         (self.root / "voice.md").write_text(self.guide, encoding="utf-8")
         run = subprocess.run([sys.executable, "scripts/build.py", self.root, self.root / staging],
-                             cwd=self.skill, capture_output=True, text=True)
+                             cwd=self.skill, capture_output=True, text=True, check=False)
         if ok:
             self.assertEqual(run.returncode, 0, run.stderr)
             return json.loads(run.stdout)

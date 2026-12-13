@@ -1,7 +1,7 @@
 """Example oracle for order-independent ID multiplicity."""
 import argparse
-from collections import Counter
 import json
+from collections import Counter
 from pathlib import Path
 
 
@@ -23,7 +23,7 @@ def main():
     p.add_argument("--criterion", required=True)
     p.add_argument("--evidence", required=True)
     args = p.parse_args()
-    result = dict(criterion=args.criterion, evidence=args.evidence, version=1)
+    result = {"criterion": args.criterion, "evidence": args.evidence, "version": 1}
     try:
         expected, actual = counts(args.expected), counts(args.actual)
         missing, extra = sum((expected - actual).values()), sum((actual - expected).values())

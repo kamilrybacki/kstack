@@ -17,10 +17,10 @@ def main():
         args.command.pop(0)
     if not args.command or args.timeout <= 0:
         parser.error("provide a command and positive timeout")
-    record = dict(revision=args.revision, evidence=args.evidence, exit=None)
+    record = {"revision": args.revision, "evidence": args.evidence, "exit": None}
     try:
         result = subprocess.run(args.command, stdin=subprocess.DEVNULL, stdout=sys.stderr,
-                                timeout=args.timeout, shell=False)
+                                timeout=args.timeout, shell=False, check=False)
         record["exit"] = result.returncode
     except (OSError, subprocess.TimeoutExpired) as exc:
         record["error"] = type(exc).__name__

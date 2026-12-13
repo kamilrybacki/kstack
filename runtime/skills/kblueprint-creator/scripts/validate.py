@@ -1,7 +1,8 @@
 """Static draft checks. No execution of scripts, conditions or tools."""
 import argparse
-from pathlib import Path
 import re
+from pathlib import Path
+
 import yaml
 
 

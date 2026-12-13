@@ -2,9 +2,12 @@ try:
     from playwright.sync_api import sync_playwright
 except ImportError:
     sync_playwright = None
-from pathlib import Path
-import tempfile, subprocess, sys, json
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 
 class Review(unittest.TestCase):
@@ -44,6 +47,7 @@ class Review(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, skill / "scripts/feedback.py", contract, path],
                     capture_output=True,
+                    check=False,
                 )
                 self.assertEqual(result.returncode, code, change)
 
@@ -125,15 +129,16 @@ class Review(unittest.TestCase):
                             str(dest),
                         ],
                         capture_output=True,
+                        check=False,
                     ).returncode
                     == 2
                 )
             for width in [360, 768, 1280]:
-                page.set_viewport_size(dict(width=width, height=820))
+                page.set_viewport_size({"width": width, "height": 820})
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
-            page.set_viewport_size(dict(width=360, height=800))
+            page.set_viewport_size({"width": 360, "height": 800})
             page.locator("#scenario").select_option("race")
             page.locator("#mobileNext").focus()
             page.keyboard.press("Enter")

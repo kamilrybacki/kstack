@@ -1,9 +1,9 @@
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
 PERF = SKILLS / "kperf"
@@ -31,6 +31,7 @@ class Performance(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 cwd=self.root,
+                check=False,
             )
 
         proc = execute(PERF / "scripts/budget.py", "budget", "data")

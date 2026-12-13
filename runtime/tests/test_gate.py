@@ -1,9 +1,9 @@
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "skills/kverify"
 
@@ -21,7 +21,7 @@ class Gate(unittest.TestCase):
         for path, obj in zip(paths, (self.contract, self.report)):
             path.write_text(json.dumps(obj))
         result = subprocess.run([sys.executable, str(ROOT / "scripts/gate.py"),
-                                 *paths, revision], capture_output=True, text=True)
+                                 *paths, revision], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, ["ACCEPT", "REPAIR", "BLOCKED", "STOP"].index(action),
                          result.stdout + result.stderr)
         out = json.loads(result.stdout)
@@ -40,7 +40,7 @@ class Gate(unittest.TestCase):
                        if code is not None else [str(self.root / "no-such-executable")])
             result = subprocess.run([sys.executable, str(ROOT / "scripts/check.py"),
                                      "demo-r1", "export-test", "job-43", "--", *command],
-                                    text=True, capture_output=True)
+                                    text=True, capture_output=True, check=False)
             self.assertEqual(result.returncode, ["ACCEPT", "REPAIR", "BLOCKED"].index(action))
             self.report["check"] = json.loads(result.stdout)
             self.assertEqual(self.report["check"]["export-test"]["exit"], code)
