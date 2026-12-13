@@ -1,0 +1,12 @@
+/.kstack/ledger.sqlite3*
+/.kstack/candidates/
+/.kstack/runs/
+__pycache__/
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+/dist/
+/.kstack/*.sqlite3*
+

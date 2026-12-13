@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kstack.dev/schemas/kstack-lock.v1.schema.json",
+  "title": "kstack lock file v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "schema_version", "provider", "package", "pinned"],
+  "properties": {
+    "kind": {
+      "const": "kstack-lock"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "provider": {
+      "enum": ["local", "splicedock", "git"]
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "digest"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "pinned": {
+      "type": "boolean"
+    },
+    "source": {
+      "type": "string",
+      "format": "uri"
+    },
+    "selected_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

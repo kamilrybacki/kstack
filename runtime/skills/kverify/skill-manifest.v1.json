@@ -1,0 +1,49 @@
+{
+  "kind": "skill-manifest",
+  "schema_version": 1,
+  "name": "kverify",
+  "package_version": "1.0.0",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 6359,
+      "sha256": "2e8695159a7a8961d235f60626b7ed9676a372c1adba0880bc1f6a042052939d"
+    },
+    {
+      "path": "blueprint.v1.json",
+      "size": 726,
+      "sha256": "821fd9a2f948e0623ac8cc9b9248535f71707ba11bdb25afe88e2284832412cf"
+    },
+    {
+      "path": "examples/contract.json",
+      "size": 189,
+      "sha256": "06c60d97227c96a87d1a47583654e353fea32b20af575951e15f82718ea89746"
+    },
+    {
+      "path": "examples/report.json",
+      "size": 1404,
+      "sha256": "1954e464d58bc1ab5e8fb2dbecc54bbb2ad0e212ac7fcb636a3d4ea4ea8bddaa"
+    },
+    {
+      "path": "references/blueprint.md",
+      "size": 5063,
+      "sha256": "7fb89227f81dfff96f80c0affbdfe5bb8e06381372c03f96d89ed3b973df5f62"
+    },
+    {
+      "path": "scripts/check.py",
+      "size": 1256,
+      "sha256": "0511b58d972f78bbd15cf0ed9d4b45bb4f4583739d996bf4e5dfaa2d4a41f302"
+    },
+    {
+      "path": "scripts/gate.py",
+      "size": 4767,
+      "sha256": "002526648e5078eefd274e92e8936efba92af4024adb0615d3b443cf4a1c9d9a"
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "kperf",
+      "version": "1.0.0"
+    }
+  ]
+}

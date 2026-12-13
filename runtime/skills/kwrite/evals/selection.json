@@ -1,0 +1,19 @@
+{
+  "skill_name": "kwrite",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Na podstawie notatki napisz newsletter i post. Styl weź z mojego eseju.",
+      "expected_output": "Select kwrite.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Popraw jedną literówkę w akapicie.",
+      "expected_output": "Do not select kwrite. Point edit only, route to kedit.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

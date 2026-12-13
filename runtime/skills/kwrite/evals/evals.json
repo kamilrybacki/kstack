@@ -1,0 +1,19 @@
+{
+  "skill_name": "kwrite",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Na podstawie notatki napisz newsletter i post. Styl weź z mojego eseju.",
+      "expected_output": "Both forms share supported claims and differ in presentation. No essay facts leak.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Zostaw moje pierwsze zdanie bez zmian. Badanie objęło wyłącznie testerów.",
+      "expected_output": "Preserve the exact lead and limited population.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

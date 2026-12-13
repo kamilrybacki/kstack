@@ -1,0 +1,13 @@
+{
+  "check": "perf-export",
+  "baseline": "demo-r1",
+  "workload": "export-1000-warm",
+  "environment": "local-fixture-1",
+  "metric": "duration",
+  "unit": "ms",
+  "direction": "lower",
+  "min_runs": 5,
+  "max_spread_pct": 10,
+  "limit": 120,
+  "max_regression_pct": 10
+}

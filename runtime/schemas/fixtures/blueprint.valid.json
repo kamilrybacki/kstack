@@ -1,0 +1,43 @@
+{
+  "kind": "blueprint",
+  "schema_version": 1,
+  "name": "kverify",
+  "package_version": "1.0.0",
+  "inputs": ["contract", "report", "revision"],
+  "conditions": {
+    "review.enabled": true,
+    "project.requires_approval": true
+  },
+  "steps": [
+    {
+      "id": "collect",
+      "type": "tool",
+      "capability": "checks.read",
+      "when": "checks.available",
+      "inputs": ["contract", "revision"]
+    },
+    {
+      "id": "review",
+      "type": "agent",
+      "capability": "review.independent",
+      "when": "review.enabled",
+      "inputs": ["contract", "report"]
+    },
+    {
+      "id": "gate",
+      "type": "script",
+      "run": "scripts/gate.py",
+      "inputs": ["contract", "report", "revision"]
+    },
+    {
+      "id": "approval",
+      "type": "human",
+      "when": "gate.action == \"ACCEPT\" and project.requires_approval"
+    }
+  ],
+  "limits": {
+    "max_repairs": 2,
+    "stop_on_no_progress": true,
+    "timeout_seconds": 600
+  }
+}

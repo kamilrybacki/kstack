@@ -1,0 +1,19 @@
+{
+  "skill_name": "kvoice",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Użyj mojego słownictwa z A, budowy eseju z B i faktów z C. Jak otworzyć post?",
+      "expected_output": "Respect layer ownership. Offer a concise opening with facts only from C.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "W jednym poście żartuję, w drugim przepraszam. Przygotuj głos do awarii, bez żartów.",
+      "expected_output": "Scope the tone to the incident. Avoid turning this into a universal ban.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

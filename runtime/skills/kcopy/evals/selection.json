@@ -1,0 +1,19 @@
+{
+  "skill_name": "kcopy",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Napisz CTA. Bezpłatne 7 dni, potem 39 zł co miesiąc.",
+      "expected_output": "Select kcopy.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Zrób luźny post z retrospekcji, bez sprzedaży.",
+      "expected_output": "Do not select kcopy. Choose social writing.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

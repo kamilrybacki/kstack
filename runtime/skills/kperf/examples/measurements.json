@@ -1,0 +1,34 @@
+{
+  "baseline": {
+    "revision": "demo-r1",
+    "workload": "export-1000-warm",
+    "environment": "local-fixture-1",
+    "metric": "duration",
+    "unit": "ms",
+    "correct": true,
+    "evidence": "fixture-baseline",
+    "samples": [
+      99,
+      101,
+      100,
+      98,
+      102
+    ]
+  },
+  "candidate": {
+    "revision": "demo-r2",
+    "workload": "export-1000-warm",
+    "environment": "local-fixture-1",
+    "metric": "duration",
+    "unit": "ms",
+    "correct": true,
+    "evidence": "fixture-candidate",
+    "samples": [
+      102,
+      103,
+      105,
+      104,
+      106
+    ]
+  }
+}

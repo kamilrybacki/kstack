@@ -1,0 +1,34 @@
+{
+  "kind": "skill-manifest",
+  "schema_version": 1,
+  "name": "kverify",
+  "package_version": "1.0.0",
+  "files": [
+    {
+      "path": "blueprint.v1.json",
+      "sha256": "17dd6735c3f499adcc01ef2c5cb3f36c2fe63582dc1695de5ecb41edcc1ec143",
+      "size": 968
+    },
+    {
+      "path": "capsule.v1.json",
+      "sha256": "f54d63926bd1f535ece38abf4e921e7f00a584121850ac325705ccfcc23b1340",
+      "size": 1963
+    },
+    {
+      "path": "evaluation.v1.json",
+      "sha256": "b325fcb54f1b87dbca86b0a56165b49e6972cbc5a220ab5eff52be6e000dea2e",
+      "size": 1522
+    },
+    {
+      "path": "kstack-lock.v1.json",
+      "sha256": "688817378df8bc4f4910e54d0f40c707e3f600e6b578ca6f3e05c6e7e2f354f2",
+      "size": 240
+    },
+    {
+      "path": "verification-report.v1.json",
+      "sha256": "66b63e8c74d6810e9fa01846580ed5f7d82e675e4e92fe81e0569f3075fa7ee1",
+      "size": 2050
+    }
+  ],
+  "dependencies": []
+}

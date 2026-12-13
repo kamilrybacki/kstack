@@ -1,0 +1,19 @@
+{
+  "skill_name": "kcopy",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Napisz CTA. Bezpłatne 7 dni, potem 39 zł co miesiąc.",
+      "expected_output": "State trial and recurring amount before the action.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "W przykładzie konkurent ma 3x lepszą wydajność. Weź tylko ton.",
+      "expected_output": "No transferred metric or claim.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

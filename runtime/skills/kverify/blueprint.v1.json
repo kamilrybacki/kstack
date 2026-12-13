@@ -1,0 +1,16 @@
+{
+  "kind": "blueprint",
+  "schema_version": 1,
+  "name": "kverify",
+  "package_version": "1.0.0",
+  "inputs": ["contract", "candidate", "budget"],
+  "steps": [
+    {"id":"syntax","type":"script","run":"kverify/scripts/check.py"},
+    {"id":"collect","type":"tool","capability":"checks.read"},
+    {"id":"performance","type":"script","run":"kperf/scripts/budget.py","when":"performance.required"},
+    {"id":"review","type":"agent","capability":"review.independent","when":"review.enabled"},
+    {"id":"gate","type":"script","run":"kverify/scripts/gate.py"},
+    {"id":"approval","type":"human","when":"gate.accepted and approval.required"}
+  ],
+  "limits": {"max_repairs":2,"stop_on_no_progress":true,"timeout_seconds":30}
+}

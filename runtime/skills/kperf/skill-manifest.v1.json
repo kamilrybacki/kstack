@@ -1,0 +1,39 @@
+{
+  "kind": "skill-manifest",
+  "schema_version": 1,
+  "name": "kperf",
+  "package_version": "1.0.0",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 2608,
+      "sha256": "5a55ab86d6e93a6cd266a1e4e6266dd076132a245b2dab6f71808ccad24413e2"
+    },
+    {
+      "path": "examples/budget.json",
+      "size": 273,
+      "sha256": "038186a3cbb0783fa33fdc9f890db1f57c82d7cec82a92f0cd27184cddcfcdbc"
+    },
+    {
+      "path": "examples/measurements.json",
+      "size": 603,
+      "sha256": "b70d4f6375deec8958d1370de5e6c595a713b8b0f27e7020d7106543b8365a96"
+    },
+    {
+      "path": "references/budget.md",
+      "size": 1786,
+      "sha256": "2330eb0ab499a1712455d730dfa991b0c3ffb957751cd87011e52fa7e67c3740"
+    },
+    {
+      "path": "references/platforms.md",
+      "size": 1911,
+      "sha256": "0b9e195e60d8584f55db128dca76c820e73f4f0b5a6f377e2b9bd0a75485ca0e"
+    },
+    {
+      "path": "scripts/budget.py",
+      "size": 4732,
+      "sha256": "7a1609af509dd127f54ad8dc377d63c4000ac5bd19a4a7635e6b57dd5b4994cf"
+    }
+  ],
+  "dependencies": []
+}

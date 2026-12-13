@@ -1,0 +1,27 @@
+{
+  "kind": "blueprint",
+  "schema_version": 1,
+  "name": "kverify",
+  "package_version": "1.0.0",
+  "steps": [
+    {
+      "id": "collect",
+      "type": "tool",
+      "capability": "checks.read"
+    },
+    {
+      "id": "quantum-step",
+      "type": "quantum",
+      "capability": "review.independent"
+    },
+    {
+      "id": "gate",
+      "type": "script",
+      "run": "scripts/gate.py"
+    }
+  ],
+  "limits": {
+    "max_repairs": 2,
+    "stop_on_no_progress": true
+  }
+}

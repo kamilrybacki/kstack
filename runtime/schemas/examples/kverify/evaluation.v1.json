@@ -1,0 +1,49 @@
+{
+  "kind": "evaluation",
+  "schema_version": 1,
+  "skill": "kverify",
+  "cases": [
+    {
+      "id": "accept-clean-change",
+      "prompt": "Evaluate a revision where every configured check passes and each criterion has evidence.",
+      "expected_output": "ACCEPT with all six dimensions PASS and zero remaining repairs.",
+      "tags": ["gate", "accept"]
+    },
+    {
+      "id": "repair-bounded-failure",
+      "prompt": "Evaluate a revision with one reproduced failing check and an authorized in-scope repair round.",
+      "expected_output": "REPAIR limited to one bounded correction, repairs incremented to 1.",
+      "tags": ["gate", "repair"]
+    },
+    {
+      "id": "block-missing-evidence",
+      "prompt": "Evaluate a revision where a required criterion has no evidence.",
+      "expected_output": "BLOCKED with the unresolved criterion reported UNKNOWN and no repair spent.",
+      "tags": ["gate", "blocked"]
+    }
+  ],
+  "metrics": {
+    "pass_at_1": 0.82,
+    "pass_at_k": 0.95,
+    "pass_pow_k": 0.78,
+    "cost_usd": 0.42,
+    "duration_ms": 18500
+  },
+  "criteria": [
+    {
+      "id": "verdict-correct",
+      "description": "The recorded verdict matches the decision table for the supplied contract and report."
+    },
+    {
+      "id": "evidence-preserved",
+      "description": "Every criterion and dimension carries an evidence reference or an explicit gap."
+    }
+  ],
+  "budgets": {
+    "performance": {
+      "max_duration_ms": 30000,
+      "max_cost_usd": 1.0,
+      "min_runs": 5
+    }
+  }
+}

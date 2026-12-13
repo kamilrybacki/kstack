@@ -1,0 +1,19 @@
+{
+  "skill_name": "ksocial",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Z notatki o imporcie CSV zrób karuzelę dla sprzedawców.",
+      "expected_output": "Select ksocial.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Uruchom płatną kampanię.",
+      "expected_output": "Do not select ksocial. No publishing or ad launch.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

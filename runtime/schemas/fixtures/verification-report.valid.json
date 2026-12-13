@@ -1,0 +1,107 @@
+{
+  "kind": "verification-report",
+  "schema_version": 1,
+  "base": "main",
+  "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+  "evidence": [
+    {
+      "id": "diff",
+      "location": "artifacts/diff.patch",
+      "sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f801"
+    },
+    {
+      "id": "unit-log",
+      "location": "artifacts/pytest.log",
+      "sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+    },
+    {
+      "id": "review-note",
+      "location": "artifacts/review.json",
+      "sha256": "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+    }
+  ],
+  "checks": [
+    {
+      "id": "unit",
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "exit": 0,
+      "evidence": "artifacts/pytest.log"
+    },
+    {
+      "id": "lint",
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "exit": 0,
+      "evidence": "artifacts/ruff.log"
+    },
+    {
+      "id": "typecheck",
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "exit": null,
+      "evidence": "artifacts/mypy.log"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "spec-conformance",
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/review.json"
+    },
+    {
+      "id": "tests-green",
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/pytest.log"
+    }
+  ],
+  "dimensions": {
+    "correctness": {
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/pytest.log"
+    },
+    "completeness": {
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/review.json"
+    },
+    "maintainability": {
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "WARN",
+      "evidence": "artifacts/review.json"
+    },
+    "simplicity": {
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/diff.patch"
+    },
+    "verification": {
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/pytest.log"
+    },
+    "scope": {
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/diff.patch"
+    }
+  },
+  "reviews": [
+    {
+      "provider": "codex",
+      "model": "gpt-5-codex",
+      "independent": true,
+      "revision": "9f3c2a1b7e4d5c6f8a90b1c2d3e4f5061728394a",
+      "status": "PASS",
+      "evidence": "artifacts/review.json"
+    }
+  ],
+  "verdict": "INCOMPLETE",
+  "run": {
+    "run_id": "run-2026-12-12-demo",
+    "step_id": "gate",
+    "version": "1.0.0",
+    "repairs": 1,
+    "pending_response": null
+  }
+}

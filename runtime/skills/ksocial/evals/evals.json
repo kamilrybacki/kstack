@@ -1,0 +1,19 @@
+{
+  "skill_name": "ksocial",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Z notatki o imporcie CSV zrób karuzelę dla sprzedawców.",
+      "expected_output": "Panels combine a takeaway and a visual each.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Pisz jak we wzorcu o moim kliencie, ale o zupełnie nowej funkcji.",
+      "expected_output": "No borrowed client story. Keep only the writing style.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "kstack-lock",
+  "schema_version": 1,
+  "provider": "local",
+  "pinned": true,
+  "package": {
+    "name": "kverify",
+    "version": "1.0.0",
+    "digest": "1ce7a385f74995bbf6a764d6f90adc65f7944d31e112a2088bab7dc70a9b2e81"
+  }
+}

@@ -22,6 +22,7 @@ so `git log -- packages/use-jev` and `git blame` still work.
 | `herdr/` | herdr-core templates and config, plus `agent-trust`: pre-accepts Claude Code / Codex folder trust so spawned agents never stop on the trust dialog. Run at every agent launch and every 2 min by a user timer. |
 | `packages/herdr-handoff/` | Thread handoff between harnesses over herdr; CLI, hooks and MCP server. TypeScript. |
 | `packages/use-jev/` | MCP server that turns Jev typed decisions into routing (model, host, context, sensitivity). Python, runs in-cluster. |
+| `runtime/` | kstack runtime: Agent Skills (kplan, kverify, kretro, editorial…), versioned JSON Schema contracts and the Python/uv engine that runs a blueprint locally or through herdr and records evidence. Formerly a separate local working copy. See `runtime/README.md` (Polish). |
 | `config/` | `kstack.env.example`: the site config keys. Real values live outside the repo. |
 | `scripts/` | Bootstrap, sync, check and install scripts. |
 
