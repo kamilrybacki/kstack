@@ -21,7 +21,10 @@ Never kill, restart or `--force` anything you did not start.
 3. **Inspect the space's agents.** For each terminal in that space with an `agent`, read a
    little: `hc read <address>` (the tail is enough). Decide whether the task is related to
    what it is doing (same feature, same files, a follow-up) or unrelated.
-4. **Dispatch.**
+4. **Check limits before starting a new agent** (skip when appending or queueing to an existing one). Call `quota_axi__help` once, then
+   `quota_axi__run`. If a provider is burning, say so to the user before dispatching; routing
+   already shifts vendor under pressure, but the user decides on anything that costs more.
+5. **Dispatch.**
    - Related, status `idle` or `done` → `work dispatch --task "<text>" --space <id> --to <t>`
      (appends).
    - Related, status `working` → same command; auto mode queues it behind the current turn.
@@ -31,9 +34,6 @@ Never kill, restart or `--force` anything you did not start.
      start a new agent only if the task is unrelated to it.
    - Use `--cwd <dir>` (instead of or with `--space`) for a subdirectory or a worktree of a
      project; `<folder>-wt/...` maps to the project's space.
-5. **Check limits before starting a new agent.** Call `quota_axi__help` once, then
-   `quota_axi__run`. If a provider is burning, say so to the user before dispatching; routing
-   already shifts vendor under pressure, but the user decides on anything that costs more.
 6. **Report.** One short line per task: what went where (`action`, `terminal`, space name),
    and any `attachError` or `firstMessageSent: false` from the result.
 
