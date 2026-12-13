@@ -154,9 +154,10 @@ export class HcCli implements HcPort {
 
   /**
    * Attach a terminal as a tab in the space `spaceId` and label it. The caller picks the
-   * space (see space.ts); there is no fallback, an unknown id is an error.
+   * space (see space.ts); there is no fallback, an unknown id is an error. Only the
+   * orchestrator agent itself (`work handoff`) may be placed in the orchestrator space.
    */
-  async attachToSpace(a: { address: string; spaceId: string; tabName: string }): Promise<string> {
+  async attachToSpace(a: { address: string; spaceId: string; tabName: string; allowOrchestrator?: boolean }): Promise<string> {
     const res = await this.rpc([
       { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
       { jsonrpc: "2.0", id: 2, method: "doc.get", params: { name: "herdr-app" } },
@@ -165,7 +166,8 @@ export class HcCli implements HcPort {
     const spaces = doc?.value?.spaces;
     const targetSpace = Array.isArray(spaces) ? spaces.find((s) => s.id === a.spaceId) : undefined;
     if (!targetSpace) throw new Error(`herdr-app has no space ${a.spaceId}`);
-    if (targetSpace.id === ORCH_SPACE_ID) throw new Error("refusing to place an agent in the orchestrator space");
+    if (targetSpace.id === ORCH_SPACE_ID && !a.allowOrchestrator)
+      throw new Error("refusing to place an agent in the orchestrator space");
 
     const whereLabel = `${targetSpace.name || targetSpace.id} · ${a.tabName}`;
     const already = targetSpace.tabs.some((tab) =>

@@ -1,6 +1,6 @@
 ---
 name: herdr-orchestrator
-description: Route a user's task to the right herdr space and agent. Use as the herdr orchestrator, with `work snapshot` and `work dispatch`.
+description: Route a user's task, or one handed off with `work handoff`, to the right herdr space and agent. Use as the herdr orchestrator, with `work snapshot` and `work dispatch`.
 ---
 
 # herdr orchestrator
@@ -36,6 +36,27 @@ Never kill, restart or `--force` anything you did not start.
      project; `<folder>-wt/...` maps to the project's space.
 6. **Report.** One short line per task: what went where (`action`, `terminal`, space name),
    and any `attachError` or `firstMessageSent: false` from the result.
+
+## Handed-off tasks
+
+Other agents and the user give you work with `work handoff` (skills `herdr-start-work` and
+`herdr-delegate`). Such a message starts with a header line, then the brief:
+
+```
+[work handoff] kind=start|delegate [from=<terminal>] [reply=yes]
+<brief>
+```
+
+Run the workflow above on the brief. `from` is the terminal that sent it: never dispatch the
+task back to `from` itself. With `reply=yes`, after dispatching send the sender one line:
+
+```bash
+hc send <from> "[work placed] <action> <terminal> in <space name>"
+```
+
+or, when dispatch failed or you need the user, `"[work placed] failed: <code> <short reason>"`.
+Never `--force` this send; if it is refused (the sender is blocked or gone), just report it
+in your own terminal.
 
 ## Errors
 

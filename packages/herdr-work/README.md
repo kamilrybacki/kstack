@@ -19,6 +19,15 @@ agent **orchestrator** (szablon `herdr/templates/orchestrator.md`, działa w prz
    - Przestrzeń: dokładne dopasowanie folderu, potem najdłuższy prefiks (też `<folder>-wt/...`).
      Brak dopasowania to błąd z listą kandydatów, bez cichego fallbacku.
    - Błąd = kod wyjścia ≠ 0 i JSON `{error, code, ...}` na stdout.
+3. `work handoff` — oficjalne wejście do orkiestratora dla innych agentów i ludzi: przekazuje
+   zadanie agentowi orchestrator w przestrzeni ◈ Orchestrator (on wybiera przestrzeń i agenta
+   przez `work dispatch`). Żywy orchestrator `idle`/`done` → dopisanie, `working` → kolejka,
+   `blocked`/`error` → błąd `orchestrator_not_ready` (nigdy `--force`, nigdy drugi orchestrator
+   obok). Brak żywego → nowy z szablonu `orchestrator`, przypięty do ◈ Orchestrator (jedyny
+   przypadek, gdy coś trafia do tej przestrzeni). Wiadomość ma nagłówek
+   `[work handoff] kind=start|delegate [from=<t>] [reply=yes]`; z `--reply` orchestrator
+   odsyła `[work placed] …` do terminala nadawcy. Skille: `splicedock/skills/herdr-start-work`
+   (nowa praca) i `splicedock/skills/herdr-delegate` (delegowanie z odpowiedzią).
 
 ## Komendy
 
@@ -26,6 +35,7 @@ agent **orchestrator** (szablon `herdr/templates/orchestrator.md`, działa w prz
 work snapshot
 work dispatch --task "Co ma być zrobione" (--space ID|NAZWA | --cwd DIR) \
   [--to TERMINAL] [--mode auto|append|queue|new] [--name NAZWA]
+work handoff --task "Brief" [--kind start|delegate] [--from TERMINAL] [--reply] [--name NAZWA]
 work limits [--refresh]               # limity subskrypcji (tekst)
 work delegate ...                     # delegowanie zadania (bez zmian)
 ```

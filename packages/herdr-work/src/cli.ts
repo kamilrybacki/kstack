@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { delegate } from "./delegate.js";
 import { DispatchError, dispatch, type DispatchMode } from "./dispatch.js";
+import { HandoffError, handoff, type HandoffKind } from "./handoff.js";
 import { HcCli } from "./hc.js";
 import { resolveMainHost } from "./kstack-config.js";
 import { formatLimitsText, readQuotaSnapshot, refreshQuotaSnapshot } from "./quota.js";
@@ -23,6 +25,15 @@ const HELP = `work - stateless JSON helpers for the herdr orchestrator agent
         unmatched space is an error that lists the candidates.
         Prints JSON {action, terminal, space, ...}; on failure prints {error, code, ...}
         on stdout and exits nonzero.
+  work handoff --task "<text>" [--kind start|delegate] [--from <terminal>] [--reply]
+               [--name <n>]
+        Give a task to the orchestrator agent in the ◈ Orchestrator space; it picks the
+        space and agent (work dispatch). Reuses a live orchestrator (append when idle/done,
+        queue when working); starts one from the orchestrator template when none is live;
+        a blocked/errored one is refused, never forced. --from defaults to $HC_TERMINAL_ID;
+        --reply asks the orchestrator to hc send the placement back to it.
+        Prints JSON {action: append|queue|spawn, terminal, space, ...}; on failure
+        {error, code, ...} and exits nonzero.
   work limits [--refresh] Show quota limits across all providers (quota-axi)
   work delegate "<subtask>" --parent TASK_ID [--cwd DIR] [--name N]
         Start one subtask worker on the model/effort use-jev routes for it, as a child
@@ -41,7 +52,7 @@ function parseArgs(argv: string[]) {
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--") && !["refresh"].includes(key)) {
+      if (next !== undefined && !next.startsWith("--") && !["refresh", "reply"].includes(key)) {
         flags[key] = next;
         i++;
       } else flags[key] = true;
@@ -89,6 +100,34 @@ async function runDispatch(flags: Record<string, string | boolean>): Promise<voi
   }
 }
 
+async function runHandoff(flags: Record<string, string | boolean>): Promise<void> {
+  try {
+    const task = str(flags.task);
+    if (task === undefined) throw new HandoffError("empty_task", "--task is required");
+    const kind = str(flags.kind);
+    const from = str(flags.from) ?? process.env.HC_TERMINAL_ID;
+    const name = str(flags.name);
+    const res = await handoff(
+      { hc: new HcCli(), home: homedir() },
+      {
+        task,
+        ...(kind ? { kind: kind as HandoffKind } : {}),
+        ...(from ? { from } : {}),
+        ...(flags.reply === true ? { reply: true } : {}),
+        ...(name ? { name } : {}),
+      },
+    );
+    console.log(JSON.stringify(res));
+  } catch (e) {
+    const err =
+      e instanceof HandoffError
+        ? { error: e.message, code: e.code, ...e.detail }
+        : { error: e instanceof Error ? e.message : String(e), code: "failed" };
+    console.log(JSON.stringify(err));
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   const { pos, flags } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
@@ -102,6 +141,8 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "dispatch") return runDispatch(flags);
+
+  if (cmd === "handoff") return runHandoff(flags);
 
   if (cmd === "limits" || cmd === "quotas") {
     const snap = flags.refresh ? await refreshQuotaSnapshot() : readQuotaSnapshot();
