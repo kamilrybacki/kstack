@@ -1,0 +1,19 @@
+{
+  "skill_name": "kdeck",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Zrób 4 slajdy do samodzielnego przeczytania przez zarząd.",
+      "expected_output": "Select kdeck.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Przeredaguj zwykły e-mail.",
+      "expected_output": "Do not select kdeck. Choose kwrite or kedit.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "revision": "demo-r1",
+  "risk": "standard",
+  "repairs": 0,
+  "check": {
+    "export-test": {
+      "revision": "demo-r1",
+      "exit": 0,
+      "evidence": "run-42/test_export_all_pages"
+    }
+  },
+  "criterion": {
+    "AC1": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "run-42: exact matching IDs, 37 of 37"
+    }
+  },
+  "dimension": {
+    "correctness": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "Exact ID comparison passed"
+    },
+    "completeness": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "AC1 covers the agreed export scope"
+    },
+    "maintainability": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "Existing query helper reused"
+    },
+    "simplicity": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "No additional state"
+    },
+    "verification": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "run-42 covers duplicates across pages"
+    },
+    "scope": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "Only filtered export and its test changed"
+    }
+  },
+  "reviews": [
+    {
+      "provider": "example-b",
+      "model": "model-b",
+      "independent": true,
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "review-7: pagination checked against AC1"
+    }
+  ]
+}

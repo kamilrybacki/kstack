@@ -1,0 +1,28 @@
+{
+  "kind": "evaluation",
+  "schema_version": 1,
+  "skill": "kverify",
+  "cases": [
+    {
+      "id": "accept-clean-change",
+      "prompt": "Evaluate a revision where all configured checks pass.",
+      "expected_output": "ACCEPT with all six dimensions PASS."
+    }
+  ],
+  "metrics": {
+    "pass_at_1": 0.82
+  },
+  "criteria": [
+    {
+      "id": "verdict-correct",
+      "description": "The recorded verdict matches the decision table."
+    }
+  ],
+  "budgets": {
+    "performance": {
+      "max_duration_ms": -1,
+      "max_cost_usd": 1.0,
+      "min_runs": 5
+    }
+  }
+}

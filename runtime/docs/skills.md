@@ -1,0 +1,67 @@
+# Katalog rozszerzeń kstack
+
+[Uruchamianie i dystrybucja](routing.md) · [Podstawowe moduły](../EXPANSIONS.md)
+
+- [kdiscovery](../skills/kdiscovery/SKILL.md) — odkrywanie potrzeb
+- [kgrill](../skills/kgrill/SKILL.md) — podważ założenia
+- [kimpact](../skills/kimpact/SKILL.md) — analiza wpływu
+- [kdecompose](../skills/kdecompose/SKILL.md) — podziel na zadania
+- [kestimate](../skills/kestimate/SKILL.md) — oszacuj
+- [kspec](../skills/kspec/SKILL.md) — specyfikacja produktu
+- [kcompare](../skills/kcompare/SKILL.md) — porównaj warianty
+- [kwireframe](../skills/kwireframe/SKILL.md) — wireframe
+- [kflow](../skills/kflow/SKILL.md) — diagram procesu
+- [kdecision-room](../skills/kdecision-room/SKILL.md) — decyzje do podjęcia
+- [kdesign-review](../skills/kdesign-review/SKILL.md) — oceń projekt wizualny
+- [kvisual-diff](../skills/kvisual-diff/SKILL.md) — porównaj wygląd
+- [kimplement](../skills/kimplement/SKILL.md) — zaimplementuj
+- [kdispatch](../skills/kdispatch/SKILL.md) — deleguj
+- [kparallel](../skills/kparallel/SKILL.md) — równolegl
+- [kworktree](../skills/kworktree/SKILL.md) — worktree
+- [kmerge](../skills/kmerge/SKILL.md) — scal gałęzie
+- [krepair](../skills/krepair/SKILL.md) — napraw regresję
+- [kdebug](../skills/kdebug/SKILL.md) — zdiagnozuj
+- [krefactor](../skills/krefactor/SKILL.md) — refaktor
+- [khandoff](../skills/khandoff/SKILL.md) — przekaż pracę
+- [kcontext](../skills/kcontext/SKILL.md) — przygotuj kontekst
+- [ktest](../skills/ktest/SKILL.md) — napisz testy
+- [kregression](../skills/kregression/SKILL.md) — regresj
+- [kmutation](../skills/kmutation/SKILL.md) — mutation test
+- [kproperty](../skills/kproperty/SKILL.md) — property-based
+- [kcontract](../skills/kcontract/SKILL.md) — kontrakt api
+- [kaccessibility](../skills/kaccessibility/SKILL.md) — dostępność cyfrow
+- [ksecurity](../skills/ksecurity/SKILL.md) — bezpiecz
+- [karchitecture-review](../skills/karchitecture-review/SKILL.md) — przegląd architektury
+- [kcode-review](../skills/kcode-review/SKILL.md) — review kodu
+- [kquality-gate](../skills/kquality-gate/SKILL.md) — bramki jakości
+- [kjudge](../skills/kjudge/SKILL.md) — oceń odpowiedzi
+- [kcalibrate](../skills/kcalibrate/SKILL.md) — kalibracja ocen
+- [kmine](../skills/kmine/SKILL.md) — wydobądź procedury
+- [kdistill](../skills/kdistill/SKILL.md) — wydestyluj wiedzę
+- [kevolve](../skills/kevolve/SKILL.md) — ulepsz skill
+- [kpromote](../skills/kpromote/SKILL.md) — aktywuj skill
+- [kprune](../skills/kprune/SKILL.md) — uporządkuj skille
+- [kexperiment](../skills/kexperiment/SKILL.md) — zaprojektuj eksperyment
+- [ktool-creator](../skills/ktool-creator/SKILL.md) — stwórz narzędzie
+- [kknowledge](../skills/kknowledge/SKILL.md) — zapisz wiedzę
+- [klineage](../skills/klineage/SKILL.md) — pochodzenie skilla
+- [kcommit](../skills/kcommit/SKILL.md) — przygotuj commit
+- [kchangelog](../skills/kchangelog/SKILL.md) — changelog
+- [krelease](../skills/krelease/SKILL.md) — przygotuj wydanie
+- [kdocs](../skills/kdocs/SKILL.md) — dokumentacj
+- [kreadme](../skills/kreadme/SKILL.md) — readme
+- [krunbook](../skills/krunbook/SKILL.md) — runbook
+- [kmigration](../skills/kmigration/SKILL.md) — migracj
+- [kpostmortem](../skills/kpostmortem/SKILL.md) — postmortem
+- [kship](../skills/kship/SKILL.md) — gotowość do wydania
+- [kresearch](../skills/kresearch/SKILL.md) — research
+- [kfactcheck](../skills/kfactcheck/SKILL.md) — sprawdź fakty
+- [kbrief](../skills/kbrief/SKILL.md) — brief komunikacyjny
+- [kstory](../skills/kstory/SKILL.md) — narracj
+- [krepurpose](../skills/krepurpose/SKILL.md) — przerób na
+- [khumanize](../skills/khumanize/SKILL.md) — uczłowiecz
+- [kvoice-eval](../skills/kvoice-eval/SKILL.md) — oceń styl
+- [kbrand](../skills/kbrand/SKILL.md) — głos marki
+- [kcarousel](../skills/kcarousel/SKILL.md) — karuzel
+- [knewsletter](../skills/knewsletter/SKILL.md) — newsletter
+- [kbook](../skills/kbook/SKILL.md) — książk

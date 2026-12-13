@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kstack.dev/schemas/verification-report.v1.schema.json",
+  "title": "kstack verification report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "schema_version",
+    "base",
+    "revision",
+    "evidence",
+    "checks",
+    "criteria",
+    "dimensions",
+    "reviews",
+    "verdict",
+    "run"
+  ],
+  "properties": {
+    "kind": {
+      "const": "verification-report"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "base": {
+      "type": "string",
+      "minLength": 1
+    },
+    "revision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "location"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "location": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision", "exit", "evidence"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "exit": {
+            "type": ["integer", "null"]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision", "status", "evidence"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": ["PASS", "FAIL", "WARN", "UNKNOWN"]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "correctness",
+        "completeness",
+        "maintainability",
+        "simplicity",
+        "verification",
+        "scope"
+      ],
+      "properties": {
+        "correctness": {
+          "$ref": "#/$defs/dimension"
+        },
+        "completeness": {
+          "$ref": "#/$defs/dimension"
+        },
+        "maintainability": {
+          "$ref": "#/$defs/dimension"
+        },
+        "simplicity": {
+          "$ref": "#/$defs/dimension"
+        },
+        "verification": {
+          "$ref": "#/$defs/dimension"
+        },
+        "scope": {
+          "$ref": "#/$defs/dimension"
+        }
+      }
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "model", "independent", "revision", "status", "evidence"],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "independent": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": ["PASS", "FAIL", "WARN", "UNKNOWN"]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "verdict": {
+      "enum": ["PASS", "FAIL", "INCOMPLETE"]
+    },
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["criteria", "checks", "risk", "policy", "author"],
+      "properties": {
+        "criteria": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "risk": {
+          "enum": ["low", "standard", "high"]
+        },
+        "policy": {
+          "enum": ["preferred", "required", "off"]
+        },
+        "author": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider", "model"],
+          "properties": {
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "step_id", "version", "repairs", "pending_response"],
+      "properties": {
+        "simulation": {"type": "boolean", "description": "Synthetic harness. Never use as release approval."},
+        "run_id": {
+          "type": "string",
+          "minLength": 8
+        },
+        "step_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"
+        },
+        "repairs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "pending_response": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["step_id", "version", "kind"],
+              "properties": {
+                "step_id": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,63}$"
+                },
+                "version": {
+                  "type": "string",
+                  "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"
+                },
+                "kind": {
+                  "enum": ["script", "tool", "agent", "human"]
+                },
+                "since": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "dimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "status", "evidence"],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": ["PASS", "FAIL", "WARN", "UNKNOWN"]
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

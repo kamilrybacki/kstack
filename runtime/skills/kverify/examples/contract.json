@@ -1,0 +1,14 @@
+{
+  "criteria": [
+    "AC1"
+  ],
+  "checks": [
+    "export-test"
+  ],
+  "risk": "standard",
+  "policy": "preferred",
+  "author": {
+    "provider": "example-a",
+    "model": "model-a"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "kind": "skill-manifest",
+  "schema_version": 1,
+  "name": "kverify",
+  "package_version": "1.0.0",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 4212
+    },
+    {
+      "path": "scripts/verify.py",
+      "sha256": "6b3a55e0f14b1d9e2d0c3a9a1b7e6f4c2d5e8a0b1c3d5e7f9a2b4c6d8e0f1a3b",
+      "size": 9182
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "kperf",
+      "version": "1.2.0"
+    }
+  ],
+  "environment": {
+    "python": "3.12",
+    "packages": ["jsonschema==4.26.0"]
+  }
+}

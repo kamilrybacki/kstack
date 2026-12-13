@@ -1,0 +1,19 @@
+{
+  "skill_name": "kedit",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "W drugim zdaniu popraw tylko interpunkcję.",
+      "expected_output": "Leave every other span unchanged.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Skróć „do 30% w wybranych sklepach” bez zmiany sensu.",
+      "expected_output": "Retain upper bound and limited eligibility, keep original if needed.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

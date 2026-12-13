@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "artifact": "editorial",
+  "revision": "r1",
+  "decision": "voice-fit",
+  "choices": [
+    "v17",
+    "v42"
+  ],
+  "scenarios": {
+    "post": 0,
+    "copy": 0,
+    "deck": 0
+  }
+}

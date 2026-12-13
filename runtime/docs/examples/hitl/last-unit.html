@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Ostatnia sztuka · kstack</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6f1;color:#19382f;font:16px/1.48 'Segoe UI',sans-serif}main{max-width:1120px;padding:24px 28px 44px;margin:auto}header,.row,.tabs,.bar,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,footer,.row{justify-content:space-between}header{border-bottom:1px solid #c9d1c8;padding-bottom:15px}header b{font-size:21px;letter-spacing:-.7px}b,button,strong{font-weight:650}small,.tag{font-size:13px;color:#51665d}.tag{letter-spacing:1.6px;font-weight:700;text-transform:uppercase;font-size:11px}h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif;font-weight:400;line-height:1.08;letter-spacing:-.035em}h1{font-size:clamp(34px,4.2vw,55px);margin:28px 0 10px}h2{font-size:30px}h3{font-size:18px}button,select,textarea{font:inherit;color:inherit}button,select{cursor:pointer;background:white;border:1px solid #becac2;border-radius:8px;padding:9px 14px;font-size:14px;min-height:42px}button{font-weight:600}button:hover:not(:disabled){border-color:#163a2e;background:#edf3ed}button:disabled{opacity:.48;cursor:default}button:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #bb4a19;outline-offset:3px}button[aria-pressed=true],button.dark,button.dark:hover:not(:disabled){background:#173f34;color:white;border-color:#173f34}button[aria-pressed=true]:hover:not(:disabled){background:#285b4a}.bar{margin:22px 0;gap:8px}.bar span{margin-right:8px}.layout{display:grid;grid-template-columns:1.65fr 1fr;gap:18px}.sheet,aside,.decision{background:#fff;border:1px solid #d5dad3;border-radius:15px;padding:22px;min-width:0}.product{display:flex;align-items:center;gap:18px;padding-bottom:18px;border-bottom:1px solid #dde1d9}.product svg{width:96px;flex-shrink:0;border-radius:11px}.stock{font-size:22px;font-weight:650;letter-spacing:-.6px}.time{font-variant-numeric:tabular-nums;font-weight:600}.buyers{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:17px 0}.buyer{min-width:0}.buyer p{margin:6px 0 12px;font-size:14px;min-height:42px}.buyer button{width:100%;margin-bottom:5px}.buyer button:first-of-type:not(:disabled){background:#e8f1ec;border-color:#cadaCE}.actions{border-top:1px solid #dde1d9;padding-top:14px}.actions button{min-height:36px;padding:6px 10px}aside{background:#f1eee5;border-color:#ddd9ce;display:flex;flex-direction:column;gap:15px}select{width:100%;font-weight:600}.hint{min-height:48px;font-size:15px}ol{list-style:none;padding:0;margin:0}li{display:flex;gap:12px;padding:9px 0;border-top:1px solid #d4d4c9;font-size:14px;align-items:flex-start}li span{font-weight:650;font-variant-numeric:tabular-nums;color:#5a645c}.next{background:#a63a16;color:white;border:0;width:100%;margin-top:auto;font-size:15px}.next:hover:not(:disabled){background:#842e13}#message{font-size:15px;font-weight:600;min-height:45px}.decision{margin-top:18px}.decision p{margin:9px 0 14px}.tabs{gap:7px}.notes{margin:18px 0}textarea{width:100%;border:1px solid #becac2;border-radius:7px;padding:10px;display:block;margin:7px 0;resize:vertical}footer{margin-top:16px;color:#54685e;font-size:13px}#notes p{font-size:14px;overflow-wrap:anywhere}#notice{font-size:14px}label{font-weight:600;font-size:14px}#guide{display:grid;gap:8px}.dot{display:inline-block;width:10px;height:10px;background:#ae421d;border-radius:50%;margin-right:6px}#feedback{margin-top:14px}summary{cursor:pointer}details{margin-top:12px;font-size:14px}#mobileNext{display:none}
+@media(max-width:820px){main{padding:16px}.layout{grid-template-columns:1fr}.sheet,aside,.decision{padding:16px}.buyers{gap:10px}.buyer button{padding:8px 4px}.product svg{width:72px}.stock{font-size:19px}.bar span{width:100%}.bar button{flex:1;padding:8px}.hint,#message{min-height:0}header{gap:4px}#mobileNext:not([hidden]){display:block;margin:0 0 12px}.bar{margin:16px 0}h1{margin-top:20px}.buyer p{min-height:60px}}
+</style>
+<main><header><b><span class="dot"></span>kstack <small> / warsztat decyzji</small></b><small>D1 · prototyp r1 · dane fikcyjne</small></header>
+<h1>Kiedy zarezerwować ostatnią sztukę?</h1>
+<p>Anna i Bartek chcą kupić tę samą lampę. Zobacz, kto może zapłacić i kiedy produkt wraca do sprzedaży.</p>
+<nav class="bar" aria-label="Wariant symulacji"><span class="tag">Wypróbuj regułę</span><button id="cart">A · W koszyku</button><button id="checkout">B · Przy kasie</button></nav>
+<button id="mobileNext" class="next"></button>
+<div class="layout"><section class="sheet" aria-label="Symulacja sklepu">
+<div class="product"><svg viewBox="0 0 100 100" role="img" aria-label="Pomarańczowa lampa stołowa"><rect width="100" height="100" fill="#efe9da"/><ellipse cx="55" cy="85" rx="33" ry="5" fill="#d8cdb5"/><path d="M47 36h6v42h-6z" fill="#73371e"/><path d="M30 84q1-12 20-12t20 12" fill="#bd4820"/><path d="M18 45a32 32 0 0 1 64 0Z" fill="#d65420"/><ellipse cx="50" cy="45" rx="32" ry="5" fill="#8a3119"/><path d="M44 43q6 15 12 0" fill="#ffda91"/><path d="M25 35q4-14 19-17" stroke="#f98950" stroke-width="4" fill="none" stroke-linecap="round"/></svg>
+<div><div class="tag">Lampa Maki · 1 szt.</div><div class="stock" id="stock"></div><small id="hold"></small></div></div>
+<div class="buyers" id="buyers"></div>
+<div class="row actions"><span class="time" id="time"></span><button id="advance">+ 5 min</button><button id="reset">↺ Od początku</button></div>
+</section>
+<aside aria-label="Scenariusz"><div id="guide"><label for="scenario" class="tag">Scenariusz</label><select id="scenario"><option value="race">01 · Dwoje chętnych</option><option value="timeout">02 · Czas minął</option><option value="cancel">03 · Rezygnacja</option><option value="free">04 · Własna próba</option></select><p class="hint" id="hint"></p></div>
+<div class="row"><span class="tag">Przebieg</span><small id="step"></small></div><ol id="log"></ol>
+<div id="message" aria-live="polite"></div><button id="next" class="next"></button></aside></div>
+<details><summary>Założenia i ograniczenia symulacji</summary>Rezerwacja trwa 15 minut od pierwszego zajęcia sztuki. Przejście do kasy nie wydłuża czasu. Po wygaśnięciu koszyk pozostaje, ale klient wraca z kasy do koszyka. Zakup wymaga aktywnej rezerwacji. Zegar zmienia się tylko po kliknięciu. Zmiana reguły lub scenariusza zeruje próbę i zachowuje dodane uwagi. Model odtwarza kolejność zdarzeń, nie testuje współbieżności serwera ani prawdziwych płatności.</details>
+<section class="decision"><h2>Jaką regułę wybierasz?</h2><p>Wybrany wariant symulacji nie zmienia Twojej decyzji.</p>
+<div class="tabs" id="choices" role="group" aria-label="Decyzja"></div>
+<div class="notes"><label for="note">Co powinno się wydarzyć?</label><textarea rows="2" maxlength="2000" id="note" placeholder="Np. po wygaśnięciu pokaż klientowi, że produkt może kupić ktoś inny."></textarea>
+<div class="row"><small id="anchor"></small><button id="add">Dodaj uwagę</button></div><div id="notes"></div></div>
+<div class="row"><span id="notice" role="status"></span><button class="dark" id="download" disabled>Pobierz decyzję JSON ↓</button></div>
+</section><footer>Plik działa lokalnie. Odświeżenie usuwa niezapisane uwagi. <span>kstack · last-unit / r1</span></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const names=['Anna','Bartek'], labels={add:'Do koszyka',go:'Przejdź do kasy',pay:'Zapłać',cancel:'Zrezygnuj'};
+const scenarios={
+ race:['Anna dodaje lampę do koszyka. Bartek chce od razu przejść do kasy. Czy może?', ['0add','1add','1go']],
+ timeout:['Anna idzie do kasy, ale nie płaci. Po 15 minutach Bartek próbuje kupić lampę.', ['0add','0go','time','1add','1go']],
+ cancel:['Anna rezygnuje przy kasie. Sprawdź, czy Bartek może dodać lampę do koszyka.', ['0add','0go','0cancel','1add']],
+ free:['Użyj przycisków klientów i zegara. Możesz doświadczalnie sprawdzić, kto zdąży kupić lampę.',[]]};
+const options={cart:'A · W koszyku',checkout:'B · Przy kasie',revise:'Zmień reguły',unsure:'Potrzebuję danych'};
+let policy='cart',scenario='race',events=[],notes=[],choice=null,draftAnchor=null;
+const initial=()=>({t:0,owner:null,until:0,sold:null,buyers:['empty','empty']});
+function transition(prev,event,rule){
+ const s={...prev,buyers:[...prev.buyers]};
+ if(event==='time'||event==='tick'){
+   s.t+=event==='time'?15:5;
+   if(s.owner!==null&&s.t>=s.until){s.buyers[s.owner]='cart';s.owner=null;s.until=0;return [s,'Rezerwacja wygasła. Lampa jest wolna.']}
+   return [s,'Czas przesunięty o '+(event==='time'?15:5)+' min.']
+ }
+ const i=Number(event[0]), op=event.slice(1), who=names[i]+' · ';
+ if(s.sold!==null)return [s,who+'lampa sprzedana.'];
+ if(op==='cancel'&&s.buyers[i]!=='empty'){
+   s.buyers[i]='empty';if(s.owner===i){s.owner=null;s.until=0}
+   return [s,who+'rezygnacja z zakupu.']
+ }
+ if(s.owner!==null&&s.owner!==i)return [s,who+'odmowa. Rezerwację ma '+names[s.owner]+'.'];
+ if(op==='pay'&&s.owner===i&&s.buyers[i]==='checkout'){
+   s.sold=i;s.owner=null;s.until=0;s.buyers=['empty','empty'];return [s,who+'zakup zakończony.']
+ }
+ if((op==='add'&&s.buyers[i]==='empty')||(op==='go'&&s.buyers[i]==='cart')){
+   s.buyers[i]=op==='add'?'cart':'checkout';
+   if((op==='go'||rule==='cart')&&s.owner===null){s.owner=i;s.until=s.t+15}
+   return [s,who+(op==='go'?'przejście do kasy.':'dodanie do koszyka.')]
+ }
+ return [s,who+'brak możliwości wykonania kroku.']
+}
+const clock=t=>String(10+Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0');
+function button(text,handler){const b=document.createElement('button');b.textContent=text;b.onclick=handler;return b}
+function switchTo(p,sc){policy=p;scenario=sc;$('scenario').value=sc;events=[];render()}
+function perform(event,manual=false){
+ if(manual){scenario='free';$('scenario').value='free'}
+ events.push(event);render()
+}
+function anchor(){return {scenario,variant:policy,step:events.length,trace:[...events]}}
+function render(){
+ let s=initial(),history=[];
+ for(const e of events){const [next,result]=transition(s,e,policy);s=next;history.push([clock(s.t),result])}
+ $('time').textContent='Zegar '+clock(s.t);
+ $('stock').textContent=s.sold!==null?'Sprzedana · '+names[s.sold]:s.owner!==null?'Rezerwacja · '+names[s.owner]:'Dostępna';
+ $('hold').textContent=s.sold!==null?'Stan magazynowy 0':s.owner===null?'Bez aktywnej rezerwacji':'Do '+clock(s.until)+' · zostało '+(s.until-s.t)+' min';
+ for(const key of ['cart','checkout'])$(key).setAttribute('aria-pressed',String(policy===key));
+ const focus=document.activeElement?.id;
+ $('buyers').replaceChildren();
+ names.forEach((name,i)=>{
+  const area=document.createElement('div');area.className='buyer';
+  const h=document.createElement('h3');h.textContent=name;area.append(h);
+  const state=document.createElement('p');
+  state.textContent=s.sold!==null?(s.sold===i?'Zamówienie opłacone':'Produkt niedostępny'):
+    ({empty:'Pusty koszyk',cart:'Lampa w koszyku',checkout:'Przy kasie'})[s.buyers[i]];
+  area.append(state);
+  const primary=({empty:'add',cart:'go',checkout:'pay'})[s.buyers[i]];
+  for(const op of [primary,'cancel']){
+   const b=button(labels[op],()=>perform(i+op,true));b.id='b'+i+(op==='cancel'?'c':'p');
+   b.setAttribute('aria-label',name+' · '+labels[op]);b.disabled=s.sold!==null||(op==='cancel'&&s.buyers[i]==='empty');area.append(b)
+  }
+  $('buyers').append(area)
+ });
+ if(focus&&/^b[01]/.test(focus))($(focus).disabled?$('reset'):$(focus)).focus();
+ const [hint,seq]=scenarios[scenario];$('hint').textContent=hint;
+ $('step').textContent=seq.length?'Krok '+events.length+' / '+seq.length:events.length+' zdarzeń';
+ $('log').replaceChildren();
+ for(const [t,msg] of history.slice(-5)){const li=document.createElement('li'),time=document.createElement('span');time.textContent=t;li.append(time,document.createTextNode(msg));$('log').append(li)}
+ $('message').textContent=!events.length?'Oboje zaczynają z pustym koszykiem.':s.sold!==null?'Zakup zakończony.':s.owner===null?'Nikt nie ma wyłączności.':'Do '+clock(s.until)+' zapłacić może tylko '+names[s.owner]+'.';
+ for(const id of ['next','mobileNext']){
+  const b=$(id),e=seq[events.length];b.hidden=!seq.length;
+  b.textContent=e?(e==='time'?'Przesuń o 15 min':names[+e[0]]+' · '+labels[e.slice(1)])+' →':'Powtórz z regułą '+(policy==='cart'?'B':'A');
+  b.onclick=()=>{if(e)perform(e);else{policy=policy==='cart'?'checkout':'cart';render()}}
+ }
+ $('advance').disabled=s.sold!==null;
+ syncFeedback()
+}
+function locationLabel(n){return options[n.variant]+' · '+({race:'Dwoje chętnych',timeout:'Czas minął',cancel:'Rezygnacja',free:'Własna próba'})[n.scenario]+' · krok '+n.trace.length}
+function syncFeedback(){
+ $('anchor').textContent=locationLabel(draftAnchor||anchor());
+ for(const b of $('choices').children)b.setAttribute('aria-pressed',String(choice===b.value));
+ const pending=$('note').value.trim().length>0;
+ $('add').disabled=!pending||notes.length>=100;
+ $('download').disabled=!choice||pending||(choice==='revise'&&!notes.length);
+ $('notice').textContent=pending?'Dodaj rozpoczętą uwagę lub wyczyść pole.':!choice?'Wybierz decyzję, aby pobrać plik.':choice==='revise'&&!notes.length?'Opisz proponowaną zmianę.':'Decyzja · '+options[choice];
+ $('notes').replaceChildren();
+ notes.forEach((n,i)=>{const p=document.createElement('p');p.append(document.createTextNode(locationLabel(n)+' — '+n.text+' '),button('Usuń',()=>{notes.splice(i,1);syncFeedback()}));$('notes').append(p)})
+}
+for(const [id,title] of Object.entries(options)){const b=button(title,()=>{choice=id;syncFeedback()});b.value=id;$('choices').append(b)}
+$('note').oninput=()=>{draftAnchor=$('note').value.trim()?(draftAnchor||anchor()):null;syncFeedback()};
+$('add').onclick=()=>{notes.push({...draftAnchor,text:$('note').value.trim()});$('note').value='';draftAnchor=null;syncFeedback()};
+$('download').onclick=()=>{
+ const selected=['cart','checkout'].includes(choice);
+ const data={version:1,artifact:'last-unit',revision:'r1',decision:'D1',verdict:selected?'choose':choice,choice:selected?choice:null,notes};
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='D1-r1-feedback.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+$('cart').onclick=()=>switchTo('cart',scenario);$('checkout').onclick=()=>switchTo('checkout',scenario);
+$('reset').onclick=()=>switchTo(policy,scenario);$('advance').onclick=()=>perform('tick',true);
+$('scenario').onchange=e=>switchTo(policy,e.target.value);
+render()
+</script></html>

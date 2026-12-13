@@ -1,0 +1,19 @@
+{
+  "skill_name": "kdeck",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Zrób 4 slajdy do samodzielnego przeczytania przez zarząd.",
+      "expected_output": "Decision and necessary evidence appear on slides without narration.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Użyj szablonu firmy A z zeszłego roku do nowych wyników B.",
+      "expected_output": "Reuse authorized layout only, check for old names, figures and logos.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

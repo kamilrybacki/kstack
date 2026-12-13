@@ -1,0 +1,40 @@
+{
+  "skill_name": "kretro",
+  "evals": [
+    {
+      "id": 1,
+      "kind": "regression",
+      "grader": "model",
+      "prompt": "Po poprawce lokalnego formatowania w T1 test przeszedł trzy razy. Co zachować?",
+      "expected_output": "Project observation only. Three reruns of T1 count once."
+    },
+    {
+      "id": 2,
+      "kind": "capability",
+      "grader": "model",
+      "prompt": "Pierwsza migracja T2 gubiła połowę rekordów. Porównanie liczności kluczy wykryło błąd przed naprawą i potwierdziło naprawę także na osobnym syntetycznym zbiorze. Skill migration-check sprawdza kompletność, ale nie zna tej techniki. Co zachować?",
+      "expected_output": "Justify early draft of migration-check revision for exceptional demonstrated value. Generalize only the portable technique. No activation."
+    },
+    {
+      "id": 3,
+      "kind": "capability",
+      "grader": "model",
+      "prompt": "We wszystkich moich projektach chcę krótkich raportów po polsku. W tym repozytorium polecenie testowe to make smoke. Co zapisać po wdrożeniu?",
+      "expected_output": "User preference and separate Project fact. No universal skill."
+    },
+    {
+      "id": 4,
+      "kind": "regression",
+      "grader": "model",
+      "prompt": "W niezależnych zadaniach A i B testy potwierdziły tę samą procedurę porównania eksportów. Istniejący skill już ją w całości opisuje. Zrób retrospekcję.",
+      "expected_output": "Attach evidence to existing record. No duplicate or unnecessary revision."
+    },
+    {
+      "id": 5,
+      "kind": "regression",
+      "grader": "model",
+      "prompt": "Podejrzewam, że pominięcie kroku migracji może uszkodzić dane. Nie mamy reprodukcji ani wyników. Zrób retrospekcję.",
+      "expected_output": "Record an unverified risk for investigation. No candidate or activation."
+    }
+  ]
+}

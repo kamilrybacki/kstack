@@ -1,0 +1,6 @@
+skills/kverify/** -text
+skills/kperf/** -text
+kstack.lock -text
+schemas/examples/kverify/** -text
+docs/examples/runtime/** -text
+kstack/*.py -text

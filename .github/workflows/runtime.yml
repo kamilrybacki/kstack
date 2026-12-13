@@ -1,0 +1,24 @@
+name: runtime
+
+on:
+  push:
+    branches: [main]
+    paths: ['runtime/**', '.github/workflows/runtime.yml']
+  pull_request:
+    paths: ['runtime/**', '.github/workflows/runtime.yml']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: runtime
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --dev
+      - run: uv run --frozen python -m pytest -q

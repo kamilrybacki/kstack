@@ -1,0 +1,92 @@
+{
+  "kind": "verification-report",
+  "schema_version": 1,
+  "base": "previous",
+  "revision": "demo-r1",
+  "evidence": [
+    {
+      "id": "check-export-test",
+      "location": "run-42/test_export_all_pages"
+    },
+    {
+      "id": "review-note",
+      "location": "review-7/pagination-against-ac1"
+    }
+  ],
+  "checks": [
+    {
+      "id": "export-test",
+      "revision": "demo-r1",
+      "exit": 0,
+      "evidence": "run-42/test_export_all_pages"
+    }
+  ],
+  "criteria": [
+    {
+      "id": "AC1",
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "run-42: exact matching IDs, 37 of 37"
+    }
+  ],
+  "dimensions": {
+    "correctness": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "Exact ID comparison passed"
+    },
+    "completeness": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "AC1 covers the agreed export scope"
+    },
+    "maintainability": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "Existing query helper reused"
+    },
+    "simplicity": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "No additional state"
+    },
+    "verification": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "run-42 covers duplicates across pages"
+    },
+    "scope": {
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "Only filtered export and its test changed"
+    }
+  },
+  "reviews": [
+    {
+      "provider": "example-b",
+      "model": "model-b",
+      "independent": true,
+      "revision": "demo-r1",
+      "status": "PASS",
+      "evidence": "review-7: pagination checked against AC1"
+    }
+  ],
+  "verdict": "PASS",
+  "contract": {
+    "criteria": ["AC1"],
+    "checks": ["export-test"],
+    "risk": "standard",
+    "policy": "preferred",
+    "author": {
+      "provider": "example-a",
+      "model": "model-a"
+    }
+  },
+  "run": {
+    "run_id": "run-2026-12-12-demo",
+    "step_id": "gate",
+    "version": "1.0.0",
+    "repairs": 0,
+    "pending_response": null
+  }
+}

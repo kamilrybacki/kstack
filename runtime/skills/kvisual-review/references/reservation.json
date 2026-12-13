@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "artifact": "last-unit",
+  "revision": "r1",
+  "decision": "D1",
+  "choices": [
+    "cart",
+    "checkout"
+  ],
+  "scenarios": {
+    "race": 3,
+    "timeout": 5,
+    "cancel": 4,
+    "free": null
+  },
+  "traces": {
+    "race": ["0add","1add","1go"],
+    "timeout": ["0add","0go","time","1add","1go"],
+    "cancel": ["0add","0go","0cancel","1add"]
+  },
+  "events": ["0add","1add","0go","1go","0pay","1pay","0cancel","1cancel","tick","time"]
+}

@@ -1,0 +1,10 @@
+[project]
+name = "kstack-core"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["jsonschema>=4.22", "rfc3339-validator", "rfc3986-validator"]
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools]
+packages = ["kstack_core"]

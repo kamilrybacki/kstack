@@ -1,0 +1,64 @@
+{
+  "kind": "capsule",
+  "schema_version": 1,
+  "run_id": "run-2026-12-12-demo",
+  "revision": "demo-r1",
+  "package_version": "1.0.0",
+  "created_at": "2026-12-12T23:42:10Z",
+  "anonymized": true,
+  "environment": {
+    "os": "linux",
+    "python": "3.12.6",
+    "tool_versions": {
+      "kstack": "1.0.0"
+    }
+  },
+  "contract": {
+    "name": "kverify",
+    "version": "1.0.0",
+    "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  },
+  "calls": [
+    {
+      "step_id": "collect",
+      "kind": "tool",
+      "status": "ok",
+      "request_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "response_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "started_at": "2026-12-12T23:41:02Z",
+      "duration_ms": 412
+    },
+    {
+      "step_id": "review",
+      "kind": "agent",
+      "status": "ok",
+      "request_sha256": "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+      "response_sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "started_at": "2026-12-12T23:41:05Z",
+      "duration_ms": 18400
+    },
+    {
+      "step_id": "gate",
+      "kind": "script",
+      "status": "ok",
+      "request_sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5d6e7f801",
+      "response_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "started_at": "2026-12-12T23:41:24Z",
+      "duration_ms": 96
+    },
+    {
+      "step_id": "approval",
+      "kind": "human",
+      "status": "skipped",
+      "request_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "response_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "outcome": {
+    "verdict": "PASS",
+    "summary": "Gate accepted demo-r1 with all six dimensions PASS and zero remaining repairs."
+  },
+  "replay": {
+    "execute_tools": false
+  }
+}

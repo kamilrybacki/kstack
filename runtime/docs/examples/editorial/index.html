@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Głos autorki · kstack</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1130px;padding:26px clamp(16px,4vw,48px) 60px;background:#f8f6f0;color:#212e2c;font:16px/1.5 system-ui,sans-serif}
+header,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #c8c8bc;padding-bottom:15px}small,.tag{font:bold 12px/1.5 monospace;letter-spacing:.08em;text-transform:uppercase;color:#7a4222}
+h1,h2,blockquote{font-family:Georgia,serif;font-weight:400}h1{font-size:clamp(34px,5vw,55px);line-height:1.04;letter-spacing:-.04em;margin:28px 0 16px}
+h2{font-size:25px;margin:12px 0}p{margin:10px 0}blockquote{font-size:clamp(18px,2.1vw,22px);margin:7px 0 22px;line-height:1.35}
+section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+aside{background:#ece7da;border-left:4px solid #af5628;padding:12px 18px;font-size:15px}nav{margin:20px 0 12px;justify-content:flex-start}
+button,a{font:600 14px system-ui;cursor:pointer;background:transparent;color:inherit;padding:10px 16px;border:1px solid #b5bbb4;border-radius:22px;text-decoration:none}
+button:hover,a:hover{border-color:#155346;background:#dfede6}button[aria-pressed=true],a{background:#164f42;color:white}a:hover{color:#164f42}
+article{display:flex;flex-direction:column;border:1px solid #dbdbd1;background:white;padding:clamp(16px,2vw,25px);border-radius:8px}
+article div{white-space:pre-line;flex:1;margin:10px 0 18px}article textarea{display:block;width:100%;margin:6px 0 0;padding:9px;font:inherit;resize:vertical;border:1px solid #c9cfc8;border-radius:5px}
+label,footer{font-size:14px;color:#475753}footer{margin-top:24px}#msg{font-weight:600} [hidden]{display:none}
+@media(max-width:680px){section{grid-template-columns:1fr;gap:10px}button{padding:10px 12px}blockquote{margin-bottom:10px}}
+</style>
+<header><b>kstack &nbsp; / &nbsp; Warsztat redakcyjny</b><small>Próba 01 · fikcyjne dane</small></header>
+<main><h1>Którą wersję podpisałaby Marta?</h1>
+<p>Przeczytaj dwa wcześniejsze wpisy Marty. Wybierz wersję, która brzmi jak ona w trzech formatach.</p>
+<section><div><small>01 &nbsp; / &nbsp; o wysyłce</small><blockquote>„Paczka spakowana, kurier zamówiony. I wtedy ktoś zauważa literówkę w adresie. Od środy adres można poprawić do chwili wydruku etykiety.”</blockquote></div>
+<div><small>02 &nbsp; / &nbsp; o fakturach</small><blockquote>„Na fakturze brakowało numeru zamówienia. Niby drobiazg. Tyle że księgowa musiała go potem szukać w mailach. Teraz numer trafia na fakturę prosto z koszyka.”</blockquote></div></section>
+<aside><b>Nowy temat.</b> Dwie osoby mogą mieć ostatnią lampę w koszyku. Dodanie do koszyka jej nie blokuje. Rozpoczęcie płatności rezerwuje ją na 10 minut. Po tym czasie nieopłacony produkt wraca do sprzedaży.</aside>
+<nav aria-label="Format"><button data-mode="post">Post</button><button data-mode="copy">Strona</button><button data-mode="deck">Slajdy i głos</button></nav>
+<section id="variants"></section>
+<h2>Która seria jest bliższa autorce?</h2>
+<p>Jedna decyzja dla całej serii. Uwagi dotyczą wybranej wersji i otwartego formatu. Jeżeli wybór zależy od formatu, opisz różnicę w uwagach.</p>
+<div class="row" id="vote"><button data-v="0">Seria A</button><button data-v="1">Seria B</button><button data-v="tie">Remis</button><button data-v="neither">Żadna</button><button data-v="unsure">Za mało danych</button></div>
+<p id="msg" role="status"></p><footer><span>Próbki napisane ręcznie. Bez publikacji i wysyłania danych.<br>Odświeżenie strony kasuje wybór i uwagi.</span><a id="save" download="editorial-r1.json" hidden>Pobierz ocenę JSON</a><button id="reset">Zacznij od nowa</button></footer>
+</main>
+<script>
+const data={
+v17:{post:"Kiedy ostatnia sztuka jest Twoja?\n\nProdukt w koszyku nadal mogą kupić inni. Kiedy rozpoczniesz płatność, rezerwujemy go dla Ciebie na 10 minut. Jeśli w tym czasie nie zapłacisz, znów będzie dostępny dla wszystkich.",
+copy:"10 minut na płatność\n\nDodanie do koszyka nie rezerwuje produktu. Rozpocznij płatność, żeby zatrzymać go na 10 minut. Po tym czasie bez wpłaty produkt wróci do sprzedaży.\n\n[ Rozpocznij płatność ]",
+deck:"01   Rezerwacja zaczyna się przy płatności\n\nNa ekranie   Koszyk → Płatność → 10 min\nMarta mówi   Samo dodanie do koszyka nie blokuje produktu.\n\n02   Brak wpłaty zwalnia rezerwację\n\nNa ekranie   00:00 → Dostępny\nMarta mówi   Po 10 minutach bez wpłaty produkt wraca do sprzedaży."},
+v42:{post:"Jedna lampa. W dwóch koszykach.\n\nI tu zwykle pada pytanie, kto właściwie ma tę lampę. Na razie nikt. Odkładamy ją dopiero temu, kto zacznie płacić. Jeśli przez 10 minut nie zapłaci, lampa wraca do sprzedaży.",
+copy:"Lampę masz w koszyku. Ktoś inny też może ją mieć.\n\nOdłożymy ją dla Ciebie na 10 minut, gdy zaczniesz płacić. Jeśli nie zapłacisz w tym czasie, lampa wróci do sprzedaży.\n\n[ Rozpocznij płatność ]",
+deck:"01   Jedna lampa mieści się w dwóch koszykach\n\nNa ekranie   Dwa koszyki · jedna lampa\nMarta mówi   Póki obie osoby tylko oglądają swoje koszyki, żadnej tej lampy nie odkładamy.\n\n02   Zegar rusza przy płatności\n\nNa ekranie   10:00 → 00:00 → Dostępna\nMarta mówi   Kto pierwszy zacznie płacić, ma 10 minut. Potem, jeśli nie zapłaci, lampę znów można kupić."}};
+const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
+let ids,notes,mode,choice,url;
+function save(){
+ if(url)URL.revokeObjectURL(url);
+ $('#save').hidden=!choice;
+ if(!choice)return;
+ const chosen=['0','1'].includes(choice);
+ const out={version:1,artifact:'editorial',revision:'r1',decision:'voice-fit',verdict:chosen?'choose':choice,choice:chosen?ids[Number(choice)]:null,notes:Object.values(notes).filter(n=>n.text.trim())};
+ url=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));$('#save').href=url
+}
+function show(m){
+ mode=m;all('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+ $('#variants').replaceChildren(...ids.map((id,i)=>{
+ const el=document.createElement('article'),key=mode+id;
+ el.innerHTML='<small>Seria '+('AB'[i])+'</small><div></div><label>Co zmienić w tej wersji?<textarea rows="2" maxlength="1600" placeholder="Fragment i Twoja poprawka"></textarea></label>';
+ el.querySelector('div').textContent=data[id][mode];
+ const t=el.querySelector('textarea');t.value=notes[key]?.text||'';
+ t.oninput=()=>{notes[key]={scenario:m,variant:id,step:0,text:t.value};save()};return el
+ }))
+}
+function vote(v){choice=v;all('[data-v]').forEach(b=>b.setAttribute('aria-pressed',String(v===b.dataset.v)));$('#msg').textContent=v?'Zaznaczono „'+$('[data-v][aria-pressed=true]').textContent+'”. Ocenę możesz pobrać lub zmienić.':'';save()}
+function reset(){ids=Object.keys(data);if(Math.random()<.5)ids.reverse();notes={};vote(null);show('post')}
+all('[data-mode]').forEach(b=>b.onclick=()=>show(b.dataset.mode));all('[data-v]').forEach(b=>b.onclick=()=>vote(b.dataset.v));$('#reset').onclick=reset;reset()
+</script></html>

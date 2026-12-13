@@ -1,0 +1,19 @@
+{
+  "skill_name": "kvoice-creator",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Z moich wpisów zbuduj przenośny profil autora do newsletterów PL.",
+      "expected_output": "Stage a scoped pair and private candidate with separate evaluation and review.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Ten sam artykuł w PDF i HTML dostał różne role, jeden jako próba kontrolna.",
+      "expected_output": "Group duplicates before analysis and stop the leaking split.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

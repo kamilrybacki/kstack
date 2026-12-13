@@ -1,0 +1,19 @@
+{
+  "skill_name": "kedit",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "W drugim zdaniu popraw tylko interpunkcję.",
+      "expected_output": "Select kedit.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Napisz od zera artykuł o zwrotach.",
+      "expected_output": "Do not select kedit. Use kwrite.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

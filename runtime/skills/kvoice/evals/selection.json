@@ -1,0 +1,19 @@
+{
+  "skill_name": "kvoice",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Użyj mojego słownictwa z A, budowy eseju z B i faktów z C. Jak otworzyć post?",
+      "expected_output": "Select kvoice.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Wyeksportuj gotowy profil jako nowy skill.",
+      "expected_output": "Do not select kvoice. Use kvoice-creator rather than calibrating a voice.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

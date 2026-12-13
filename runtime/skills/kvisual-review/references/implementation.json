@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "stage": "implementation",
+  "artifact": "last-unit",
+  "revision": "demo-build-01",
+  "baseline": {"revision": "r1", "variant": "checkout"},
+  "decision": "D2",
+  "choices": ["baseline", "candidate"],
+  "scenarios": {"race": 3, "timeout": 5, "cancel": 4, "free": null}
+}
