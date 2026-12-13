@@ -31,8 +31,8 @@
     },
     {
       "path": "scripts/budget.py",
-      "size": 4732,
-      "sha256": "7a1609af509dd127f54ad8dc377d63c4000ac5bd19a4a7635e6b57dd5b4994cf"
+      "size": 4787,
+      "sha256": "07e75df449e4c7b87454cdc4ecebf63aa9d38183a6cfd351a54f164e69fd3376"
     }
   ],
   "dependencies": []

@@ -1,10 +1,10 @@
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
@@ -18,7 +18,7 @@ class CreatorTests(unittest.TestCase):
 
     def cli(self, path, *args, valid=True):
         result = subprocess.run([sys.executable, SKILLS / path, *args],
-                                text=True, capture_output=True)
+                                text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0 if valid else 2, result.stderr)
         return result.stdout
 

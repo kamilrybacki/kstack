@@ -40,9 +40,14 @@ def compare(suite, base, candidate, k):
                              (f"pass^{k}", lambda t: "FAIL" not in t)):
             before = {key for key in keys if meets(base[key])}
             after = {key for key in keys if meets(candidate[key])}
-            metrics[label] = dict(cases=len(keys), baseline=len(before), candidate=len(after),
-                                  lost=sorted(before - after), gained=sorted(after - before),
-                                  failed_both=sorted(set(keys) - (before | after)))
+            metrics[label] = {
+                "cases": len(keys),
+                "baseline": len(before),
+                "candidate": len(after),
+                "lost": sorted(before - after),
+                "gained": sorted(after - before),
+                "failed_both": sorted(set(keys) - (before | after)),
+            }
         output[kind] = metrics
     return output
 

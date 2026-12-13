@@ -1,8 +1,9 @@
 """Read-only inventory of direct child skills and simple local Markdown links."""
 import argparse
 import json
-from pathlib import Path
 import re
+from pathlib import Path
+
 import yaml
 
 

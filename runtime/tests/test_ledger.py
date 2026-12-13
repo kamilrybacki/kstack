@@ -15,7 +15,7 @@ class Ledger(unittest.TestCase):
 
     def cli(self, *args, ok=True):
         r = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.root,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
         return r.stdout
 

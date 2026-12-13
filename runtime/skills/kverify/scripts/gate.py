@@ -96,8 +96,16 @@ def evaluate(contract, report, revision):
     action = "BLOCKED" if missing else "ACCEPT"
     if failed:
         action = "STOP" if repairs == 2 else "BLOCKED" if missing else "REPAIR"
-    return dict(action=action, risk=risk, policy=policy, failed=failed, missing=missing,
-                warnings=warnings, cross_provider_pass=cross, repairs_left=2-repairs)
+    return {
+        "action": action,
+        "risk": risk,
+        "policy": policy,
+        "failed": failed,
+        "missing": missing,
+        "warnings": warnings,
+        "cross_provider_pass": cross,
+        "repairs_left": 2 - repairs,
+    }
 
 
 def main():

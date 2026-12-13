@@ -92,24 +92,24 @@ def measure(budget, data, revision):
     if "max_regression_pct" in budget:
         require(base > 0, "undefined relative change from zero")
         relative = delta * 100 > number(budget["max_regression_pct"]) * base
-    return dict(
-        revision=revision,
-        evidence=data["candidate"]["evidence"],
-        baseline_evidence=data["baseline"]["evidence"],
-        unit=budget["unit"],
-        metric=budget["metric"],
-        runs_per_variant=n,
-        baseline=float(base),
-        candidate=float(current),
-        delta=float(current - base),
-        spread_pct=[float(before_spread), float(after_spread)],
-        regression_pct=float(delta * 100 / base) if base else None,
-        baseline_breach=original,
-        absolute_breach=breach,
-        relative_breach=relative,
-        status="FAIL" if breach or relative else "PASS",
-        exit=int(breach or relative),
-    )
+    return {
+        "revision": revision,
+        "evidence": data["candidate"]["evidence"],
+        "baseline_evidence": data["baseline"]["evidence"],
+        "unit": budget["unit"],
+        "metric": budget["metric"],
+        "runs_per_variant": n,
+        "baseline": float(base),
+        "candidate": float(current),
+        "delta": float(current - base),
+        "spread_pct": [float(before_spread), float(after_spread)],
+        "regression_pct": float(delta * 100 / base) if base else None,
+        "baseline_breach": original,
+        "absolute_breach": breach,
+        "relative_breach": relative,
+        "status": "FAIL" if breach or relative else "PASS",
+        "exit": int(breach or relative),
+    }
 
 
 def main():
@@ -129,13 +129,13 @@ def main():
         result = measure(budget, read(args.measurements), args.revision)
         output = json.dumps({key: result}, allow_nan=False, sort_keys=True)
     except errors as exc:
-        result = dict(
-            revision=args.revision,
-            status="UNKNOWN",
-            exit=None,
-            evidence=None,
-            reason=str(exc),
-        )
+        result = {
+            "revision": args.revision,
+            "status": "UNKNOWN",
+            "exit": None,
+            "evidence": None,
+            "reason": str(exc),
+        }
         output = json.dumps({key: result}, sort_keys=True)
     print(output)
     return 2 if result["exit"] is None else result["exit"]

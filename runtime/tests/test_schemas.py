@@ -1,10 +1,10 @@
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import jsonschema
 
@@ -69,12 +69,14 @@ class SchemaTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "schemas/migrate_legacy.py", *args],
             cwd=ROOT, text=True, capture_output=True,
+            check=False,
         )
 
     def validate_cli(self, *args):
         return subprocess.run(
             [sys.executable, "schemas/validate.py", *args],
             cwd=ROOT, text=True, capture_output=True,
+            check=False,
         )
 
     def test_all_schemas_meta_valid(self):
