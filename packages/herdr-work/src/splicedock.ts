@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BeadsPort, HandoffPort, Issue, Route, RouterPort, Target } from "./ports.js";
+import type { Route, RouterPort, Target } from "./ports.js";
 import { type KstackConfigSource, requireKstackValue } from "./kstack-config.js";
 
 /**
@@ -30,7 +30,7 @@ export class SplicedockClient {
   constructor(
     private readonly url: string = resolveSplicedockUrl(),
     private readonly token: string = resolveToken(),
-    private readonly timeoutMs = 30_000,
+    private readonly timeoutMs = 120_000,
   ) {}
 
   async call(name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -71,43 +71,6 @@ export class SplicedockClient {
     } finally {
       clearTimeout(timer);
     }
-  }
-}
-
-function asArray(v: unknown): Issue[] {
-  return Array.isArray(v) ? (v as Issue[]) : [];
-}
-
-export class SplicedockBeads implements BeadsPort {
-  constructor(private readonly sd: SplicedockClient) {}
-
-  async create(a: { title: string; description: string; priority?: number; labels: string[] }) {
-    const r = (await this.sd.call("beads__create", { ...a, issue_type: "task" })) as { id?: string };
-    if (!r?.id) throw new Error(`beads__create returned no id: ${JSON.stringify(r)}`);
-    return r.id;
-  }
-  async ready(a: { labels: string[]; limit: number }) {
-    return asArray(await this.sd.call("beads__ready", { ...a, unassigned: true }));
-  }
-  async list(a: { labels: string[]; status?: string }) {
-    const args: Record<string, unknown> = { labels: a.labels, limit: 100 };
-    if (a.status) args.status = a.status;
-    return asArray(await this.sd.call("beads__list", args));
-  }
-  async show(id: string) {
-    return (await this.sd.call("beads__show", { issue_id: id })) as Issue;
-  }
-  async claim(id: string) {
-    await this.sd.call("beads__claim", { issue_id: id });
-  }
-  async update(id: string, patch: { status?: string }) {
-    await this.sd.call("beads__update", { issue_id: id, ...patch });
-  }
-  async note(id: string, text: string) {
-    await this.sd.call("beads__note", { issue_id: id, text });
-  }
-  async close(id: string, reason: string) {
-    await this.sd.call("beads__close", { issue_id: id, reason });
   }
 }
 
@@ -181,36 +144,5 @@ export class UseJevRouter implements RouterPort {
       host: r.host,
       remote: r.host_routing?.remote === true,
     };
-  }
-}
-
-export class SplicedockHandoff implements HandoffPort {
-  constructor(private readonly sd: SplicedockClient) {}
-
-  async initThread(a: {
-    threadId: string;
-    cwd: string;
-    provider: string;
-    parentTerminal?: string;
-  }): Promise<void> {
-    await this.sd.call("herdr_handoff__handoff_init_thread", {
-      threadId: a.threadId,
-      cwd: a.cwd,
-      provider: a.provider,
-      ...(a.parentTerminal ? { parentTerminal: a.parentTerminal } : {}),
-    });
-  }
-
-  async getPromptContext(a: {
-    threadId: string;
-    cwd: string;
-    provider: string;
-  }): Promise<string | null> {
-    const res = (await this.sd.call("herdr_handoff__handoff_get_prompt_context", {
-      threadId: a.threadId,
-      cwd: a.cwd,
-      provider: a.provider,
-    })) as { injected?: boolean; additionalContext?: string | null };
-    return res?.injected && res.additionalContext ? res.additionalContext : null;
   }
 }

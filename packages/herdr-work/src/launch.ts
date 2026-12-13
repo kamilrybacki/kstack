@@ -59,8 +59,13 @@ const BUILDERS: Record<string, FlagBuilder> = {
       p,
     ];
   },
-  // opencode has no CLI flag for a model variant; the variant is dropped.
-  opencode: (t, p) => [bin("opencode"), ...(t.model ? ["-m", t.model] : []), "--prompt", p],
+  // The interactive TUI remains live after answering and never reports a turn to hc.
+  opencode: (t, p) => [
+    bin("opencode"), "run",
+    ...(t.model ? ["-m", t.model] : []),
+    ...(t.variant ? ["--variant", t.variant] : []),
+    "--", p,
+  ],
   pi: (t, p) => {
     const e = clampEffort(t.effort ?? t.variant, PI_THINKING);
     return [bin("pi"), ...(t.model ? ["--model", t.model] : []), ...(e ? ["--thinking", e] : []), p];
@@ -77,7 +82,7 @@ function builderFor(t: Target): FlagBuilder | undefined {
  * nothing needs forwarding (or the provider is unknown): then run the plain template.
  */
 export function buildAgentArgv(target: Target, prompt: string): string[] | null {
-  if (!target.model && !target.effort && !target.variant) return null;
+  if (target.template !== "opencode" && !target.model && !target.effort && !target.variant) return null;
   const build = builderFor(target);
   if (!build) return null;
   return ["sh", "-c", ENV_SETUP, "agent", ...build(target, prompt)];

@@ -15,10 +15,10 @@ so `git log -- packages/use-jev` and `git blame` still work.
 | `claude-home/` | Files copied into `~/.claude`: global rules, settings fragment, hook scripts, per-host overrides. |
 | `hooks/` | `registry.json`: one list of hooks, synced into Claude Code, Codex, Pi and opencode by `scripts/hooks-sync.py`. `systemd/` re-syncs it when the file changes. |
 | `jev/` | `jev-bridge` (formerly `jev-gate`): Jev auto-route, conditional instruction fragments, budget and sensitivity routing. |
-| `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. |
+| `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. `skills/` holds skill sources (e.g. `herdr-orchestrator`); they are uploaded to the hub by hand, nothing here publishes them. |
 | `plugins/` | Hub-authoritative plugin manifest (`manifest.json`) and its capture script. |
 | `opencode/`, `pi/`, `opencode.json` | Config for opencode and Pi. |
-| `packages/herdr-work/` | `work`: deterministic task orchestrator (Beads queue, use-jev routing, herdr dispatch). TypeScript. |
+| `packages/herdr-work/` | `work`: stateless JSON CLI (`snapshot`, `dispatch`, `delegate`, `limits`) behind the herdr orchestrator agent. TypeScript. |
 | `herdr/` | herdr-core templates and config, plus `agent-trust`: pre-accepts Claude Code / Codex folder trust so spawned agents never stop on the trust dialog. Run at every agent launch and every 2 min by a user timer. |
 | `packages/herdr-handoff/` | Thread handoff between harnesses over herdr; CLI, hooks and MCP server. TypeScript. |
 | `packages/use-jev/` | MCP server that turns Jev typed decisions into routing (model, host, context, sensitivity). Python, runs in-cluster. |
@@ -34,7 +34,7 @@ mkdir -p ~/.config/kstack && cp config/kstack.env.example ~/.config/kstack/env
 $EDITOR ~/.config/kstack/env  # fill in your hosts and URLs
 npm run agents:bootstrap      # prerequisites, plugins, graft, jev, rules, MCP, hooks, secrets
 npm run packages:install      # build herdr-work + herdr-handoff, link `work` and `agent-trust`,
-                              # herdr-core templates, user systemd units
+                              # herdr-core templates, user systemd units (hooks sync, agent-trust)
 ```
 
 Both are idempotent. Re-run them after every `git pull`.
@@ -54,8 +54,7 @@ The repo shows the structure; the values of one site live in
 the same name wins. A missing required key stops the tool with an error that names
 the key and the file. Keys are listed in `config/kstack.env.example`. Readers:
 `scripts/lib/kstack_env.py`, `scripts/lib/kstack-env.sh`, and a `kstack-config`
-module in each package. The herdr-work systemd unit loads the file with
-`EnvironmentFile=`. In-cluster `use-jev` needs `KSTACK_MAIN_HOST` in its Deployment.
+module in each package. In-cluster `use-jev` needs `KSTACK_MAIN_HOST` in its Deployment.
 
 Secrets never live here. Tokens come from Vault at bootstrap time, or from the
 command `bootstrap` prints when Vault is not reachable.

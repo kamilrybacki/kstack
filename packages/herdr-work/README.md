@@ -1,26 +1,33 @@
 # herdr-work
 
-Jeden punkt wejścia do zlecenia i deterministycznej orkiestracji pracy agentów nad **Herdr (`hc`)**, **Beads** i **use-jev** (przez Splicedock).
+Bezstanowe CLI do orkiestracji pracy agentów nad **Herdr (`hc`)** i **use-jev** (przez Splicedock).
 
 ## Jak to działa
 
-1. **Punkt wejścia — terminal `orch` (w `hc` i w Ovis WebUI) lub komenda `work`:**
-   - Otwórz terminal `orch` w **Ovis** (WebUI) albo w powłoce (`hc attach orch`) i po prostu wpisz, co ma zostać zrobione (np. `/cd /sciezka/do/repo`, potem opis zadania; dopisek ` !review` kolejkuje automatyczne review read-only po zakończeniu).
-   - Albo z dowolnego terminala: `work "Dodaj testy do src/lru.ts" --cwd /sciezka/do/repo [--review]`.
-2. **Deterministyczny daemon (`herdr-work.service`, bez LLM w pętli):**
-   - Co 15 s pilnuje kolejki w **Beads** (`label: orch`, atomowy `beads__claim`),
-   - Dla każdego nowego zadania pyta **`use_jev__route_task`** o dobór modelu/szablonu/hosta (`target`, `fallback`, `escalate`),
-   - Uruchamia właściwego agenta w osobnym terminalu **`hc`** z `--parent orch` (dzięki czemu notatki o zakończeniu wracają do terminala `orch`),
-   - Monitoruje status (`done`, `blocked`, `error`, `exit_code`), przy błędzie robi automatyczny **failover** (`target → fallback → escalate`), a po sukcesie zapisuje podsumowanie w notatce Beads i zamyka zadanie (opcjonalnie kolejkując zadanie `Review: ...`).
+`work` jest bezstanowym CLI (bez daemona, TUI i kolejki). Wypisuje JSON, a decyzje podejmuje
+agent **orchestrator** (szablon `herdr/templates/orchestrator.md`, działa w przestrzeni
+◈ Orchestrator), prowadzony przez skill Splicedock `herdr-orchestrator`
+(źródło: `splicedock/skills/herdr-orchestrator/SKILL.md`).
+
+1. `work snapshot` — tylko do odczytu: przestrzenie herdr (id, nazwa, folder, taby) z terminalami
+   (`address`, `name`, `agent`, `status`, `turn`, `cwd`, `parent`) oraz `unplaced`.
+2. `work dispatch` — wysyła zadanie do istniejącego agenta albo uruchamia nowego:
+   - `auto` z `--to`: `idle`/`done` → dopisanie (`hc send --if idle`), `working` → kolejka
+     (`--if working`), `blocked`/`error` → błąd JSON (nigdy `--force`). Bez `--to` → nowy agent.
+   - `new`: routing przez use-jev, cwd = folder przestrzeni lub `--cwd`, umieszczenie w przestrzeni.
+     Nigdy w przestrzeni orchestratora.
+   - Przestrzeń: dokładne dopasowanie folderu, potem najdłuższy prefiks (też `<folder>-wt/...`).
+     Brak dopasowania to błąd z listą kandydatów, bez cichego fallbacku.
+   - Błąd = kod wyjścia ≠ 0 i JSON `{error, code, ...}` na stdout.
 
 ## Komendy
 
 ```bash
-hc attach orch                        # podłącz się do dedykowanego terminala orkiestratora (albo otwórz 'orch' w Ovis)
-work "Co ma być zrobione" [--cwd DIR] [--review] [--priority N]
-work ls                               # aktywne zadania (in_progress, open, blocked) i ich terminale hc
-work open                             # uruchom terminal 'orch', jeśli nie działa
-work once                             # jeden przebieg pętli orkiestratora
+work snapshot
+work dispatch --task "Co ma być zrobione" (--space ID|NAZWA | --cwd DIR) \
+  [--to TERMINAL] [--mode auto|append|queue|new] [--name NAZWA]
+work limits [--refresh]               # limity subskrypcji (tekst)
+work delegate ...                     # delegowanie zadania (bez zmian)
 ```
 
 ## Konfiguracja
@@ -46,12 +53,8 @@ KSTACK_MAIN_HOST=main-host
 KSTACK_NAS_CODE_ROOT=/mnt/nas/code
 ```
 
-Usługa systemd wczytuje ten plik przez `EnvironmentFile=-%h/.config/kstack/env` (brak pliku nie jest błędem).
-
-## Usługa i testy
+## Testy
 
 ```bash
-systemctl --user status herdr-work.service
-journalctl --user -u herdr-work.service -f
 cd ~/Code/kstack/packages/herdr-work && npm test
 ```

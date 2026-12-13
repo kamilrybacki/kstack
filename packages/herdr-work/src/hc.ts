@@ -2,13 +2,13 @@ import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import type { HcPort, TermInfo } from "./ports.js";
+import { ORCH_SPACE_ID, type AppSpace, type HcPort, type TermInfo } from "./ports.js";
 
 const execFileP = promisify(execFile);
 
-export const ORCH_SPACE_ID = "sp0000000000000000000000000000orch";
+export { ORCH_SPACE_ID };
 
 export function resolveHc(): string {
   if (process.env.WORK_HC) return process.env.WORK_HC;
@@ -23,6 +23,9 @@ interface RawTerm {
   status?: string | { state?: string } | null;
   turn?: number;
   exit_code?: number | null;
+  agent?: string | null;
+  cwd?: string | null;
+  parent?: string | null;
 }
 
 function norm(t: RawTerm): TermInfo {
@@ -34,22 +37,10 @@ function norm(t: RawTerm): TermInfo {
     status,
     turn: t.turn ?? 0,
     exitCode: t.exit_code ?? null,
+    agent: t.agent ?? null,
+    cwd: t.cwd ?? null,
+    parent: t.parent ?? null,
   };
-}
-
-interface HerdrSpace {
-  id: string;
-  name: string;
-  folder: string;
-  tabs: Array<{
-    id: string;
-    name: string;
-    root: {
-      id: string;
-      type: string;
-      children: Array<{ id: string; type: string; content: { terminal: string } }>;
-    };
-  }>;
 }
 
 export class HcCli implements HcPort {
@@ -131,8 +122,21 @@ export class HcCli implements HcPort {
     };
   }
 
-  async send(address: string, text: string): Promise<void> {
-    await this.exec(["send", address, text]);
+  async send(address: string, text: string, opts?: { ifStatus?: "idle" | "working" }): Promise<void> {
+    const args = ["send"];
+    if (opts?.ifStatus) args.push("--if", opts.ifStatus);
+    args.push(address, text);
+    await this.exec(args);
+  }
+
+  async appSpaces(): Promise<AppSpace[]> {
+    const res = await this.rpc([
+      { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
+      { jsonrpc: "2.0", id: 2, method: "doc.get", params: { name: "herdr-app" } },
+    ]);
+    const doc = res[1]?.result as { value?: { spaces?: AppSpace[] } | null } | undefined;
+    const spaces = doc?.value?.spaces;
+    return Array.isArray(spaces) ? spaces : [];
   }
 
   async tail(address: string, lines: number): Promise<string> {
@@ -148,66 +152,26 @@ export class HcCli implements HcPort {
     await this.exec(["rm", address]);
   }
 
-  async detachFromSpace(address: string): Promise<void> {
-    const res = await this.rpc([
-      { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
-      { jsonrpc: "2.0", id: 2, method: "doc.get", params: { name: "herdr-app" } },
-    ]);
-    const doc = res[1]?.result as { value?: { spaces?: HerdrSpace[] } | null; version?: number } | undefined;
-    const spaces = doc?.value?.spaces;
-    if (!Array.isArray(spaces)) return;
-
-    let changed = false;
-    for (const s of spaces) {
-      const before = s.tabs.length;
-      s.tabs = s.tabs.filter(
-        (tab) => !tab.root?.children?.some((c) => c.content?.terminal === address),
-      );
-      if (s.tabs.length !== before) changed = true;
-    }
-    if (!changed) return;
-
-    await this.rpc([
-      { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
-      {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "doc.set",
-        params: { name: "herdr-app", value: doc!.value, version: doc!.version ?? 0 },
-      },
-    ]);
-  }
-
   /**
-   * Attach a newly spawned terminal as a tab in the project's matching `herdr.space`
-   * (by `folder === resolve(cwd)`), falling back to the `◈ Orchestrator` space so
-   * every dispatched agent shows up in the right Ovis sidebar space immediately.
+   * Attach a terminal as a tab in the space `spaceId` and label it. The caller picks the
+   * space (see space.ts); there is no fallback, an unknown id is an error.
    */
-  async attachToSpace(a: {
-    address: string;
-    cwd: string;
-    tabName: string;
-  }): Promise<string | null> {
-    const absCwd = resolve(a.cwd);
+  async attachToSpace(a: { address: string; spaceId: string; tabName: string }): Promise<string> {
     const res = await this.rpc([
       { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
       { jsonrpc: "2.0", id: 2, method: "doc.get", params: { name: "herdr-app" } },
     ]);
-    const doc = res[1]?.result as { value?: { spaces?: HerdrSpace[] } | null; version?: number } | undefined;
+    const doc = res[1]?.result as { value?: { spaces?: AppSpace[] } | null; version?: number } | undefined;
     const spaces = doc?.value?.spaces;
-    if (!Array.isArray(spaces) || spaces.length === 0) return null;
+    const targetSpace = Array.isArray(spaces) ? spaces.find((s) => s.id === a.spaceId) : undefined;
+    if (!targetSpace) throw new Error(`herdr-app has no space ${a.spaceId}`);
+    if (targetSpace.id === ORCH_SPACE_ID) throw new Error("refusing to place an agent in the orchestrator space");
 
-    // Match exact project folder first, otherwise fall back to ◈ Orchestrator space
-    const targetSpace =
-      spaces.find((s) => s.folder && resolve(s.folder) === absCwd) ??
-      spaces.find((s) => s.id === ORCH_SPACE_ID) ??
-      spaces[0]!;
-
-    // Avoid duplicate attachment if terminal is already in a tab
+    const whereLabel = `${targetSpace.name || targetSpace.id} · ${a.tabName}`;
     const already = targetSpace.tabs.some((tab) =>
       tab.root?.children?.some((c) => c.content?.terminal === a.address),
     );
-    if (already) return targetSpace.name || targetSpace.id;
+    if (already) return whereLabel;
 
     const hex = randomBytes(16).toString("hex");
     const tabId = `tb${hex}`;
@@ -221,8 +185,6 @@ export class HcCli implements HcPort {
         children: [{ id: paneId, type: "block", content: { terminal: a.address } }],
       },
     });
-
-    const whereLabel = `${targetSpace.name || "Orchestrator"} · ${a.tabName}`;
 
     await this.rpc([
       { jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } },
@@ -238,15 +200,10 @@ export class HcCli implements HcPort {
         method: "terminal.label",
         params: {
           terminal: a.address,
-          labels: {
-            "herdr.space": targetSpace.id,
-            "herdr.tab": tabId,
-            where: whereLabel,
-          },
+          labels: { "herdr.space": targetSpace.id, "herdr.tab": tabId, where: whereLabel },
         },
       },
     ]);
-
     return whereLabel;
   }
 }
