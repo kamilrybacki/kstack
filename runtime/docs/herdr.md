@@ -1,6 +1,8 @@
 # Lokalny przebieg z agentami Herdr
 
-Najpierw skonfiguruj [połączenie ze Splicedockiem](routing.md) przez `KSTACK_MCP_URL` oraz token profilu `KSTACK_MCP_TOKEN`, gdy wymagany. Driver pobiera kverify, kperf, kcontext, kimplement i kcode-review. Brak dostępu przerywa start. Sam interfejs `kstack_case` nie uruchamia agentów Herdr.
+Najpierw skonfiguruj [połączenie ze Splicedockiem](routing.md) przez `KSTACK_MCP_URL` (obsługuje parametr `?profile=workspace`) oraz token profilu `KSTACK_MCP_TOKEN`, gdy wymagany. Driver pobiera router kstack i instrukcje przez aktywny profil. Sam interfejs `kstack_case` nie uruchamia agentów Herdr.
+
+Pole goal opisuje zadanie bez nazw skilli. Adapter TypeScript obsługuje trasę kplan → kimpact → kcontext → kimplement → ktest → kverify → kretro. Inne trasy zatrzymują się przed startem autora. Host rejestruje zakres, kryteria i testy w scope.json, zapisuje zdarzenia w .kstack/flows.sqlite3 i końcowy stan w case.json. Przekazuje autorowi i recenzentowi wyłącznie instrukcje potrzebne w ich rolach. Każdy autor ma tymczasową bazę sesji OpenCode. Nie ma potrzeby wskazywania agentom ścieżek do repozytorium skilli.
 
 Uruchamiaj na hoście Linuksa z zaufanym checkoutem, zainstalowanymi zależnościami projektu i działającym Herdr. Dodaj do PATH hc, node, opencode, claude i uv. Obaj dostawcy muszą mieć dostęp do przekazywanych fragmentów kodu. Konta CLI muszą być już skonfigurowane. Nie używaj dla danych wrażliwych, zmian uprawnień, projektów niezaufanych ani zadań wymagających zatwierdzenia przez człowieka.
 
@@ -15,6 +17,7 @@ Przykład job.json z automatycznym zastosowaniem zmian i testami integracyjnymi
 {
   "project": "/path/to/project",
   "id": "example-01",
+  "goal": "Zaimplementuj walidację nazw komponentów A2UI",
   "files": [
     "src/domain/a2ui/names.ts",
     "src/domain/a2ui/names.test.ts",
