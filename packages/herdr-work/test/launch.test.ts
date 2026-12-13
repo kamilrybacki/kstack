@@ -62,14 +62,19 @@ describe("buildAgentArgv", () => {
     assert.ok(a.includes("-m"));
   });
 
-  it("opencode: -m and --prompt (variant has no CLI flag)", () => {
+  it("opencode: one-shot model and variant", () => {
     const a = agentPart(
       buildAgentArgv(
         { provider: "opencode", template: "opencode", model: "opencode-go/deepseek-v4.1-flash", variant: "high" },
         "p",
       ),
     );
-    assert.deepEqual(a.slice(1), ["-m", "opencode-go/deepseek-v4.1-flash", "--prompt", "p"]);
+    assert.deepEqual(a.slice(1), ["run", "-m", "opencode-go/deepseek-v4.1-flash", "--variant", "high", "--", "p"]);
+  });
+
+  it("opencode: finish after the assigned task even with default routing", () => {
+    const argv = buildAgentArgv({ provider: "opencode", template: "opencode" }, "--task");
+    assert.deepEqual(agentPart(argv).slice(1), ["run", "--", "--task"]);
   });
 
   it("pi: --model and --thinking", () => {

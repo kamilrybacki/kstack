@@ -30,7 +30,7 @@ export class SplicedockClient {
   constructor(
     private readonly url: string = resolveSplicedockUrl(),
     private readonly token: string = resolveToken(),
-    private readonly timeoutMs = 30_000,
+    private readonly timeoutMs = 120_000,
   ) {}
 
   async call(name: string, args: Record<string, unknown>): Promise<unknown> {
