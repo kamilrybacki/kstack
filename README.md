@@ -1,73 +1,162 @@
-# kstack
+<p align="center">
+  <img src=".github/assets/kstack.png" alt="KSTACK" width="640">
+</p>
 
-My stack of agentic dev thingamajigs: the whole harness around Claude Code, Codex,
-Pi and opencode on my machines, in one repo.
+<h1 align="center">One harness for four coding agents</h1>
 
-It replaces the agent parts of `dotfiles` and the single-purpose repos
-`herdr-work`, `herdr-handoff` and `use-jev`. Their full git history was imported,
-so `git log -- packages/use-jev` and `git blame` still work.
+<p align="center">
+  Share rules across <b>Claude Code, Codex, Pi and OpenCode</b>.<br>
+  Route work through Herdr. Keep the tests, reviews and decisions behind each change.
+</p>
 
-## Layout
+<p align="center">
+  <a href="https://github.com/kamilrybacki/kstack/actions/workflows/runtime.yml"><img alt="Runtime CI" src="https://github.com/kamilrybacki/kstack/actions/workflows/runtime.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/kamilrybacki/kstack/actions/workflows/harness.yml"><img alt="Harness CI" src="https://github.com/kamilrybacki/kstack/actions/workflows/harness.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/kamilrybacki/kstack/actions/workflows/herdr.yml"><img alt="Herdr CI" src="https://github.com/kamilrybacki/kstack/actions/workflows/herdr.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/kamilrybacki/kstack/actions/workflows/use-jev.yml"><img alt="Jev CI" src="https://github.com/kamilrybacki/kstack/actions/workflows/use-jev.yml/badge.svg?branch=main"></a>
+</p>
 
-| Path | What it is |
-|------|------------|
-| `.rulesync/` | Source of truth for every agent's instruction file and MCP config. Rendered by [rulesync](https://github.com/dyoshikawa/rulesync). See `.rulesync/AGENTS-SYNC.md`. |
-| `claude-home/` | Files copied into `~/.claude`: global rules, settings fragment, hook scripts, per-host overrides. |
-| `hooks/` | `registry.json`: one list of hooks, synced into Claude Code, Codex, Pi and opencode by `scripts/hooks-sync.py`. `systemd/` re-syncs it when the file changes. |
-| `jev/` | `jev-bridge` (formerly `jev-gate`): Jev auto-route, conditional instruction fragments, budget and sensitivity routing. |
-| `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. `skills/` holds skill sources (`herdr-orchestrator`, and `herdr-start-work` / `herdr-delegate` for handing work to it); they are uploaded to the hub by hand, nothing here publishes them. |
-| `plugins/` | Hub-authoritative plugin manifest (`manifest.json`) and its capture script. |
-| `opencode/`, `pi/`, `opencode.json` | Config for opencode and Pi. |
-| `packages/herdr-work/` | `work`: stateless JSON CLI (`snapshot`, `dispatch`, `handoff`, `delegate`, `limits`) behind the herdr orchestrator agent. TypeScript. |
-| `herdr/` | herdr-core templates and config, plus `agent-trust`: pre-accepts Claude Code / Codex folder trust so spawned agents never stop on the trust dialog. Run at every agent launch and every 2 min by a user timer. |
-| `packages/herdr-handoff/` | Thread handoff between harnesses over herdr; CLI, hooks and MCP server. TypeScript. |
-| `packages/use-jev/` | MCP server that turns Jev typed decisions into routing (model, host, context, sensitivity). Python, runs in-cluster. |
-| `runtime/` | kstack runtime: Agent Skills (kplan, kverify, kretro, editorial…), versioned JSON Schema contracts and the Python/uv engine that runs a blueprint locally or through herdr and records evidence. Formerly a separate local working copy. See `runtime/README.md` (Polish). |
-| `config/` | `kstack.env.example`: the site config keys. Real values live outside the repo. |
-| `scripts/` | Bootstrap, sync, check and install scripts. |
+<p align="center">
+  <a href="#try-it-locally">Quick start</a> &nbsp;·&nbsp;
+  <a href="#follow-a-change">Workflow</a> &nbsp;·&nbsp;
+  <a href="runtime/EXPANSIONS.md">Skills</a> &nbsp;·&nbsp;
+  <a href="#set-up-a-host">Install</a> &nbsp;·&nbsp;
+  <a href="#repository-map">Repo map</a>
+</p>
 
-## Install on a new machine
+---
 
-```bash
-git clone https://github.com/kamilrybacki/kstack ~/Code/kstack
-cd ~/Code/kstack
-mkdir -p ~/.config/kstack && cp config/kstack.env.example ~/.config/kstack/env
-$EDITOR ~/.config/kstack/env  # fill in your hosts and URLs
-npm run agents:bootstrap      # prerequisites, plugins, graft, jev, rules, MCP, hooks, secrets
-npm run packages:install      # build herdr-work + herdr-handoff, link `work` and `agent-trust`,
-                              # herdr-core templates, user systemd units (hooks sync, agent-trust)
-```
+Start a task in Claude Code, hand it to Codex and keep the original acceptance criteria in view. **kstack** brings the shared rules, terminal handoffs and verification tools into one repository. Each runtime job records the candidate revision, the checks it ran and the decision that followed.
 
-Both are idempotent. Re-run them after every `git pull`.
+## Try it locally
 
-Everyday commands:
+You can preview a workflow with Git, [uv](https://docs.astral.sh/uv/) and Python 3.11+. This example uses the local catalog. It runs without a model account, an MCP server or changes to your agent settings.
 
 ```bash
-npm run agents:sync     # render rules + MCP, copy skills and claude-home
-npm run hooks:sync      # apply hooks/registry.json to every harness
-npm run agents:check    # verify live files match the repo
+git clone https://github.com/kamilrybacki/kstack.git
+cd kstack/runtime
+uv sync --frozen --dev
+uv run --frozen kstack route "Implement feature: CSV export"
 ```
 
-## Site config
+Look for `kimplement` in `selected`. The `steps` field shows the route for this request.
 
-The repo shows the structure; the values of one site live in
-`${XDG_CONFIG_HOME:-~/.config}/kstack/env` (`KEY=VALUE`). An environment variable of
-the same name wins. A missing required key stops the tool with an error that names
-the key and the file. Keys are listed in `config/kstack.env.example`. Readers:
-`scripts/lib/kstack_env.py`, `scripts/lib/kstack-env.sh`, and a `kstack-config`
-module in each package. In-cluster `use-jev` needs `KSTACK_MAIN_HOST` in its Deployment.
+```text
+kplan → kimpact → kcontext → kimplement → ktest → kverify → kretro
+```
 
-Secrets never live here. Tokens come from Vault at bootstrap time, or from the
-command `bootstrap` prints when Vault is not reachable.
+Try `uv run --frozen kstack plan` to inspect the verification blueprint. It prints the pinned package digest, required inputs and repair limits. Both commands are previews.
 
-## Packages and releases
+## Follow a change
 
-Each package keeps its own toolchain and lockfile. CI runs only for the paths that
-changed (`.github/workflows/`).
+Say the parser accepts pasted JSON on Linux but reports the wrong line number for a file with mixed line endings. Here’s what a live TypeScript job looks like.
 
-| Package | Test | Release |
-|---------|------|---------|
-| `use-jev` | `uv run pytest` | tag `use-jev-vX.Y.Z` builds `ghcr.io/kamilrybacki/use-jev:vX.Y.Z` |
-| `herdr-handoff` | `npm test` | tag `herdr-handoff-vX.Y.Z` builds `ghcr.io/kamilrybacki/herdr-handoff:vX.Y.Z` |
-| `herdr-work` | `npm test` | none, runs from the checkout |
-| `jev` | `python -m pytest jev/tests` | none, runs from the checkout |
+| Stage | What happens | What you can inspect |
+| :--- | :--- | :--- |
+| **Scope** | The host records the expected line number, allowed files and integration tests. | `scope.json` |
+| **Implement** | An author edits an isolated copy of the parser and its tests. | Baseline and candidate snapshots |
+| **Check** | The host runs the project checks, including Vitest, against that revision. | `checks0.json` |
+| **Review** | A model from a different provider checks the candidate against the criteria and test results. | `verdict0.json` and `gate0.json` |
+| **Replay** | The runtime replays recorded decisions without calling the models again. | `bundle/` and `receipt.json` |
+| **Deliver** | With `apply` enabled, the host checks the baseline again, applies the accepted patch and runs integration tests in the target project. | `delivery.json` |
+
+The gate can return **ACCEPT**, **REPAIR**, **BLOCKED** or **STOP**. An accepted candidate can still fail integration. Check the delivery result before calling the change done.
+
+> [!NOTE]
+> The current Herdr driver supports the TypeScript and Vitest route above. The wider skill catalog also covers planning, visual review and editorial work. Live cases fetch instructions from the active Splicedock profile and stop if a required bundle is missing or fails verification.
+
+**Runtime guides** · [Routing and MCP](runtime/docs/routing.md) · [Herdr jobs](runtime/docs/herdr.md) · [Verification](runtime/docs/runtime.md) · [Human review](runtime/docs/hitl.md) · [Writing and voice](runtime/docs/editorial.md)
+
+The runtime guides are in Polish. For the full index, start with the [runtime README](runtime/README.md).
+
+## Set up a host
+
+This is my workstation setup. The full install needs a configured Splicedock endpoint, Bash, Claude Code, Node.js with npm, Python 3, jq, Git and curl. Use Linux or macOS. To explore the runtime alone, use the [local preview](#try-it-locally).
+
+> [!IMPORTANT]
+> Review the [bootstrap script](scripts/bootstrap-agent-host.sh) and [package installer](scripts/install-packages.sh) first. They update live agent settings, install hooks and link commands into your home directory. The default install also enables user services, including automatic folder trust for Claude Code and Codex.
+
+### Windows
+
+Use WSL2 for the full installer. Install the prerequisites **inside the Linux distribution** and run the commands from its shell. Native Windows can run the Python preview above.
+
+### 1. Configure the machine
+
+Start in the repository root, typically `~/Code/kstack`. Keep the checkout in a stable location because installed commands and services link back to it.
+
+```bash
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/kstack"
+mkdir -p "$config_dir"
+cp -n config/kstack.env.example "$config_dir/env"
+${EDITOR:-vi} "$config_dir/env"
+```
+
+Check the [configuration template](config/kstack.env.example) for required keys. Environment variables override the file. Bootstrap retrieves tokens from Vault when available and prints the follow-up command otherwise. Keep credentials and machine-specific values out of Git.
+
+### 2. Install the harness
+
+```bash
+npm run agents:bootstrap
+npm run packages:install
+npm run agents:check
+```
+
+On macOS or a host without systemd, replace the second command with `npm run packages:install -- --no-systemd`. The installers are idempotent, so you can run them again after pulling updates.
+
+### 3. Hand work to Herdr
+
+With a running Herdr orchestrator and a configured project space, send a self-contained brief. This command **starts real work**.
+
+```bash
+work handoff --kind start --task "In kstack, inspect the runtime test suite. Report one uncovered edge case with file references. Read only."
+```
+
+The response identifies the orchestrator terminal. A handoff confirms placement of the brief. Check the worker’s report for the outcome. See [herdr-work](packages/herdr-work/README.md) for dispatch and delegation.
+
+<details>
+<summary><b>Everyday sync commands</b></summary>
+
+| From the repository root | Use it to |
+| --- | --- |
+| `npm run agents:sync` | Render shared rules and MCP configuration, then sync agent files. |
+| `npm run hooks:check` | Check hook configuration without applying changes. |
+| `npm run hooks:sync` | Apply the hook registry to the configured agents. |
+| `npm run agents:check` | Compare live files with the checkout. |
+
+</details>
+
+## Repository map
+
+| I want to… | Start here |
+| :--- | :--- |
+| Change what agents read | [Shared rules](.rulesync/rules/) · [Rulesync guide](.rulesync/AGENTS-SYNC.md) · [MCP configuration](.rulesync/mcp.jsonc) |
+| Configure an agent | [Claude Code](claude-home/) · [Pi](pi/) · [OpenCode](opencode/) · [Plugin manifest](plugins/manifest.json) |
+| Run a check at the right moment | [Hook registry](hooks/registry.json) · [Sync script](scripts/hooks-sync.py) |
+| Route by model, budget or sensitivity | [Jev bridge](jev/) · [use-jev MCP server](packages/use-jev/README.md) |
+| Move work between agents | [Herdr templates](herdr/templates/) · [Work CLI](packages/herdr-work/) · [Thread handoff](packages/herdr-handoff/README.md) |
+| Find a skill or change a quality gate | [Skill catalog](runtime/skills/) · [Schemas](runtime/schemas/) · [Runtime engine](runtime/kstack/) |
+| Connect to Splicedock | [MCP clients](splicedock/) · [Orchestrator skills](splicedock/skills/) |
+| Distribute host configuration | [Hub](hub/) · [Bundle builder](scripts/kstack_hub/) · [Local installer](scripts/kstack_apply/) |
+
+Skill sources live in Git. Publishing them to Splicedock is a separate step. When updating a pinned verification package, deploy the matching runtime and bundles together.
+
+## Tests and releases
+
+Run each command from the directory in the first column. [GitHub Actions](.github/workflows/) selects jobs by changed paths.
+
+| Directory | Checks | Release |
+| :--- | :--- | :--- |
+| [runtime](runtime/) | `uv run --frozen ruff check` and `uv run --frozen python -m pytest -q` | [Build the skill bundle](runtime/docs/routing.md) |
+| [packages/herdr-work](packages/herdr-work/) | `npm test` | Runs from the checkout |
+| [packages/herdr-handoff](packages/herdr-handoff/) | `npm test` | `herdr-handoff-vX.Y.Z` |
+| [packages/use-jev](packages/use-jev/) | `uv run pytest` | `use-jev-vX.Y.Z` |
+| Repository root | `python3 -m pytest -q jev/tests scripts/tests` | Runs from the checkout |
+
+The two package tags above publish images to `ghcr.io/kamilrybacki/<package>:vX.Y.Z`. The in-cluster `use-jev` deployment requires `KSTACK_MAIN_HOST`.
+
+<details>
+<summary><b>Where did the old repositories go?</b></summary>
+
+This monorepo brings together the agent configuration from `dotfiles`, the runtime and the former `herdr-work`, `herdr-handoff` and `use-jev` repositories. Their imported histories are available through `git log -- packages/use-jev` and `git blame`.
+
+</details>
