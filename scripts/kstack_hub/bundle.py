@@ -7,6 +7,7 @@ import struct
 
 from . import HubError
 from .hooks import UPGRADE_NOTE, render_entries
+from .mcp import mcp_lists
 from .manifest import collect, exclusive_dirs, load_manifest
 from .tarball import build_tar
 from kstack_apply import protocol
@@ -81,6 +82,7 @@ def _settings_keys(repo, plugins_block, execute, os_name='posix'):
 
 
 AGENTS_FEATURE = 'opencode-agents-v1'
+MCP_FEATURE = 'mcp-v1'
 AGENTS_DIR = '.config/opencode/agent/'
 
 
@@ -129,6 +131,10 @@ def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False
             exclusive = [target for target in exclusive if target != AUTHORITATIVE_HOOKS_DIR]
         if exclusive:
             managed['exclusive'] = exclusive
+        # managed.mcp only goes to a receiver that advertises mcp-v1 (an older one rejects the unknown key).
+        servers = mcp_lists(repo, profile['harnesses']) if MCP_FEATURE in (features or ()) else {}
+        if servers:
+            managed['mcp'] = servers
         block = _plugins_block(repo, profile['harnesses'], plugins)
         if block:
             managed['plugins'] = block
@@ -153,7 +159,8 @@ def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False
     summary = {'host': profile['host'], 'op': op, 'generation': generation, 'digest': digest,
                'fingerprint': fingerprint, 'identity': identity,
                'files': len(managed['files']), 'symlinks': len(managed['symlinks']),
-               'entries': {h: len(e) for h, e in managed['entries'].items()}, 'notes': notes}
+               'entries': {h: len(e) for h, e in managed['entries'].items()}, 'notes': notes,
+               'mcp': {h: [i['name'] for i in items] for h, items in managed.get('mcp', {}).items()}}
     return Bundle(raw, tar, summary)
 
 

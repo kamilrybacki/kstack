@@ -6,7 +6,9 @@ the host's reported high-water mark. A lost or unreadable reply is resolved by a
 """
 from datetime import datetime, timezone
 
-from .bundle import build_bundle, envelope
+from .bundle import MCP_FEATURE, build_bundle, envelope
+from .hooks import UPGRADE_NOTE
+from .mcp import mcp_lists
 from .inventory import profile_for
 from .push import DEFAULT_TIMEOUT, classify, classify_transport, push
 from .sign import sign
@@ -139,8 +141,20 @@ def _features(reply):
 
 def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     profile = profile_for(host_id, entry, harnesses)
+    # Read and validate the MCP source before anything is sent, so a malformed source fails the host
+    # up front instead of after the receiver has already applied.
+    servers = mcp_lists(ctx['repo'], profile['harnesses'])
     pre = _preflight(ctx, store, host_id, entry, profile)
     features = _features(pre)
+    # managed.mcp only goes to a receiver that advertises mcp-v1 (an older one would reject the unknown
+    # key and refuse every push). The same features feed every bundle of this run, so identities stay comparable.
+    outcome = _reconcile_with(ctx, store, host_id, entry, profile, pre, plugins, features)
+    if servers and MCP_FEATURE not in features:
+        outcome = {**outcome, 'notes': [*outcome.get('notes', []), UPGRADE_NOTE]}
+    return outcome
+
+
+def _reconcile_with(ctx, store, host_id, entry, profile, pre, plugins, features):
     rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at'], plugins=plugins, features=features).summary
     digest, fingerprint = rendered['digest'], rendered['fingerprint']
     identity = rendered['identity']
@@ -167,7 +181,7 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
                             'fingerprint': fingerprint}, [], plugin_drift)
     if files_in_sync:
         return _converge_plugins(ctx, host_id, entry, profile, pre, applied, (digest, fingerprint, identity),
-                                 plugin_drift, blocking_plugin_drift)
+                                 plugin_drift, blocking_plugin_drift, features)
     override = state['subscription'].get('override_digest')
     if override and override != digest:
         raise HostError('pinned', 'an override digest pins this host to a different bundle')
@@ -222,7 +236,7 @@ def _attempt_blocks(attempt, identity, blocking, backoff):
     return all((item.get('harness'), item.get('target')) in known for item in blocking)
 
 
-def _converge_plugins(ctx, host_id, entry, profile, pre, applied, rendered, plugin_drift, blocking):
+def _converge_plugins(ctx, host_id, entry, profile, pre, applied, rendered, plugin_drift, blocking, features=None):
     """Files are in sync and only plugin drift is left: retry the plugin steps without a new generation.
 
     A host that already failed the same steps for this bundle is left alone until the backoff expires or the
@@ -233,7 +247,7 @@ def _converge_plugins(ctx, host_id, entry, profile, pre, applied, rendered, plug
     if _attempt_blocks(pre.get('plugins_attempt'), identity, blocking, backoff):
         return _with_drift({'status': 'plugins_failed', **base}, [], plugin_drift)
     bundle = build_bundle(ctx['repo'], profile, applied['generation'], ctx['issued_at'], 'converge', plugins=True,
-                           features=_features(pre))
+                           features=features)
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
                   timeout=plugin_timeout(ctx))
     verdict = classify(result, host_id, applied['generation'], digest)

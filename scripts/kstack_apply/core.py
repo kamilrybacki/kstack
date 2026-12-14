@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from . import fsretry, safefs, storage
+from . import mcp_apply
 from . import plugins as plugin_sync
 from .adapters import FEATURES, MERGE_HARNESSES, plan_extra
 from .merge import HOOK_HARNESSES, SUPPORTED, MARKER, merge_settings, object_update, parse_json, validate_entries
@@ -58,6 +59,9 @@ EXCLUSIVE_ALLOWED_HOME_ROOTS = (
 )
 
 
+FEATURES = (*FEATURES, 'mcp-v1')
+
+
 class Config:
     def __init__(self, env, *, windows=None):
         self.env = env
@@ -78,6 +82,7 @@ class Config:
         values = kstack_env.load_file(config)
         def get(name, default=None):
             return (env.get(name) or '').strip() or values.get(name) or default
+        self.lookup = get
         self.host = get('KSTACK_HOST_ID')
         self.allowed = get('KSTACK_APPLY_ALLOWED_SIGNERS')
         self.state = Path(get('KSTACK_APPLY_STATE_DIR', str(self.state_home / 'kstack')))
@@ -96,6 +101,8 @@ class Config:
         self.paths = {'claude': self.home / '.claude/settings.json', 'codex': self.home / '.codex/hooks.json',
                       'agy': self.home / '.gemini/config/hooks.json', 'pi': self.home / '.pi/agent/extensions/hooks-registry.ts',
                       'opencode': self.config_home / 'opencode/plugin/hooks-registry.js'}
+        # The four MCP configs are fixed here; a bundle never names them.
+        self.mcp_paths = mcp_apply.mcp_paths(self.home, self.config_home)
 
     def preflight(self):
         return {'os': os.name, 'python': sys.version.split()[0], 'home': str(self.home),
@@ -117,7 +124,7 @@ class Config:
             raise ProtocolError('target outside configured roots')
         if path == self.state or self.state in path.parents or path in self.state.parents:
             raise ProtocolError('target overlaps receiver state')
-        if any(path == value or path in value.parents for value in self.paths.values()):
+        if any(path == value or path in value.parents for value in (*self.paths.values(), *self.mcp_paths.values())):
             raise ProtocolError('target overlaps harness settings')
         opencode = self.config_home / 'opencode'
         if (path == opencode or opencode in path.parents) and not self.opencode_agent(path):
@@ -185,6 +192,8 @@ def inventory(cfg):
             key not in HOOK_HARNESSES or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
             for key, commands in value['entries'].items()):
         raise ProtocolError('invalid hook inventory')
+    if 'mcp' in value:
+        value['mcp'] = mcp_apply.check_owned(value['mcp'])
     return value
 
 
@@ -209,7 +218,7 @@ def legacy_commands(cfg):
 
 def check_managed(managed, cfg, members):
     required = {'files', 'entries', 'symlinks'}
-    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings', 'harnesses', 'plugins'}:
+    if not isinstance(managed, dict) or not required <= set(managed) or set(managed) - required - {'exclusive', 'settings', 'harnesses', 'plugins', 'mcp'}:
         raise ProtocolError('managed must contain files, entries and symlinks')
     if not isinstance(managed['files'], list) or not isinstance(managed['symlinks'], list):
         raise ProtocolError('managed files and symlinks must be arrays')
@@ -245,6 +254,8 @@ def check_managed(managed, cfg, members):
         result['settings'] = settings
     if 'plugins' in managed:
         result['plugins'] = plugin_sync.check_plugins(managed['plugins'])
+    if 'mcp' in managed:
+        result['mcp'] = mcp_apply.check_mcp(managed['mcp'])
     return result
 
 
@@ -448,6 +459,10 @@ def build_plan(managed, cfg, members, bundle, old):
     operations.extend(extra_ops)
     next_inventory['entries'].update(extra_entries)
     merged.extend(extra_merged)
+    mcp_operations, mcp_owned = mcp_apply.plan(cfg, desired.get('mcp'), old.get('mcp', {}))
+    operations.extend(mcp_operations)
+    if mcp_owned:
+        next_inventory['mcp'] = mcp_owned
     return desired, next_inventory, operations, merged, pruned
 
 
@@ -771,7 +786,22 @@ def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             unchecked.append(root)
         except ProtocolError:
             found.append(root)
+    if isinstance(manifest.get('mcp'), dict):
+        found.extend(mcp_apply.drift(cfg, manifest['mcp'])[2])
     return sorted(set(found)), incomplete, sorted(set(unchecked))
+
+
+def mcp_status(cfg, active):
+    """Read-only `mcp_changed` / `mcp_missing` ("harness:name") against the committed manifest's raw specs."""
+    result = {'mcp_changed': [], 'mcp_missing': []}
+    if not active:
+        return result
+    committed = storage.last_record(cfg.state)
+    identity = committed.get('identity') if committed and committed.get('digest') == active else None
+    manifest = storage.read_json(cfg.state / 'manifests' / ((identity or storage.release_name(active)) + '.json'))
+    if isinstance(manifest, dict) and isinstance(manifest.get('mcp'), dict):
+        result['mcp_changed'], result['mcp_missing'], _ = mcp_apply.drift(cfg, manifest['mcp'])
+    return result
 
 
 def candidates(cfg, owned):
@@ -917,7 +947,11 @@ def validate_record(cfg, record):
         if not os.path.isabs(recorded) or os.path.normpath(recorded) != recorded:
             raise ProtocolError('recovery journal path must be absolute and normalized')
         path = Path(recorded)
-        if path not in metadata and path.parent != cfg.state / 'manifests':
+        if operation.get('action') == 'mcp_merge':
+            mcp_apply.check_meta(operation.get('mcp'))
+            if cfg.mcp_paths[operation['mcp']['harness']] != path:
+                raise ProtocolError('MCP journal record names an unexpected path')
+        elif path not in metadata and path.parent != cfg.state / 'manifests':
             cfg.target(str(path))
         no_symlink_ancestors(path)
         before = operation['before']
@@ -950,7 +984,9 @@ def journaled_restore(cfg, record, windows):
 
     The transaction snapshots whatever is on disk first, so later local edits are kept in backups.
     """
-    operations = [restore_operation(cfg, Path(item['path']), item['before'], item.get('action')) for item in reversed(record['ops'])]
+    operations = [mcp_apply.inverse_op(cfg.state, item) if item.get('action') == 'mcp_merge'
+                  else restore_operation(cfg, Path(item['path']), item['before'], item.get('action'))
+                  for item in reversed(record['ops'])]
     header = {'op': 'recover', 'generation': storage.generation(cfg.state), 'digest': record['before_current']}
     transaction = storage.Transaction(cfg.state, header, operations, windows=windows)
     # The journal record of this transaction is the recovery marker: it commits atomically with it.
@@ -1132,6 +1168,7 @@ def execute(header, bundle, cfg, result):
     if op == 'status':
         result['drift'], result['incomplete'], unchecked = drift_scan(cfg, old, active)
         result['drift_complete'], result['drift_unchecked'] = not result['incomplete'], unchecked
+        result.update(mcp_status(cfg, active))
         result.update(plugins_status(cfg, last_committed, windows))
         result['plugins_attempt'] = plugins_attempt(cfg, last_committed)
         return
@@ -1218,6 +1255,10 @@ def execute(header, bundle, cfg, result):
             for operation in record['ops']:
                 path = Path(operation['path'])
                 if cfg.state == path or cfg.state in path.parents:
+                    continue
+                if operation.get('action') == 'mcp_merge':
+                    # Shared live file: put the owned servers back by re-merging, never by overwriting bytes.
+                    operations.append(mcp_apply.inverse_op(cfg.state, operation))
                     continue
                 fresh_merge = take_merge(fresh_merges, path, cfg_windows)
                 before = operation['before']

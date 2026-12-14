@@ -21,6 +21,15 @@ hub_owns_instructions() {
   [ "$(kstack_conf_get KSTACK_HUB_OWNS_INSTRUCTIONS)" = 1 ]
 }
 
+# True when kstack-hub broadcasts the MCP server config (managed.mcp) to this
+# host: set KSTACK_HUB_OWNS_MCP=1 (env or the kstack env file) and agents:sync /
+# agents:check skip rulesync's MCP render and the legacy `mcp remove` cleanup,
+# so the hub receiver is the only writer. Unset = local fallback. Independent
+# of KSTACK_HUB_OWNS_INSTRUCTIONS.
+hub_owns_mcp() {
+  [ "$(kstack_conf_get KSTACK_HUB_OWNS_MCP)" = 1 ]
+}
+
 kstack_host_tools() {
   local node py shim
   node="$(kstack_conf_get KSTACK_NODE_DIR)"
