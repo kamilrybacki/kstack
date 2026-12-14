@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""stdio bridge to the splicedock edge, for MCP clients that cannot send HTTP
+headers (Antigravity CLI). Usage: splicedock-stdio <splicedock URL>
+
+Runs `npx -y mcp-remote@<pin> <url> --header Authorization:${SPLICEDOCK_AUTH}`
+with SPLICEDOCK_AUTH="Bearer <token>" in its environment: mcp-remote expands
+${...} itself, so the token never shows up in a process argument list.
+
+- localhost URL: no token, no header.
+- the edge host (from KSTACK_SPLICEDOCK_URL), https only: token for the URL's
+  ?profile=. Profile `workspace` (or none): ~/.config/splicedock/token-workspace,
+  $SPLICEDOCK_MCP_TOKEN, then ~/.config/splicedock/token. Any other profile:
+  ONLY ~/.config/splicedock/token-<profile>. The token decides the profile on
+  the edge, so falling back to the workspace token would silently grant full
+  access; a missing profile token fails closed.
+- any other host: refuse.
+
+The token value is never written to stdout or stderr.
+"""
+import os
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "lib"))
+import kstack_env  # noqa: E402
+
+MCP_REMOTE = "mcp-remote@0.18.3"
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+WORKSPACE = "workspace"
+
+
+def token_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "splicedock"
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def read_token(profile: str) -> str:
+    profile = profile or WORKSPACE
+    if not profile.replace("-", "").replace("_", "").isalnum() or len(profile) > 64:
+        return ""
+    token = _read(token_dir() / f"token-{profile}")
+    if token or profile != WORKSPACE:
+        return token
+    return os.environ.get("SPLICEDOCK_MCP_TOKEN", "").strip() or _read(token_dir() / "token")
+
+
+def fail(message: str) -> int:
+    print(f"splicedock-stdio: {message}", file=sys.stderr)
+    return 1
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        return fail("usage: splicedock-stdio <splicedock URL>")
+    url = sys.argv[1]
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    argv = ["npx", "-y", MCP_REMOTE, url]
+    env = dict(os.environ)
+    if host not in LOCAL_HOSTS:
+        edge = kstack_env.get("KSTACK_SPLICEDOCK_URL", required=False)
+        if not edge:
+            return fail(f"KSTACK_SPLICEDOCK_URL is not set (env or {kstack_env.config_path()})")
+        if host != (urlsplit(edge).hostname or "").lower() or parts.scheme != "https":
+            return fail(f"refusing to send a token to {parts.scheme}://{host or '?'}")
+        profile = (parse_qs(parts.query).get("profile") or [""])[0]
+        token = read_token(profile)
+        if not token or any(c.isspace() for c in token):
+            name = f"token-{profile}" if profile and profile != WORKSPACE else "token"
+            return fail(f"no usable token for profile {profile or WORKSPACE!r}: run splicedock-token-sync ({token_dir() / name})")
+        env["SPLICEDOCK_AUTH"] = f"Bearer {token}"
+        argv += ["--header", "Authorization:${SPLICEDOCK_AUTH}"]
+    os.execvpe(argv[0], argv, env)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

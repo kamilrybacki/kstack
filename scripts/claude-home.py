@@ -10,7 +10,7 @@
                           plugin set via kstack-apply), else `local`
   claude-home.py npm-pin <name>
                           print the exact version pinned in plugins/manifest.json
-  claude-home.py render-mcp <mcp.jsonc> <claudecode|codexcli>
+  claude-home.py render-mcp <mcp.jsonc> <claudecode|codexcli|opencode|antigravity-cli>
                           fill ${KSTACK_SPLICEDOCK_URL} in a STAGED copy of
                           .rulesync/mcp.jsonc and pin the splicedock line for
                           this host and agent
@@ -28,6 +28,7 @@ import filecmp
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -200,30 +201,61 @@ def splicedock_url() -> str:
     return kstack_env.get("SPLICEDOCK_MCP_URL", required=False) or f"{splicedock_base()}?profile=workspace"
 
 
-def render_mcp(path: str, target: str) -> int:
-    """Pin the splicedock server to this host's URL and render the host-local
-    herdr server. Claude Code keeps the headersHelper (it decides per URL
-    whether to send the token); Codex has no headersHelper, so it gets
-    bearer_token_env_var for https URLs, and `required` + a startup timeout so
-    a dead splicedock fails loudly instead of silently dropping every tool."""
-    if target not in ("claudecode", "codexcli"):
-        sys.exit(f"render-mcp: unknown target {target}")
+TARGETS = ("claudecode", "codexcli", "opencode", "antigravity-cli")
+PROFILE_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+OPENCODE_TOKEN = "{file:~/.config/splicedock/token}"
+
+
+def agy_url() -> str:
+    """Antigravity (Gemini) may get a narrower splicedock profile than the
+    first-party agents: KSTACK_SPLICEDOCK_PROFILE_AGY, default `workspace`.
+    The token picks the profile on the edge, so splicedock-stdio needs
+    ~/.config/splicedock/token-<profile> for anything but workspace."""
+    profile = kstack_env.get("KSTACK_SPLICEDOCK_PROFILE_AGY", required=False) or "workspace"
+    if not PROFILE_RE.match(profile):
+        sys.exit(f"render-mcp: bad KSTACK_SPLICEDOCK_PROFILE_AGY {profile!r}")
+    if profile == "workspace":
+        return splicedock_url()
+    return f"{splicedock_base()}?profile={profile}"
+
+
+def splicedock_entry(target: str) -> dict:
+    """The splicedock server as each agent can reach it:
+    - claudecode: http + the splicedock-headers headersHelper.
+    - codexcli: http + bearer_token_env_var (https only), required, timeout.
+    - opencode: http + headers with opencode's {file:...} substitution, so the
+      token is read at connect time and never written to its config.
+    - antigravity-cli: agy cannot send HTTP headers, so a stdio bridge
+      (splicedock-stdio -> mcp-remote) carries the token in its env."""
+    if target == "antigravity-cli":
+        return {"type": "stdio", "command": str(HOME / ".local" / "bin" / "splicedock-stdio"), "args": [agy_url()]}
     url = splicedock_url()
     entry = {"type": "http", "url": url}
     if target == "claudecode":
         entry["headersHelper"] = "splicedock-headers"
-    else:
+    elif target == "codexcli":
         entry["required"] = True
         entry["startup_timeout_sec"] = 30
         if url.startswith("https://"):
             entry["bearer_token_env_var"] = "SPLICEDOCK_MCP_TOKEN"
+    elif url.startswith("https://"):
+        entry["headers"] = {"Authorization": f"Bearer {OPENCODE_TOKEN}"}
+    return entry
+
+
+def render_mcp(path: str, target: str) -> int:
+    """Pin the splicedock server to this host's URL (per agent, see
+    splicedock_entry) and render the host-local herdr server."""
+    if target not in TARGETS:
+        sys.exit(f"render-mcp: unknown target {target}")
+    entry = splicedock_entry(target)
     src = Path(path)
     lines = src.read_text().replace(PLACEHOLDER, splicedock_base()).splitlines(keepends=True)
     lines = _set_server_line(lines, "splicedock", entry, path)
     herdr = herdr_entry()
     lines = _set_server_line(lines, "herdr", herdr, path)
     src.write_text("".join(lines))
-    print(f"splicedock ({target}): {url}")
+    print(f"splicedock ({target}): {entry.get('url') or entry['args'][0]}")
     print(f"herdr ({target}): {herdr['args'][0] if herdr else 'not configured on this host, omitted'}")
     return 0
 

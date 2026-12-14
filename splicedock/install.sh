@@ -9,6 +9,7 @@ mkdir -p "$bin_dir"
 ln -sfn "$here/splicedock-headers" "$bin_dir/splicedock-headers"
 ln -sfn "$here/splicedock-token-sync" "$bin_dir/splicedock-token-sync"
 ln -sfn "$here/codex-splicedock" "$bin_dir/codex-splicedock"
+ln -sfn "$here/splicedock-stdio" "$bin_dir/splicedock-stdio"
 
 # Pre-rename leftovers (the gateway was called cellarette until 2026-11):
 # drop the old helper links and move the token dir, leaving a compat symlink.

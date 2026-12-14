@@ -1,5 +1,5 @@
 # Sourced by agents-sync.sh / agents-check.sh (cwd = kstack root, $RS set).
-# mcp_generate <claudecode|codexcli> [rulesync flags...]
+# mcp_generate <claudecode|codexcli|opencode|antigravity-cli> [rulesync flags...]
 #   Copies the rulesync sources to a temp dir, pins the splicedock server to this
 #   host (claude-home.py render-mcp) and runs `rulesync generate -g` for the MCP
 #   feature from there, so the committed .rulesync/mcp.jsonc stays host-neutral.
@@ -19,6 +19,8 @@ mcp_live_config() {
   case "$1" in
     codexcli) echo ".codex/config.toml" ;;
     claudecode) echo ".claude.json" ;;
+    opencode) echo ".config/opencode/opencode.jsonc" ;;
+    antigravity-cli) echo ".gemini/config/mcp_config.json" ;;
   esac
 }
 
@@ -29,7 +31,14 @@ mcp_generate() {
   home="${HOME_DIR:-$HOME}"
   rel="$(mcp_live_config "$target")"
   for a in "$@"; do [ "$a" = "--check" ] && check=1; done
-  keep="$(python3 scripts/mcp_keep.py names "$target")" || return 1
+  case "$target" in
+    claudecode|codexcli) keep="$(python3 scripts/mcp_keep.py names "$target")" || return 1 ;;
+    *) keep="" ;;  # no app-managed servers outside Claude Code / Codex
+  esac
+  # rulesync cannot parse a 0-byte config (agy ships an empty mcp_config.json).
+  if [ "$check" = 0 ] && [ -f "$home/$rel" ] && [ ! -s "$home/$rel" ]; then
+    echo '{}' > "$home/$rel"
+  fi
   stage="$(mktemp -d)"
   cp -a .rulesync rulesync.jsonc "$stage/"
   python3 scripts/claude-home.py render-mcp "$stage/.rulesync/mcp.jsonc" "$target" >/dev/null \

@@ -13,7 +13,7 @@ import kstack_env  # noqa: E402
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL", "KSTACK_HERDR_MCP_JS", "KSTACK_HERDR_HC", "KSTACK_HERDR_APP", "KSTACK_NODE"):
+    for key in ("KSTACK_SPLICEDOCK_URL", "KSTACK_MAIN_HOST", "SPLICEDOCK_MCP_URL", "KSTACK_HERDR_MCP_JS", "KSTACK_HERDR_HC", "KSTACK_HERDR_APP", "KSTACK_NODE", "KSTACK_SPLICEDOCK_PROFILE_AGY", "SPLICEDOCK_MCP_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     path = tmp_path / "kstack" / "env"
     path.parent.mkdir()
@@ -172,3 +172,95 @@ def test_headers_refuses_when_unconfigured(cfg, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_MCP_SERVER_URL", "https://s.example.invalid/mcp")
     mod = _load_script("splicedock_headers", ROOT / "splicedock" / "splicedock-headers")
     assert mod.main() == 1
+
+
+def test_render_mcp_opencode_workspace_with_token_file(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    sd = _render(mod, tmp_path, "opencode")["mcpServers"]["splicedock"]
+    assert sd == {"type": "http", "url": "https://s.example.invalid/mcp?profile=workspace",
+                  "headers": {"Authorization": "Bearer {file:~/.config/splicedock/token}"}}
+
+
+def test_render_mcp_opencode_local_url_sends_no_token(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\nSPLICEDOCK_MCP_URL=http://localhost:8788/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    sd = _render(mod, tmp_path, "opencode")["mcpServers"]["splicedock"]
+    assert sd == {"type": "http", "url": "http://localhost:8788/mcp"}
+
+
+def test_render_mcp_agy_uses_stdio_bridge(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    sd = _render(mod, tmp_path, "antigravity-cli")["mcpServers"]["splicedock"]
+    assert sd["type"] == "stdio"
+    assert sd["command"].endswith("splicedock-stdio")
+    assert sd["args"] == ["https://s.example.invalid/mcp?profile=workspace"]
+
+
+def test_render_mcp_agy_profile_override(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\nKSTACK_SPLICEDOCK_PROFILE_AGY=deepseek-ro\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    sd = _render(mod, tmp_path, "antigravity-cli")["mcpServers"]["splicedock"]
+    assert sd["args"] == ["https://s.example.invalid/mcp?profile=deepseek-ro"]
+
+
+def test_render_mcp_agy_rejects_bad_profile(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\nKSTACK_SPLICEDOCK_PROFILE_AGY=a&b\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    with pytest.raises(SystemExit):
+        _render(mod, tmp_path, "antigravity-cli")
+
+
+def test_render_mcp_new_targets_keep_herdr_stdio(cfg, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\nKSTACK_HERDR_MCP_JS=/home/example/h/index.js\n")
+    mod = _load_script("claude_home", ROOT / "scripts" / "claude-home.py")
+    for target in ("opencode", "antigravity-cli"):
+        herdr = _render(mod, tmp_path, target)["mcpServers"]["herdr"]
+        assert herdr == {"type": "stdio", "command": "node", "args": ["/home/example/h/index.js"]}
+
+
+def _stdio(cfg, monkeypatch, tmp_path, url):
+    calls = []
+    mod = _load_script("splicedock_stdio", ROOT / "splicedock" / "splicedock-stdio")
+    monkeypatch.setattr(mod.os, "execvpe", lambda f, argv, env: calls.append((argv, env)))
+    monkeypatch.setattr(sys, "argv", ["splicedock-stdio", url])
+    rc = mod.main()
+    return rc, calls
+
+
+def test_stdio_workspace_token_goes_to_env_not_argv(cfg, monkeypatch, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    (tmp_path / "splicedock").mkdir()
+    (tmp_path / "splicedock" / "token").write_text("tok\n")
+    rc, calls = _stdio(cfg, monkeypatch, tmp_path, "https://s.example.invalid/mcp?profile=workspace")
+    assert rc is None or rc == 0
+    argv, env = calls[0]
+    assert "tok" not in " ".join(argv)
+    assert env["SPLICEDOCK_AUTH"] == "Bearer tok"
+    assert "Authorization:${SPLICEDOCK_AUTH}" in argv
+    assert any(a.startswith("mcp-remote@") for a in argv)
+
+
+def test_stdio_restricted_profile_never_falls_back(cfg, monkeypatch, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    (tmp_path / "splicedock").mkdir()
+    (tmp_path / "splicedock" / "token").write_text("tok\n")
+    monkeypatch.setenv("SPLICEDOCK_MCP_TOKEN", "tok")
+    rc, calls = _stdio(cfg, monkeypatch, tmp_path, "https://s.example.invalid/mcp?profile=deepseek-ro")
+    assert rc == 1 and calls == []
+
+
+def test_stdio_profile_token_file_used(cfg, monkeypatch, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    (tmp_path / "splicedock").mkdir()
+    (tmp_path / "splicedock" / "token-deepseek-ro").write_text("ro\n")
+    rc, calls = _stdio(cfg, monkeypatch, tmp_path, "https://s.example.invalid/mcp?profile=deepseek-ro")
+    assert calls[0][1]["SPLICEDOCK_AUTH"] == "Bearer ro"
+
+
+def test_stdio_refuses_other_host(cfg, monkeypatch, tmp_path):
+    cfg.write_text("KSTACK_SPLICEDOCK_URL=https://s.example.invalid/mcp\n")
+    monkeypatch.setenv("SPLICEDOCK_MCP_TOKEN", "tok")
+    rc, calls = _stdio(cfg, monkeypatch, tmp_path, "https://evil.example.invalid/mcp?profile=workspace")
+    assert rc == 1 and calls == []

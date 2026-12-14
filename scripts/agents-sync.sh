@@ -27,6 +27,18 @@ bash splicedock/install.sh
 mcp_generate claudecode
 "$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")"
 mcp_generate codexcli
+# OpenCode and Antigravity CLI (agy): MCP only (their rules come from elsewhere).
+# rulesync writes the `mcp` key of ~/.config/opencode/opencode.jsonc (other keys
+# are kept) and mcpServers of ~/.gemini/config/mcp_config.json. OpenCode reads
+# the token through {file:...}; agy has no header support and goes through the
+# splicedock-stdio bridge. KSTACK_SPLICEDOCK_PROFILE_AGY narrows agy's profile.
+if command -v opencode >/dev/null || [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ]; then
+  mcp_generate opencode
+fi
+if command -v agy >/dev/null || [ -d "$HOME/.gemini" ]; then
+  mkdir -p "$HOME/.gemini/config"
+  mcp_generate antigravity-cli
+fi
 # rulesync replaces the MCP server set, so retired names (cellarette,
 # cellarette-operator, splicedock-operator) are already gone after mcp_generate; this stays as a
 # belt-and-braces cleanup and is a no-op when they are absent.

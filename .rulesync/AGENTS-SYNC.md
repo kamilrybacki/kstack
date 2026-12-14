@@ -88,6 +88,19 @@ one line per host and agent. Values come from the env or `~/.config/kstack/env`
   `KSTACK_SPLICEDOCK_URL`), and refuses every other host.
 - Codex: `required = true`, `startup_timeout_sec = 30`, and
   `bearer_token_env_var = "SPLICEDOCK_MCP_TOKEN"` for https URLs only.
+- OpenCode (when `opencode` or `~/.config/opencode` exists): rulesync writes the
+  `mcp` key of `~/.config/opencode/opencode.jsonc` and keeps its other keys. The
+  edge entry carries `Authorization: Bearer {file:~/.config/splicedock/token}`,
+  which OpenCode reads at connect time; profile `workspace`, like Claude Code and
+  Codex. Drop any duplicate `mcp` block from a hand-written `opencode.json`.
+- Antigravity CLI (`agy`, when `agy` or `~/.gemini` exists): writes `mcpServers`
+  of `~/.gemini/config/mcp_config.json` (a 0-byte file is first replaced with
+  `{}`). agy cannot send HTTP headers, so splicedock is a stdio server:
+  `splicedock-stdio <url>` execs `npx -y mcp-remote@<pin>` with the token in
+  `SPLICEDOCK_AUTH` (env, never argv). `KSTACK_SPLICEDOCK_PROFILE_AGY` (default
+  `workspace`) narrows agy's profile; any profile but `workspace` needs
+  `~/.config/splicedock/token-<profile>` and fails closed without it (the token,
+  not the URL, decides the profile on the edge).
 - herdr: rendered from `KSTACK_HERDR_MCP_JS` (+ optional `KSTACK_HERDR_HC`,
   `KSTACK_HERDR_APP`, `KSTACK_NODE`); omitted on hosts that do not set it.
 - rulesync **replaces** each agent's MCP server set: a server added by hand is
