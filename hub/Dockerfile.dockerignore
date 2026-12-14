@@ -7,6 +7,9 @@
 !pi/extensions/
 !opencode/agent/
 !claude-home/
+!splicedock/
+# only the helper scripts are shipped; skills are served by splicedock, never baked in.
+splicedock/skills/
 !package.json
 !package-lock.json
 !rulesync.jsonc
@@ -20,3 +23,5 @@ hub/rendered/
 !claude-home/hooks/.rtk-hook.sha256
 # The render stage reads the rulesync rule sources; .rulesync is a dotdir, so re-include it here.
 !.rulesync/rules/
+# The hub derives managed.mcp from this file (kstack_hub/mcp.py).
+!.rulesync/mcp.jsonc

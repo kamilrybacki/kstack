@@ -77,11 +77,25 @@ def test_image_does_not_carry_skills():
     assert not any(line.startswith('!skills') for line in ignore)
 
 
-def test_dockerignore_reincludes_only_the_hook_digest_dotfile():
+def _dockerignore_rules():
     lines = (ROOT / 'hub/Dockerfile.dockerignore').read_text(encoding='utf-8').split('\n')
-    rules = [line for line in lines if line and not line.startswith('#')]
-    assert rules.index('!claude-home/hooks/.rtk-hook.sha256') > rules.index('**/.*')
-    assert [r for r in rules if r.startswith('!') and '/.' in r] == ['!claude-home/hooks/.rtk-hook.sha256']
+    return [line for line in lines if line and not line.startswith('#')]
+
+
+def test_dockerignore_reincludes_only_the_hook_digest_dotfile_and_the_mcp_source():
+    rules = _dockerignore_rules()
+    dotted = rules.index('**/.*')
+    assert rules.index('!claude-home/hooks/.rtk-hook.sha256') > dotted
+    # !.rulesync/rules/ is the render stage's input, covered by its own test below
+    assert sorted(r for r in rules if r.startswith('!') and ('/.' in r or r.startswith('!.'))) == [
+        '!.rulesync/mcp.jsonc', '!.rulesync/rules/', '!claude-home/hooks/.rtk-hook.sha256']
+
+
+def test_copies_mcp_canonical():
+    """Without .rulesync/mcp.jsonc in the image the hub reads no servers and never sends managed.mcp."""
+    assert '.rulesync/mcp.jsonc' in _copied()
+    rules = _dockerignore_rules()
+    assert rules.index('!.rulesync/mcp.jsonc') > rules.index('**/.*')
 
 
 def test_dockerignore_keeps_secrets_and_state_out():
@@ -134,3 +148,19 @@ def test_source_sha_build_arg_feeds_the_environment():
     assert ('ARG', 'SOURCE_SHA') in steps
     env = ' '.join(rest for word, rest in steps if word == 'ENV')
     assert 'KSTACK_HUB_SOURCE_SHA=${SOURCE_SHA}' in env
+
+
+def test_image_tree_builds_the_same_mcp_lists_as_the_repo(tmp_path):
+    """The image tree (what the context lets through) must yield the same managed.mcp as the repo."""
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    from kstack_hub.mcp import mcp_lists
+    image = tmp_path / 'image'
+    for path in _copied():
+        if path.startswith('.rulesync/'):
+            dst = image / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, dst)
+    harnesses = ['claude', 'codex']
+    expected = mcp_lists(ROOT, harnesses)
+    assert expected, 'the repo defines MCP servers for claude and codex'
+    assert mcp_lists(image, harnesses) == expected
