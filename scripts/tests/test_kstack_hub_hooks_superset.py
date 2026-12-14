@@ -22,11 +22,11 @@ LIVE_HOOKS = {
     ('PreToolUse', 'mcp__t3-code__delegate_task|Agent', JEV + ' autoroute delegate', 5),
     ('UserPromptSubmit', None, JEV + ' context', 5),
     ('UserPromptSubmit', None, JEV + ' --timeout 8 autoroute prompt', 15),
-    ('UserPromptSubmit', None, HANDOFF.format('prompt'), 5),
+    ('UserPromptSubmit', None, HANDOFF.format('prompt'), 10),
     ('PostToolUse', 'Edit|Write', HOME + '/.claude/hooks/ov-mirror-reminder.sh', 5),
     ('PostToolUse', 'Edit|Write|MultiEdit|NotebookEdit', JEV + ' autoroute edit', 5),
     ('Stop', None, JEV + ' autoroute stop', 5),
-    ('Stop', None, HANDOFF.format('stop'), 5),
+    ('Stop', None, HANDOFF.format('stop'), 10),
 }
 KNOWN_GAP = set()
 EVENTS = {'prompt_submit': 'UserPromptSubmit', 'stop': 'Stop'}

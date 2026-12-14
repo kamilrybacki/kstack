@@ -148,10 +148,34 @@ function parseLog(provider: ProviderKind, logPath: string): ThreadRun[] {
   return [];
 }
 
+/** Overall wall-clock budget for one hook invocation (harness timeout is 10 s, was 5 s). */
+export const DEFAULT_HOOK_DEADLINE_MS = 3_500;
+/** Max unsynced runs pushed per prompt-submit invocation; the rest stay in the log. */
+export const DEFAULT_MAX_BACKLOG_PUSH = 3;
+/** Budget kept free for the handoff lookup while the prompt path pushes a backlog. */
+export const DEFAULT_LOOKUP_RESERVE_MS = 1_500;
+
+/** Parse a positive-integer millisecond value, falling back when absent or invalid. */
+export function parseDeadlineMs(
+  value: string | boolean | undefined,
+  fallback: number = DEFAULT_HOOK_DEADLINE_MS,
+): number {
+  if (typeof value !== "string") return fallback;
+  const n = Number(value.trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
 export interface SplicedockHookClientOptions {
   url?: string;
   token?: string;
+  /** Per-call timeout; each call is further capped by the remaining overall budget. */
   timeoutMs?: number;
+  /** Overall wall-clock budget for the invocation (default {@link DEFAULT_HOOK_DEADLINE_MS}). */
+  deadlineMs?: number;
+  /** Absolute epoch-ms deadline; wins over `deadlineMs` (lets the CLI start the clock at process start). */
+  deadlineAt?: number;
+  maxBacklogPush?: number;
+  lookupReserveMs?: number;
   stateDir?: string;
   discovery?: DiscoveryOptions;
   threadIdOverride?: string;
@@ -166,6 +190,9 @@ export class SplicedockHookClient {
   private readonly url: string;
   private readonly token: string;
   private readonly timeoutMs: number;
+  private readonly deadlineAt: number;
+  private readonly maxBacklogPush: number;
+  private readonly lookupReserveMs: number;
   private readonly cachePath: string;
   private readonly discovery?: DiscoveryOptions;
   private readonly threadIdOverride?: string;
@@ -180,6 +207,14 @@ export class SplicedockHookClient {
     }
     this.token = token;
     this.timeoutMs = opts.timeoutMs ?? 4_000;
+    this.deadlineAt =
+      opts.deadlineAt ??
+      Date.now() +
+        (opts.deadlineMs !== undefined && opts.deadlineMs > 0
+          ? opts.deadlineMs
+          : parseDeadlineMs(process.env.HERDR_HANDOFF_HOOK_DEADLINE_MS));
+    this.maxBacklogPush = opts.maxBacklogPush ?? DEFAULT_MAX_BACKLOG_PUSH;
+    this.lookupReserveMs = opts.lookupReserveMs ?? DEFAULT_LOOKUP_RESERVE_MS;
     this.cachePath = join(
       opts.stateDir ?? defaultStateDir(),
       "splicedock-synced-runs.json",
@@ -189,12 +224,26 @@ export class SplicedockHookClient {
       opts.threadIdOverride ?? process.env.HERDR_HANDOFF_THREAD_ID;
   }
 
+  /** Milliseconds left in the overall invocation budget (never negative). */
+  private remainingMs(): number {
+    return Math.max(0, this.deadlineAt - Date.now());
+  }
+
   async callTool<T = Record<string, unknown>>(
     name: string,
     args: Record<string, unknown>,
+    opts: { reserveMs?: number } = {},
   ): Promise<T> {
+    // Abort timeout = min(per-call timeout, remaining overall budget minus any reserve).
+    const budget = this.remainingMs() - (opts.reserveMs ?? 0);
+    if (budget <= 0) {
+      throw new Error(`Splicedock hook deadline exhausted before ${name}`);
+    }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(this.timeoutMs, budget),
+    );
     try {
       const res = await fetch(this.url, {
         method: "POST",
@@ -254,6 +303,10 @@ export class SplicedockHookClient {
     cwd: string;
     logPath: string;
     sessionId?: string;
+    /** Stop after this many pushes (the rest stays unsynced for the next invocation). */
+    maxRuns?: number;
+    /** Budget (ms) that must stay free after each push, e.g. for the lookup that follows. */
+    reserveMs?: number;
   }): Promise<{
     pushed: number;
     lastThreadId: string | null;
@@ -282,7 +335,12 @@ export class SplicedockHookClient {
     let parentTerminal: string | null = null;
     let parentProvider: ProviderKind | null = null;
 
+    const reserveMs = params.reserveMs ?? 0;
+    const limit = params.maxRuns ?? Number.POSITIVE_INFINITY;
+
     for (const run of fresh) {
+      // Out of batch or out of budget: leave the rest unsynced for the next invocation.
+      if (pushed >= limit || this.remainingMs() - reserveMs <= 0) break;
       const assistantText = run.items
         .filter((i) => i.kind === "assistant_message")
         .map((i) => i.text)
@@ -297,22 +355,34 @@ export class SplicedockHookClient {
           text: i.text,
         }));
 
-      const rec = await this.callTool<{
+      let rec: {
         threadId?: string;
         runOrdinal?: number;
         parentTerminal?: string | null;
         parentProvider?: ProviderKind | null;
-      }>("herdr_handoff__handoff_record_turn", {
-        provider: params.provider,
-        cwd: params.cwd,
-        ...(this.threadIdOverride ? { threadId: this.threadIdOverride } : {}),
-        ...(params.sessionId || run.nativeSessionId
-          ? { sessionId: params.sessionId ?? run.nativeSessionId }
-          : {}),
-        prompt: run.prompt,
-        response: assistantText,
-        ...(toolResults.length > 0 ? { toolResults } : {}),
-      });
+      };
+      try {
+        rec = await this.callTool<typeof rec>(
+          "herdr_handoff__handoff_record_turn",
+          {
+            provider: params.provider,
+            cwd: params.cwd,
+            ...(this.threadIdOverride ? { threadId: this.threadIdOverride } : {}),
+            ...(params.sessionId || run.nativeSessionId
+              ? { sessionId: params.sessionId ?? run.nativeSessionId }
+              : {}),
+            prompt: run.prompt,
+            response: assistantText,
+            ...(toolResults.length > 0 ? { toolResults } : {}),
+          },
+          { reserveMs },
+        );
+      } catch (err) {
+        // Nothing pushed yet: surface the failure. Otherwise keep the partial
+        // progress (already persisted below) and leave the rest for next time.
+        if (pushed === 0) throw err;
+        break;
+      }
 
       lastThreadId = rec.threadId ?? lastThreadId;
       lastRunOrdinal = rec.runOrdinal ?? lastRunOrdinal;
@@ -320,9 +390,10 @@ export class SplicedockHookClient {
       parentProvider = rec.parentProvider ?? null;
       synced.add(run.id);
       pushed++;
+      // Persist after every push so a later kill/abort cannot cause duplicate pushes.
+      saveSyncedCache(this.cachePath, synced);
     }
 
-    saveSyncedCache(this.cachePath, synced);
     return {
       pushed,
       lastThreadId,
@@ -363,10 +434,13 @@ export class SplicedockHookClient {
       });
       return true;
     } catch {
+      const remaining = this.remainingMs();
+      if (remaining <= 0) return false;
       try {
+        // execFileSync blocks the event loop: it must never outlive the budget.
         execFileSync(resolveHcBin(), ["send", params.parentTerminal, note], {
           stdio: "ignore",
-          timeout: 3_000,
+          timeout: Math.min(3_000, remaining),
         });
         return true;
       } catch {
@@ -395,17 +469,28 @@ export class SplicedockHookClient {
       payload.session_id ?? payload.thread_id ?? payload.conversationId;
 
     // 1. Push any unsynced local turns from OTHER CLIs in this cwd (in case a prior session crashed before Stop)
+    // Bounded: at most `maxBacklogPush` runs, and only while the lookup keeps its reserve.
+    // Failures here are non-fatal: the lookup below is what produces the injected context.
+    let backlogLeft = this.maxBacklogPush;
     for (const disc of discoverOtherNativeSessions(
       provider,
       cwd,
       this.discovery,
     )) {
-      await this.pushUnsyncedRunsFromLog({
-        provider: disc.provider,
-        cwd,
-        logPath: disc.logPath,
-        sessionId: disc.nativeSessionId,
-      });
+      if (backlogLeft <= 0 || this.remainingMs() <= this.lookupReserveMs) break;
+      try {
+        const res = await this.pushUnsyncedRunsFromLog({
+          provider: disc.provider,
+          cwd,
+          logPath: disc.logPath,
+          sessionId: disc.nativeSessionId,
+          maxRuns: backlogLeft,
+          reserveMs: this.lookupReserveMs,
+        });
+        backlogLeft -= res.pushed;
+      } catch {
+        break;
+      }
     }
 
     // 2. Ask Splicedock for full or delta handoff context
