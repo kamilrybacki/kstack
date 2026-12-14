@@ -30,6 +30,14 @@ hub_owns_mcp() {
   [ "$(kstack_conf_get KSTACK_HUB_OWNS_MCP)" = 1 ]
 }
 
+# True when kstack-hub pushes the agy, pi and opencode hook files (hooks-v2), so
+# scripts/hooks-sync.py (run by agents-sync.sh) leaves exactly those three alone.
+# claude and codex hooks are not covered: claude follows KSTACK_PLUGINS_WRITER=hub,
+# codex stays a local write. Independent of the other KSTACK_HUB_OWNS_* flags.
+hub_owns_hooks() {
+  [ "$(kstack_conf_get KSTACK_HUB_OWNS_HOOKS)" = 1 ]
+}
+
 kstack_host_tools() {
   local node py shim
   node="$(kstack_conf_get KSTACK_NODE_DIR)"

@@ -23,6 +23,8 @@ bash splicedock/install.sh
 # KSTACK_HUB_OWNS_MCP=1: the hub receiver (managed.mcp) writes the MCP server
 # config of all four harnesses, so every mcp_generate below and the legacy
 # `mcp remove` cleanup are skipped.
+# KSTACK_HUB_OWNS_HOOKS=1: the hub pushes the agy/pi/opencode hook files, so
+# hooks-sync.py below leaves exactly those three alone (claude/codex unaffected).
 # rules: claudecode supports global; codexcli does not, so it needs -o ~/.codex.
 # mcp:   both support global (-g); rulesync REPLACES the MCP server set but keeps
 #        all other settings (model/auth in config.toml, projects/history in

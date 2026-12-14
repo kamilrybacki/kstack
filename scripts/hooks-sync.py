@@ -445,38 +445,43 @@ def main() -> int:
     results.append((x_changed, x_msg))
     next_state["codex"] = x_cmds
 
-    a_changed, a_msg, a_ids = sync_agy(
-        target_path=home / ".gemini" / "config" / "hooks.json",
-        hooks=hooks,
-        previously_managed_ids=set(prev_state.get("agy", [])),
-        home=home,
-        remove=args.remove,
-        dry_run=dry,
-    )
-    results.append((a_changed, a_msg))
-    next_state["agy"] = a_ids
-
-    pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or (home / ".pi" / "agent"))
-    results.append(
-        sync_generated_file(
-            harness="pi",
-            target_path=pi_dir / "extensions" / "hooks-registry.ts",
-            content=render_pi_extension(hooks, home),
+    if kstack_env.hub_owns_hooks():
+        # kstack-apply writes the agy, pi and opencode hook files (hooks-v2); claude and codex are not covered.
+        results.append((False, "agy/pi/opencode: hub owns the hooks (KSTACK_HUB_OWNS_HOOKS=1), left to kstack-apply"))
+        next_state["agy"] = prev_state.get("agy", [])
+    else:
+        a_changed, a_msg, a_ids = sync_agy(
+            target_path=home / ".gemini" / "config" / "hooks.json",
+            hooks=hooks,
+            previously_managed_ids=set(prev_state.get("agy", [])),
+            home=home,
             remove=args.remove,
             dry_run=dry,
         )
-    )
+        results.append((a_changed, a_msg))
+        next_state["agy"] = a_ids
 
-    xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
-    results.append(
-        sync_generated_file(
-            harness="opencode",
-            target_path=xdg_cfg / "opencode" / "plugin" / "hooks-registry.js",
-            content=render_opencode_plugin(hooks, home),
-            remove=args.remove,
-            dry_run=dry,
+        pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or (home / ".pi" / "agent"))
+        results.append(
+            sync_generated_file(
+                harness="pi",
+                target_path=pi_dir / "extensions" / "hooks-registry.ts",
+                content=render_pi_extension(hooks, home),
+                remove=args.remove,
+                dry_run=dry,
+            )
         )
-    )
+
+        xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
+        results.append(
+            sync_generated_file(
+                harness="opencode",
+                target_path=xdg_cfg / "opencode" / "plugin" / "hooks-registry.js",
+                content=render_opencode_plugin(hooks, home),
+                remove=args.remove,
+                dry_run=dry,
+            )
+        )
 
     if not dry:
         save_managed_state(home, next_state)
