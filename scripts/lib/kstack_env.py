@@ -63,3 +63,12 @@ def hub_is_writer() -> bool:
     has `plugins: true` (the same flag that makes the hub authoritative for hooks).
     """
     return get("KSTACK_PLUGINS_WRITER", required=False) == "hub"
+
+
+def hub_owns_hooks() -> bool:
+    """True when kstack-hub pushes the agy, pi and opencode hook files (hooks-v2) to this host.
+
+    Opt-in per host, only the literal 1 counts; independent of KSTACK_PLUGINS_WRITER, which covers the
+    claude settings hooks. codex hooks stay local either way.
+    """
+    return get("KSTACK_HUB_OWNS_HOOKS", required=False) == "1"
