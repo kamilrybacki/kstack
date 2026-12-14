@@ -4,11 +4,14 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# hub_owns_helpers reads the flag from the env AND the kstack env file; agents-sync.sh
+# calls this script without passing the flag, so the env alone would miss it.
+. "$here/../scripts/lib/host-tools.sh"
 bin_dir="$HOME/.local/bin"
 mkdir -p "$bin_dir"
 # A host the hub ships these three to (KSTACK_HUB_OWNS_HELPERS=1) must not get
 # symlinks there: the receiver refuses to write through a symlinked target.
-if [ "${KSTACK_HUB_OWNS_HELPERS:-}" != "1" ]; then
+if ! hub_owns_helpers; then
   ln -sfn "$here/splicedock-headers" "$bin_dir/splicedock-headers"
   ln -sfn "$here/splicedock-token-sync" "$bin_dir/splicedock-token-sync"
   ln -sfn "$here/codex-splicedock" "$bin_dir/codex-splicedock"
