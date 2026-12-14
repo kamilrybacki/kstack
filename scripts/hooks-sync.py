@@ -432,21 +432,27 @@ def main() -> int:
         results.append((c_changed, c_msg))
         next_state["claude"] = c_cmds
 
-    x_changed, x_msg, x_cmds = sync_claude_or_codex(
-        harness="codex",
-        target_path=home / ".codex" / "hooks.json",
-        hooks=hooks,
-        previously_managed_cmds=set(prev_state.get("codex", [])),
-        home=home,
-        timeout_multiplier=1000,
-        remove=args.remove,
-        dry_run=dry,
-    )
-    results.append((x_changed, x_msg))
-    next_state["codex"] = x_cmds
+    if kstack_env.hub_is_writer():
+        # The hub renders codex hooks like claude's, but fail-open entries carry a ` || :` suffix this script
+        # does not write, so the two writers would keep rewriting each other's entries.
+        results.append((False, "codex: hub is the writer, hooks.json left to kstack-apply"))
+        next_state["codex"] = prev_state.get("codex", [])
+    else:
+        x_changed, x_msg, x_cmds = sync_claude_or_codex(
+            harness="codex",
+            target_path=home / ".codex" / "hooks.json",
+            hooks=hooks,
+            previously_managed_cmds=set(prev_state.get("codex", [])),
+            home=home,
+            timeout_multiplier=1000,
+            remove=args.remove,
+            dry_run=dry,
+        )
+        results.append((x_changed, x_msg))
+        next_state["codex"] = x_cmds
 
     if kstack_env.hub_owns_hooks():
-        # kstack-apply writes the agy, pi and opencode hook files (hooks-v2); claude and codex are not covered.
+        # kstack-apply writes the agy, pi and opencode hook files (hooks-v2); claude and codex follow KSTACK_PLUGINS_WRITER=hub above.
         results.append((False, "agy/pi/opencode: hub owns the hooks (KSTACK_HUB_OWNS_HOOKS=1), left to kstack-apply"))
         next_state["agy"] = prev_state.get("agy", [])
     else:

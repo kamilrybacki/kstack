@@ -130,8 +130,10 @@ file.
 - Host opt-in `KSTACK_HUB_OWNS_HOOKS=1` makes `scripts/hooks-sync.py` skip these three
   targets (also for `--check` and `--remove`; the recorded local agy ids are kept).
   Set it on every host whose subscription covers them, otherwise a differing local
-  registry and the hub rewrite each other's output. It does not cover claude
-  (`KSTACK_PLUGINS_WRITER=hub`) or codex, whose hooks stay a local write.
+  registry and the hub rewrite each other's output. It does not cover claude or codex:
+  `KSTACK_PLUGINS_WRITER=hub` makes `scripts/hooks-sync.py` skip both
+  (`~/.claude/settings.json` and `~/.codex/hooks.json`; also for `--check` and `--remove`,
+  and the recorded local ids are kept).
 - POSIX hook commands for these three harnesses use shell quoting and no
   ` || :`; fail-open is handled by the generated code. Windows uses the same
   PowerShell encoded literal-argv rendering as claude and codex.

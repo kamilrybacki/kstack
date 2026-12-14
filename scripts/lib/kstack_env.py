@@ -69,6 +69,6 @@ def hub_owns_hooks() -> bool:
     """True when kstack-hub pushes the agy, pi and opencode hook files (hooks-v2) to this host.
 
     Opt-in per host, only the literal 1 counts; independent of KSTACK_PLUGINS_WRITER, which covers the
-    claude settings hooks. codex hooks stay local either way.
+    claude and codex hooks.
     """
     return get("KSTACK_HUB_OWNS_HOOKS", required=False) == "1"
