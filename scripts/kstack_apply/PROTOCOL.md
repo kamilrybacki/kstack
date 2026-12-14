@@ -115,7 +115,9 @@ file.
   (`1` or `true`), which overwrites it; the previous content is kept by the
   journal before-snapshot and is restored on rollback. An empty desired list
   rewrites an existing file only when it carries the marker and was previously
-  owned.
+  owned. Status does not scan generated files for drift: a local edit is not
+  reported by `plan`/`status` and is overwritten by the next apply that carries
+  hooks for that harness.
 - POSIX hook commands for these three harnesses use shell quoting and no
   ` || :`; fail-open is handled by the generated code. Windows uses the same
   PowerShell encoded literal-argv rendering as claude and codex.

@@ -837,3 +837,52 @@ def test_receiver_rejects_converge_at_a_generation_it_has_not_committed(lab):
         replies[generation] = result.reply
     assert all(reply and reply['ok'] is False for reply in replies.values()), replies
     assert lab.store.get('main-host')['target']['generation'] == committed
+
+
+# --- hooks-v2 / opencode-agents-v1 end to end ---------------------------------------------------
+
+def test_new_harness_hooks_and_agents_converge_to_in_sync(lab):
+    home = lab.add_host('main-host', '10.0.0.10')
+    inventory = json.loads(lab.inventory.read_text())
+    inventory['hosts']['main-host']['harnesses'] = ['claude', 'codex', 'agy', 'pi', 'opencode']
+    lab.inventory.write_text(json.dumps(inventory))
+    lab.store.set_subscription('main-host', ['claude', 'agy', 'pi', 'opencode'])
+    manifest = json.loads(PI_ONLY_MANIFEST)
+    manifest['files'].append({'root': 'opencode/agent', 'pattern': '*.md', 'recursive': False,
+                              'target': '.config/opencode/agent', 'harness': 'opencode'})
+    write(lab.repo / 'hub/bundle.json', json.dumps(manifest).encode())
+    write(lab.repo / 'opencode/agent/helper.md', b'# helper\n')
+    hook = {'id': 'fixture-hook', 'event': 'stop', 'harnesses': ['claude', 'agy', 'pi', 'opencode'],
+            'command': 'true', 'timeout_sec': 5, 'fail_open': True, 'description': 'fixture'}
+    write(lab.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': [hook]}).encode())
+
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    first = results['main-host']
+    assert first['status'] == 'applied', first
+    env = lab.hosts['example@10.0.0.10']['env']
+    config = Path(env['XDG_CONFIG_HOME'])
+    assert (config / 'opencode/agent/helper.md').read_bytes() == b'# helper\n'
+    assert (config / 'opencode/plugin/hooks-registry.js').exists()
+    assert (home / '.pi/agent/extensions/hooks-registry.ts').exists()
+    assert 'fixture-hook' in (home / '.gemini/config/hooks.json').read_text()
+
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    assert results['main-host']['status'] == 'in_sync'
+    assert results['main-host']['generation'] == first['generation']
+
+    pi_file = home / '.pi/agent/extensions/hooks-registry.ts'
+    pi_file.write_text(pi_file.read_text() + '// local edit\n')
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    # Generated hook files are not drift-scanned: a local edit is not detected by status ...
+    assert results['main-host']['status'] == 'in_sync'
+    assert '// local edit' in pi_file.read_text()
+    # ... but the next apply that touches the hooks regenerates the file.
+    hook['command'] = 'false'
+    write(lab.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': [hook]}).encode())
+    proc, results = lab.reconcile()
+    assert proc.returncode == 0, proc.stderr
+    assert results['main-host']['status'] == 'applied'
+    assert '// local edit' not in pi_file.read_text()

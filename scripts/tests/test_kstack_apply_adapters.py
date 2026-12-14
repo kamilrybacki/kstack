@@ -308,3 +308,14 @@ def test_target_windows_compares_agent_dir_case_insensitively(tmp_path):
     assert cfg.target(str(tmp_path / 'cfg/opencode/agent/X.MD')).name == 'X.MD'
     with pytest.raises(ProtocolError):
         cfg.target(str(tmp_path / 'cfg/opencode/agent/sub/x.md'))
+
+
+def test_target_carve_out_under_windows_rules(tmp_path):
+    home = tmp_path / 'h'
+    home.mkdir()
+    cfg = Config({'HOME': str(home), 'KSTACK_HOST_ID': 'h'}, windows=True)
+    agent = cfg.config_home / 'opencode/agent'
+    assert cfg.target(str(agent / 'X.MD')) == agent / 'X.MD'
+    for raw in ('opencode/agent/sub/x.md', 'opencode/agent/x.md.', 'opencode/agent/x:y.md', 'opencode/plugin/x.md'):
+        with pytest.raises(ProtocolError):
+            cfg.target(str(cfg.config_home / raw))
