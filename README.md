@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/kstack.svg" alt="KSTACK" width="640">
+  <img src=".github/assets/kstack.png" alt="KSTACK" width="640">
 </p>
 
 <h1 align="center">One harness for four coding agents</h1>
