@@ -54,7 +54,7 @@ def repo_copy(tmp_path):
     """The parts of the repo the real manifest reads, copied so tests can edit rendered files."""
     repo = tmp_path / 'repo'
     for path in ('hub/bundle.json', 'hub/rendered', 'hooks/registry.json', 'plugins/manifest.json',
-                 'pi/extensions', 'claude-home'):
+                 'pi/extensions', 'claude-home', 'splicedock', 'scripts/lib'):
         src = ROOT / path
         dst = repo / path
         if src.is_dir():

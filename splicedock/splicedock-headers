@@ -24,8 +24,18 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "lib"))
-import kstack_env  # noqa: E402
+# kstack_env sits in the checkout (<repo>/scripts/lib) or, for a hub-shipped copy in
+# ~/.local/bin, in ~/.local/share/kstack/lib. Both are found relative to this file.
+_HERE = Path(__file__).resolve().parent
+for _lib in (_HERE.parent / "scripts" / "lib", _HERE.parent / "share" / "kstack" / "lib"):
+    if (_lib / "kstack_env.py").is_file():
+        sys.path.insert(0, str(_lib))
+        break
+try:
+    import kstack_env  # noqa: E402
+except ImportError:
+    sys.stderr.write("splicedock-headers: kstack_env not found next to this helper (expected scripts/lib or ../share/kstack/lib)\n")
+    sys.exit(1)
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
