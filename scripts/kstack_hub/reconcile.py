@@ -131,10 +131,17 @@ def _error_code(reply):
     return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else 'rejected'
 
 
+def _features(reply):
+    """What the receiver advertised in its preflight; an older receiver advertises nothing."""
+    found = ((reply or {}).get('preflight') or {}).get('features')
+    return [item for item in found if isinstance(item, str)] if isinstance(found, list) else []
+
+
 def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     profile = profile_for(host_id, entry, harnesses)
     pre = _preflight(ctx, store, host_id, entry, profile)
-    rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at'], plugins=plugins).summary
+    features = _features(pre)
+    rendered = build_bundle(ctx['repo'], profile, 1, ctx['issued_at'], plugins=plugins, features=features).summary
     digest, fingerprint = rendered['digest'], rendered['fingerprint']
     identity = rendered['identity']
     state = store.get(host_id)
@@ -168,7 +175,7 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
         store.record_drift(host_id, drift)
     generation = store.allocate(host_id, digest, ctx['source_sha'], 'apply', ctx['issued_at'],
                                 minimum=pre['generation'], identity=identity)
-    bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'], plugins=plugins)
+    bundle = build_bundle(ctx['repo'], profile, generation, ctx['issued_at'], plugins=plugins, features=features)
     # A bundle that carries plugin steps gets the longer timeout; the status calls keep the short one.
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
                   timeout=plugin_timeout(ctx) if plugins else ctx['timeout'])
@@ -225,7 +232,8 @@ def _converge_plugins(ctx, host_id, entry, profile, pre, applied, rendered, plug
     backoff = ctx.get('plugins_backoff', DEFAULT_PLUGINS_BACKOFF)
     if _attempt_blocks(pre.get('plugins_attempt'), identity, blocking, backoff):
         return _with_drift({'status': 'plugins_failed', **base}, [], plugin_drift)
-    bundle = build_bundle(ctx['repo'], profile, applied['generation'], ctx['issued_at'], 'converge', plugins=True)
+    bundle = build_bundle(ctx['repo'], profile, applied['generation'], ctx['issued_at'], 'converge', plugins=True,
+                           features=_features(pre))
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'],
                   timeout=plugin_timeout(ctx))
     verdict = classify(result, host_id, applied['generation'], digest)
@@ -274,6 +282,8 @@ def _offline_outcome(store, host_id, ctx, exc):
 def plan_host(ctx, host_id, entry, harnesses, plugins=False):
     """Ask one host for its plugin/settings plan (read-only `plan` op; nothing is allocated or stored)."""
     profile = profile_for(host_id, entry, harnesses)
+    # A plan is one read-only op with no preflight, so it assumes no receiver features. It covers plugins and
+    # settings, which do not depend on them; agy, pi and opencode hooks and OpenCode agents are not in it.
     bundle = build_bundle(ctx['repo'], profile, 0, ctx['issued_at'], 'plan', plugins=plugins)
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
     if result.reply is None:

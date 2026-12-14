@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 from . import HubError
-from .hooks import render_entries
+from .hooks import UPGRADE_NOTE, render_entries
 from .manifest import collect, exclusive_dirs, load_manifest
 from .tarball import build_tar
 from kstack_apply import protocol
@@ -80,7 +80,23 @@ def _settings_keys(repo, plugins_block, execute, os_name='posix'):
     return keys
 
 
-def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False):
+AGENTS_FEATURE = 'opencode-agents-v1'
+AGENTS_DIR = '.config/opencode/agent/'
+
+
+def _gate_agents(files, features):
+    """Drop OpenCode agent files for a receiver that cannot take them (its target check would refuse the bundle)."""
+    if AGENTS_FEATURE in (features or ()):
+        return files, []
+    kept = [m for m in files if not m.target.startswith(AGENTS_DIR)]
+    if len(kept) == len(files):
+        return files, []
+    return kept, [f'{UPGRADE_NOTE}: {len(files) - len(kept)} opencode agents not sent; the receiver lacks {AGENTS_FEATURE}']
+
+
+def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False, features=None):
+    """Build the signed-bundle input. `features` is what the receiver advertised in its preflight;
+    without a feature the matching content is withheld, so an older receiver never gets a payload it rejects."""
     if op not in OPS:
         raise HubError('op must be apply, status, plan or converge')
     if type(generation) is not int or generation < 0:
@@ -96,10 +112,12 @@ def build_bundle(repo, profile, generation, issued_at, op='apply', plugins=False
         except (OSError, ValueError) as exc:
             raise HubError('cannot read hooks/registry.json') from exc
         entries, notes = render_entries(registry, profile['harnesses'], profile['home'],
-                                        profile.get('kstack_root'), os_name)
+                                        profile.get('kstack_root'), os_name, features)
         _check(validate_entries, entries)
         manifest = load_manifest(repo / 'hub/bundle.json')
         files, symlinks = collect(repo, manifest, profile['harnesses'], os_name)
+        files, gate_notes = _gate_agents(files, features)
+        notes = notes + gate_notes
         tar = build_tar(repo, [m.source for m in files + symlinks])
         _check(protocol.validate_tar, tar, windows=os_name == 'windows')
         managed = {'entries': entries,

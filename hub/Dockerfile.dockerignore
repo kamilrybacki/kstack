@@ -5,6 +5,7 @@
 !hooks/registry.json
 !plugins/manifest.json
 !pi/extensions/
+!opencode/agent/
 !claude-home/
 !package.json
 !package-lock.json

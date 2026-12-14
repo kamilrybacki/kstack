@@ -4,13 +4,16 @@ import shlex
 
 from . import HubError
 from .profile import check_os
-from kstack_apply.merge import EVENTS, SUPPORTED
+from kstack_apply.merge import EVENTS, HOOK_HARNESSES, SUPPORTED
 
 REQUIRED = {'id', 'event', 'harnesses', 'command', 'timeout_sec', 'fail_open'}
 OPTIONAL = {'description', 'matcher'}
 FORBIDDEN = set('$`;|&<>\n\r')
 # The registry names the kstack checkout as $HOME/Code/kstack. A host keeps it elsewhere, or has none.
 CHECKOUT = '$HOME/Code/kstack'
+# A receiver that advertises this feature takes entries for agy, pi and opencode as well.
+HOOKS_FEATURE = 'hooks-v2'
+UPGRADE_NOTE = 'receiver_upgrade_needed'
 
 
 def _argv(command, harness, home, kstack_root=None, os_name='posix'):
@@ -78,10 +81,12 @@ def _check_hook(hook, seen):
     seen.add(hook['id'])
 
 
-def render_entries(registry, harnesses, home, kstack_root=None, os_name='posix'):
+def render_entries(registry, harnesses, home, kstack_root=None, os_name='posix', features=None):
     """Return ({harness: [entry]}, notes) for the profile's harnesses.
 
     Hooks that run from the kstack checkout use `kstack_root`; without it they are left out.
+    `features` is what the receiver advertised. agy, pi and opencode hooks are rendered only for a
+    receiver with `hooks-v2`; an older one gets empty lists, which it accepts, and an upgrade note.
     """
     if not isinstance(registry, dict) or registry.get('version') != 1 or not isinstance(registry.get('hooks'), list):
         raise HubError('registry must be {"version": 1, "hooks": [...]}')
@@ -93,9 +98,12 @@ def render_entries(registry, harnesses, home, kstack_root=None, os_name='posix')
     for harness in harnesses:
         entries[harness] = []
         wanted = [hook for hook in registry['hooks'] if harness in hook['harnesses']]
-        if harness not in SUPPORTED:
+        if harness not in SUPPORTED and not (harness in HOOK_HARNESSES and HOOKS_FEATURE in (features or ())):
             if wanted:
-                notes.append(f'{harness}: {len(wanted)} hook(s) not rendered; kstack-apply has no {harness} adapter yet')
+                if harness in HOOK_HARNESSES:
+                    notes.append(f'{UPGRADE_NOTE}: {len(wanted)} {harness} hook(s) not sent; the receiver lacks {HOOKS_FEATURE}')
+                else:
+                    notes.append(f'{harness}: {len(wanted)} hook(s) not rendered; kstack-apply has no {harness} adapter')
             else:
                 notes.append(f'{harness}: no adapter; rendered as an empty list')
             continue
