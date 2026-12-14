@@ -38,6 +38,15 @@ hub_owns_hooks() {
   [ "$(kstack_conf_get KSTACK_HUB_OWNS_HOOKS)" = 1 ]
 }
 
+# True when kstack-hub ships splicedock-headers, splicedock-token-sync and
+# codex-splicedock into ~/.local/bin (hub/bundle.json). splicedock/install.sh then
+# stops symlinking those three (the receiver refuses a symlinked target and fails
+# the whole apply); splicedock-stdio is still linked. Set KSTACK_HUB_OWNS_HELPERS=1
+# in the env or the kstack env file. Independent of the other KSTACK_HUB_OWNS_* flags.
+hub_owns_helpers() {
+  [ "$(kstack_conf_get KSTACK_HUB_OWNS_HELPERS)" = 1 ]
+}
+
 kstack_host_tools() {
   local node py shim
   node="$(kstack_conf_get KSTACK_NODE_DIR)"

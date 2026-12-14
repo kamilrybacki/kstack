@@ -207,3 +207,61 @@ def test_install_sh_leaves_hub_owned_helpers_alone(tmp_path, owned, linked):
     for name in HELPERS:
         assert (tmp_path / '.local/bin' / name).is_symlink() is linked
     assert (tmp_path / '.local/bin/splicedock-stdio').is_symlink()
+
+
+def _install(tmp_path, *, env_extra=None, conf=None):
+    """Run install.sh the way agents-sync.sh does: plain `bash`, no flag in the env."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('KSTACK_')}
+    env.update(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / 'config'), **(env_extra or {}))
+    if conf is not None:
+        (tmp_path / 'config/kstack').mkdir(parents=True)
+        (tmp_path / 'config/kstack/env').write_text(conf, encoding='utf-8')
+    proc = subprocess.run(['bash', 'splicedock/install.sh'], cwd=ROOT, env=env, capture_output=True, text=True,
+                          encoding='utf-8')
+    assert proc.returncode == 0, proc.stderr
+    return tmp_path / '.local/bin'
+
+
+@MODES
+@pytest.mark.parametrize(('conf', 'linked'), [
+    ('KSTACK_HUB_OWNS_HELPERS=1\n', False),
+    ('# comment\nKSTACK_HUB_OWNS_HELPERS="1"\r\n', False),
+    ('KSTACK_HUB_OWNS_HELPERS=0\n', True),
+    ('KSTACK_HUB_OWNS_HOOKS=1\n', True),
+    (None, True),
+])
+def test_install_sh_reads_the_flag_from_the_kstack_env_file(tmp_path, conf, linked):
+    bin_dir = _install(tmp_path, conf=conf)
+    for name in HELPERS:
+        assert (bin_dir / name).is_symlink() is linked
+    assert (bin_dir / 'splicedock-stdio').is_symlink()
+
+
+@MODES
+def test_install_sh_finds_host_tools_from_any_cwd(tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('KSTACK_')}
+    env.update(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / 'config'))
+    (tmp_path / 'config/kstack').mkdir(parents=True)
+    (tmp_path / 'config/kstack/env').write_text('KSTACK_HUB_OWNS_HELPERS=1\n', encoding='utf-8')
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    proc = subprocess.run(['bash', str(ROOT / 'splicedock/install.sh')], cwd=elsewhere, env=env, capture_output=True,
+                          text=True, encoding='utf-8')
+    assert proc.returncode == 0, proc.stderr
+    assert not any((tmp_path / '.local/bin' / n).is_symlink() for n in HELPERS)
+
+
+@MODES
+@pytest.mark.parametrize(('env', 'expected'), [({}, False), ({'KSTACK_HUB_OWNS_HELPERS': '1'}, True),
+                                               ({'KSTACK_HUB_OWNS_HELPERS': 'yes'}, False),
+                                               ({'KSTACK_HUB_OWNS_HOOKS': '1'}, False)])
+def test_hub_owns_helpers_shell_helper(tmp_path, env, expected):
+    full = {k: v for k, v in os.environ.items() if not k.startswith('KSTACK_')}
+    full.update(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / 'config'), **env)
+    proc = subprocess.run(['bash', '-c', '. scripts/lib/host-tools.sh; hub_owns_helpers'], cwd=ROOT, env=full,
+                          capture_output=True, text=True)
+    assert (proc.returncode == 0) is expected
+
+
+def test_env_example_documents_the_helpers_flag():
+    assert '#KSTACK_HUB_OWNS_HELPERS=1' in (ROOT / 'config/kstack.env.example').read_text(encoding='utf-8')
