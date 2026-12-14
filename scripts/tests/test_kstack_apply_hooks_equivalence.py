@@ -7,7 +7,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'scripts/tests'))
 
+import posix_marks  # noqa: E402
 from kstack_apply import adapters, generated  # noqa: E402
 from kstack_hub.hooks import render_entries  # noqa: E402
 
@@ -55,10 +57,12 @@ def check(tmp_path: Path, registry: dict) -> None:
     assert ids == [e['id'] for e in entries['agy']]
 
 
+@posix_marks.LOCAL_SYNC
 def test_repository_registry_matches_local_sync(tmp_path):
     check(tmp_path, json.loads(REGISTRY_PATH.read_text(encoding='utf-8')))
 
 
+@posix_marks.LOCAL_SYNC
 def test_grouped_flat_and_matcher_hooks_match_local_sync(tmp_path):
     registry = json.loads(REGISTRY_PATH.read_text(encoding='utf-8'))
     registry['hooks'] = registry['hooks'] + EXTRA_HOOKS

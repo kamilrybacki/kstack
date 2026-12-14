@@ -1,5 +1,6 @@
 """agy / pi / opencode hook adapters and the opencode agent carve-out of kstack-apply."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -22,6 +23,16 @@ def entry(identity='hook-one', program='tool', args=None, **options):
 
 def managed(harness, *entries, files=None):
     return {'files': files or [], 'symlinks': [], 'entries': {harness: list(entries)}}
+
+
+def read(path):
+    """UTF-8 text, never the locale codec (cp1252 on Windows mangles the generated files' em-dash)."""
+    return path.read_text(encoding='utf-8')
+
+
+def write(path, text):
+    """Exact bytes: write_text would turn each LF into CRLF on Windows."""
+    path.write_bytes(text.encode('utf-8'))
 
 
 def backups(client):
@@ -102,23 +113,23 @@ def test_hook_list_windows_command_is_encoded_and_json_safe():
 def test_agy_apply_merges_without_touching_user_entries(client):
     path = client.home / '.gemini/config/hooks.json'
     path.parent.mkdir(parents=True)
-    path.write_text('{\n  "user":   {"Stop": []}\n}\n')
+    write(path, '{\n  "user":   {"Stop": []}\n}\n')
     proc, result = client(managed=managed('agy', entry('hook-one')), bundle=archive([]))
     assert proc.returncode == 0, result
-    text = path.read_text()
+    text = read(path)
     assert '"user":   {"Stop": []}' in text and 'hook-one' in json.loads(text)
     proc, result = client(managed=managed('agy', entry('hook-one')), bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
-    assert path.read_text() == text
+    assert read(path) == text
     proc, result = client(managed=managed('agy'), bundle=archive([]), generation=3)
     assert proc.returncode == 0, result
-    assert json.loads(path.read_text()) == {'user': {'Stop': []}}
+    assert json.loads(read(path)) == {'user': {'Stop': []}}
 
 
 def test_agy_creates_missing_file(client):
     proc, result = client(managed=managed('agy', entry('hook-one')), bundle=archive([]))
     assert proc.returncode == 0, result
-    assert 'hook-one' in json.loads((client.home / '.gemini/config/hooks.json').read_text())
+    assert 'hook-one' in json.loads(read(client.home / '.gemini/config/hooks.json'))
 
 
 def test_agy_rollback_restores_previous_hooks(client):
@@ -126,13 +137,13 @@ def test_agy_rollback_restores_previous_hooks(client):
     first = managed('agy', entry('hook-one'))
     proc, result = client(managed=first, bundle=archive([]))
     assert proc.returncode == 0, result
-    before = path.read_text()
+    before = read(path)
     proc, result = client(managed=managed('agy', entry('hook-two')), bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
-    assert set(json.loads(path.read_text())) == {'hook-two'}
+    assert set(json.loads(read(path))) == {'hook-two'}
     proc, result = client('rollback', managed=first, bundle=archive([]), generation=3)
     assert proc.returncode == 0, result
-    assert path.read_text() == before
+    assert read(path) == before
 
 
 # ---------------------------------------------------------------- integration: pi / opencode
@@ -151,32 +162,33 @@ def test_generated_file_is_written_and_idempotent(client, harness, relative, ren
     desired = managed(harness, entry('hook-one', args=['a']))
     proc, result = client(managed=desired, bundle=archive([]))
     assert proc.returncode == 0, result
-    expected = render([{'id': 'hook-one', 'event': 'stop', 'command': 'tool a', 'timeoutMs': 3000}])
-    assert path.read_text() == expected
+    # The receiver wraps commands in an encoded PowerShell invocation on Windows; ask it for the expected value.
+    expected = render(adapters.generated_hooks([entry('hook-one', args=['a'])], windows=os.name == 'nt'))
+    assert read(path) == expected
     proc, result = client(managed=desired, bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
-    assert path.read_text() == expected
+    assert read(path) == expected
 
 
 @pytest.mark.parametrize('harness, relative, render', HARNESS_FILES)
 def test_generated_file_refuses_to_overwrite_foreign_file(client, harness, relative, render):
     path = live_path(client, harness, relative)
     path.parent.mkdir(parents=True)
-    path.write_text('// hand written\n')
+    write(path, '// hand written\n')
     proc, result = client(managed=managed(harness, entry('hook-one')), bundle=archive([]))
     assert proc.returncode != 0 and not result['ok']
-    assert path.read_text() == '// hand written\n'
+    assert read(path) == '// hand written\n'
 
 
 @pytest.mark.parametrize('harness, relative, render', HARNESS_FILES)
 def test_generated_file_adoption_keeps_a_backup(client, harness, relative, render):
     path = live_path(client, harness, relative)
     path.parent.mkdir(parents=True)
-    path.write_text('// hand written\n')
+    write(path, '// hand written\n')
     proc, result = client(managed=managed(harness, entry('hook-one')), bundle=archive([]),
                           extra_env={'KSTACK_APPLY_ADOPT_GENERATED': '1'})
     assert proc.returncode == 0, result
-    assert generated.is_generated(path.read_text())
+    assert generated.is_generated(read(path))
     assert b'// hand written\n' in backups(client)
 
 
@@ -187,10 +199,10 @@ def test_empty_entries_leave_foreign_file_and_missing_file_alone(client, harness
     assert proc.returncode == 0, result
     assert not path.exists()
     path.parent.mkdir(parents=True)
-    path.write_text('// hand written\n')
+    write(path, '// hand written\n')
     proc, result = client(managed=managed(harness), bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
-    assert path.read_text() == '// hand written\n'
+    assert read(path) == '// hand written\n'
 
 
 @pytest.mark.parametrize('harness, relative, render', HARNESS_FILES)
@@ -200,7 +212,7 @@ def test_removing_all_entries_empties_the_generated_hook_list(client, harness, r
     assert proc.returncode == 0, result
     proc, result = client(managed=managed(harness), bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
-    assert path.read_text() == render([])
+    assert read(path) == render([])
 
 
 @pytest.mark.parametrize('harness, relative, render', HARNESS_FILES)
@@ -210,15 +222,15 @@ def test_generated_file_rollback_restores_previous_content(client, harness, rela
     first = managed(harness, entry('hook-one'))
     proc, result = client(managed=first, bundle=archive([]))
     assert proc.returncode == 0, result
-    before = path.read_text()
+    before = read(path)
     proc, result = client(managed=managed(harness, entry('hook-two')), bundle=archive([]), generation=2)
     assert proc.returncode == 0, result
-    assert path.read_text() != before
+    assert read(path) != before
     if drift:
-        path.write_text(path.read_text() + '// local edit\n')
+        write(path, read(path) + '// local edit\n')
     proc, result = client('rollback', managed=first, bundle=archive([]), generation=3)
     assert proc.returncode == 0, result
-    assert path.read_text() == before
+    assert read(path) == before
 
 
 @posix_marks.SYMLINKS
@@ -227,11 +239,11 @@ def test_generated_file_refuses_symlink(client, harness, relative, render):
     path = live_path(client, harness, relative)
     path.parent.mkdir(parents=True)
     outside = client.tmp / 'outside'
-    outside.write_text('x')
+    write(outside, 'x')
     path.symlink_to(outside)
     proc, result = client(managed=managed(harness, entry('hook-one')), bundle=archive([]))
     assert proc.returncode != 0
-    assert outside.read_text() == 'x'
+    assert read(outside) == 'x'
 
 
 def test_all_harnesses_in_one_apply(client):
