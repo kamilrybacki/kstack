@@ -15,10 +15,10 @@ so `git log -- packages/use-jev` and `git blame` still work.
 | `claude-home/` | Files copied into `~/.claude`: global rules, settings fragment, hook scripts, per-host overrides. |
 | `hooks/` | `registry.json`: one list of hooks, synced into Claude Code, Codex, Pi and opencode by `scripts/hooks-sync.py`. `systemd/` re-syncs it when the file changes. |
 | `jev/` | `jev-bridge` (formerly `jev-gate`): Jev auto-route, conditional instruction fragments, budget and sensitivity routing. |
-| `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. `skills/` holds skill sources (e.g. `herdr-orchestrator`); they are uploaded to the hub by hand, nothing here publishes them. |
+| `splicedock/` | Client side of the Splicedock MCP hub: header helper, token sync, Codex wrapper. `skills/` holds skill sources (`herdr-orchestrator`, and `herdr-start-work` / `herdr-delegate` for handing work to it); they are uploaded to the hub by hand, nothing here publishes them. |
 | `plugins/` | Hub-authoritative plugin manifest (`manifest.json`) and its capture script. |
 | `opencode/`, `pi/`, `opencode.json` | Config for opencode and Pi. |
-| `packages/herdr-work/` | `work`: stateless JSON CLI (`snapshot`, `dispatch`, `delegate`, `limits`) behind the herdr orchestrator agent. TypeScript. |
+| `packages/herdr-work/` | `work`: stateless JSON CLI (`snapshot`, `dispatch`, `handoff`, `delegate`, `limits`) behind the herdr orchestrator agent. TypeScript. |
 | `herdr/` | herdr-core templates and config, plus `agent-trust`: pre-accepts Claude Code / Codex folder trust so spawned agents never stop on the trust dialog. Run at every agent launch and every 2 min by a user timer. |
 | `packages/herdr-handoff/` | Thread handoff between harnesses over herdr; CLI, hooks and MCP server. TypeScript. |
 | `packages/use-jev/` | MCP server that turns Jev typed decisions into routing (model, host, context, sensitivity). Python, runs in-cluster. |

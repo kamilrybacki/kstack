@@ -87,6 +87,9 @@ export interface HcPort {
   rm?(address: string): Promise<void>;
   /** Spaces from the herdr-app doc. */
   appSpaces(): Promise<AppSpace[]>;
-  /** Pin a terminal as a tab in the space `spaceId` (herdr-app doc + labels). Returns the `where` label. */
-  attachToSpace(a: { address: string; spaceId: string; tabName: string }): Promise<string>;
+  /**
+   * Pin a terminal as a tab in the space `spaceId` (herdr-app doc + labels). Returns the `where` label.
+   * The orchestrator space is refused unless `allowOrchestrator` (only `work handoff` sets it).
+   */
+  attachToSpace(a: { address: string; spaceId: string; tabName: string; allowOrchestrator?: boolean }): Promise<string>;
 }
