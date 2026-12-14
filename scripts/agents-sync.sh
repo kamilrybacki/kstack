@@ -20,37 +20,42 @@ bash splicedock/install.sh
 # Local agents → their live global paths.
 # KSTACK_HUB_OWNS_INSTRUCTIONS=1: kstack-hub broadcasts CLAUDE.md / AGENTS.md
 # (hub/bundle.json), so the three `--features rules` steps below are skipped.
+# KSTACK_HUB_OWNS_MCP=1: the hub receiver (managed.mcp) writes the MCP server
+# config of all four harnesses, so every mcp_generate below and the legacy
+# `mcp remove` cleanup are skipped.
 # rules: claudecode supports global; codexcli does not, so it needs -o ~/.codex.
 # mcp:   both support global (-g); rulesync REPLACES the MCP server set but keeps
 #        all other settings (model/auth in config.toml, projects/history in
 #        ~/.claude.json). Rendered per host from a staged copy (lib/stage-mcp.sh);
 #        no secret is ever written — the token stays in ~/.config/splicedock/token.
 hub_owns_instructions || "$RS" generate -g --targets claudecode --features rules
-mcp_generate claudecode
+hub_owns_mcp || mcp_generate claudecode
 hub_owns_instructions || "$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")"
-mcp_generate codexcli
+hub_owns_mcp || mcp_generate codexcli
 # OpenCode and Antigravity CLI (agy): MCP only (their rules come from elsewhere).
 # rulesync writes the `mcp` key of ~/.config/opencode/opencode.jsonc (other keys
 # are kept) and mcpServers of ~/.gemini/config/mcp_config.json. OpenCode reads
 # the token through {file:...}; agy has no header support and goes through the
 # splicedock-stdio bridge. KSTACK_SPLICEDOCK_PROFILE_AGY narrows agy's profile.
 if command -v opencode >/dev/null || [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ]; then
-  mcp_generate opencode
+  hub_owns_mcp || mcp_generate opencode
 fi
 if command -v agy >/dev/null || [ -d "$HOME/.gemini" ]; then
   mkdir -p "$HOME/.gemini/config"
-  mcp_generate antigravity-cli
+  hub_owns_mcp || mcp_generate antigravity-cli
 fi
 # rulesync replaces the MCP server set, so retired names (cellarette,
 # cellarette-operator, splicedock-operator) are already gone after mcp_generate; this stays as a
 # belt-and-braces cleanup and is a no-op when they are absent.
-if command -v claude >/dev/null; then
-  for s in cellarette cellarette-operator splicedock-operator; do
-    claude mcp remove -s user "$s" >/dev/null 2>&1 && echo "claude: removed legacy MCP server $s"
-  done
-fi
-if command -v codex >/dev/null; then
-  codex mcp remove cellarette >/dev/null 2>&1 && echo "codex: removed legacy MCP server cellarette"
+if ! hub_owns_mcp; then
+  if command -v claude >/dev/null; then
+    for s in cellarette cellarette-operator splicedock-operator; do
+      claude mcp remove -s user "$s" >/dev/null 2>&1 && echo "claude: removed legacy MCP server $s"
+    done
+  fi
+  if command -v codex >/dev/null; then
+    codex mcp remove cellarette >/dev/null 2>&1 && echo "codex: removed legacy MCP server cellarette"
+  fi
 fi
 # Pi: rules only (rulesync's pi target has no MCP; Pi has no MCP client) plus our
 # extensions. models.json/auth.json hold the LiteLLM key and stay host-local.

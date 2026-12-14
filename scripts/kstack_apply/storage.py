@@ -466,6 +466,8 @@ class Transaction:
             else:
                 after = {'kind': 'file', 'digest': hashlib.sha256(operation['content']).hexdigest(), 'mode': operation.get('mode', 0o600)}
             saved = {'path': str(operation['path']), 'action': operation['action'], 'before': before, 'after': after}
+            if operation['action'] == 'mcp_merge':
+                saved['mcp'] = operation['mcp']
             if 'intermediate_content' in operation:
                 saved['intermediate'] = {'kind': 'file', 'digest': hashlib.sha256(operation['intermediate_content']).hexdigest(), 'mode': 0o600}
             self.record['ops'].append(saved)
@@ -488,6 +490,9 @@ class Transaction:
                     make_dir(path, operation['mode'])
                 elif operation['action'] == 'symlink':
                     replace_symlink(path, operation['target'])
+                elif operation['action'] == 'mcp_merge':
+                    from . import mcp_apply  # lazy: mcp_apply imports this module
+                    mcp_apply.apply_op(operation)
                 else:
                     atomic_write(path, operation['content'], mode=operation.get('mode', 0o600))
             set_pointer(self.state / 'current', self.record['digest'], windows=self.windows)
@@ -574,11 +579,17 @@ def undo_record(state, record, *, windows=None):
             candidate = Path(state) / backup
             if safefs.is_symlink(candidate) or any(safefs.is_symlink(parent) for parent in candidate.parents):
                 raise ProtocolError('symlinked recovery backup')
+        if operation.get('action') == 'mcp_merge':
+            continue  # a live shared file: restored by re-merging the owned names, never by fingerprint
         before = before_fingerprint(operation['before'], state)
         current = fingerprint(operation['path'], allow_dir=operation.get('action') in ('rmdir', 'mkdir'))
         if not any(same(current, known, windows=windows) for known in (before, operation['after'], operation.get('intermediate'))):
             raise ProtocolError('recover conflict: target changed since transaction')
     for operation in reversed(record['ops']):
+        if operation.get('action') == 'mcp_merge':
+            from . import mcp_apply
+            mcp_apply.undo(state, operation)
+            continue
         restore(operation['path'], operation['before'], state, operation.get('action'))
     set_pointer(Path(state) / 'current', record['before_current'], windows=windows)
     high = max(generation(state), record['generation'])

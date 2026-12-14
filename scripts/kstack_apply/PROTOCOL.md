@@ -570,9 +570,73 @@ repos, versions and SHAs only, never an install path).
   rulesync-rendered `.claude/CLAUDE.md`, `.codex/AGENTS.md` and `.pi/agent/AGENTS.md` as plain
   `file` mappings per subscribed harness; a v1 receiver applies them unchanged. Host opt-in
   `KSTACK_HUB_OWNS_INSTRUCTIONS=1` makes `agents-sync.sh` / `agents-check.sh` skip their three
-  rules steps. MCP config stays local until a receiver adapter exists (Phase 2b-2).
+  rules steps. MCP config is the next bullet (Phase 2b-2).
+
+- **MCP server config** (Phase 2b-2, `managed.mcp`, capability `mcp-v1`): see the section below.
+  Host opt-in `KSTACK_HUB_OWNS_MCP=1` makes `agents-sync.sh` / `agents-check.sh` skip their local
+  MCP generation.
 
 Never touched: plugin option values, plugin data directories, auth files, `.claude.json`.
+
+## MCP server config (Phase 2b-2)
+
+`managed.mcp` is an optional object `{harness: [item, ...]}` with the harnesses `claude`, `codex`,
+`opencode` and `agy`. It is a managed block next to `files`, `entries` and `settings`, not a file mapping.
+
+**Targets are fixed in the receiver** and cannot be chosen by a bundle:
+
+| harness | file | owned part | format |
+|---|---|---|---|
+| claude | `~/.claude.json` | `mcpServers` members | JSON |
+| codex | `~/.codex/config.toml` | `[mcp_servers.<name>]` tables | TOML |
+| opencode | `$XDG_CONFIG_HOME/opencode/opencode.jsonc` | `mcp` members | JSONC |
+| agy | `~/.gemini/config/mcp_config.json` | `mcpServers` members | JSON |
+
+`.claude.json` stays a protected path for `files` and exclusive mappings, and file mappings onto the
+codex and agy config files are refused too: only `managed.mcp` writes these.
+
+**Item**: `{"name", "spec", "requires": [...], "optional": [...], "https_only": [...]}`; only `name` and
+`spec` are required. `name` matches `^[A-Za-z0-9_-]{1,64}$` and is unique per harness. Spec values are
+strings, booleans, integers, lists of strings or objects of strings (no floats, no null).
+
+- `${VAR}` may appear only inside string values, and `VAR` must be on the receiver's allowlist:
+  `KSTACK_SPLICEDOCK_MCP_URL`, `KSTACK_SPLICEDOCK_AGY_URL`, `KSTACK_HERDR_MCP_JS`, `KSTACK_HERDR_HC`,
+  `KSTACK_HERDR_APP`, `KSTACK_NODE` (default `node`) and `HOME`. The receiver resolves them from its
+  own environment (and `kstack.env`) at apply time, so hostnames and paths never travel in the bundle.
+- `requires`: when one of these variables is unset the whole server is omitted on that host.
+- `optional`: dotted paths (one or two segments, for example `env.HERDR_MCP_HC`) dropped when a variable
+  they reference is unset.
+- `https_only`: top-level keys dropped when the resolved `spec.url` is not `https://`.
+- Any other unset variable rejects the plan.
+
+**Ownership.** The receiver edits only the members it owns, tracked in the inventory. A desired server
+whose name already exists in the file is adopted: its entry is replaced by the hub's resolved spec and
+becomes owned. A server that leaves the bundle (or whose harness is dropped from `managed.mcp`) is removed;
+members the hub never desired are never touched. The editors are lossless: BOM, CRLF, comments, key order
+and unrelated content are preserved, files are replaced atomically with their mode kept, with a backup
+and an optimistic re-hash before the swap (one re-merge if the file changed underneath, then the apply
+fails). A malformed file, a symlinked config or ancestor, a non-UTF-8 or oversized file, and a TOML file
+with duplicate, inline or dotted `mcp_servers` definitions fail the plan before any write. Rollback and
+recover restore only the owned names, so concurrent edits to other members survive; recovering a first-ever
+apply deletes a created TOML file and leaves an empty container in a created JSON file.
+
+**Drift.** Status reports `mcp_changed` and `mcp_missing` (`harness:name`), re-resolving the committed raw
+specs, so a host whose environment changed reports drift without any bundle change. They count as
+drift for in-sync decisions like any other owned file.
+
+**Capability.** Preflight returns `features: ["mcp-v1"]`. The hub includes `managed.mcp` in `apply`
+and `converge` bundles only for a host that advertises it; for an older receiver (no `features`
+key counts as none) it omits the block and records a non-fatal `receiver_upgrade_needed` note on the
+host outcome, because an older receiver would reject the unknown key and refuse every push. The `status`
+bundle never carries `mcp`, and one flag feeds every bundle of a reconcile so identities stay comparable.
+`kstack-hub plan` has no preflight and builds its bundle without `mcp`.
+The hub filters the lists to the profile's harnesses, so a host subscribed to `pi` only gets no MCP block
+and no `~/.codex/config.toml` is created on a host without codex.
+
+**Security.** A server entry is a program the agents will run (`command`, `args`) or an endpoint they will
+call. A signed bundle can therefore define code that runs under the agents, with the same trust as hook
+commands: the signing key is the boundary. The bundle never carries secrets: tokens are referenced by
+environment variable name (`bearer_token_env_var`), helper command or file reference only.
 
 ## Fixture-only validation
 

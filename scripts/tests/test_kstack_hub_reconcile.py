@@ -886,3 +886,18 @@ def test_new_harness_hooks_and_agents_converge_to_in_sync(lab):
     assert proc.returncode == 0, proc.stderr
     assert results['main-host']['status'] == 'applied'
     assert '// local edit' not in pi_file.read_text()
+
+
+def test_reconcile_applies_managed_mcp_through_the_real_receiver(lab):
+    """The real preflight advertises mcp-v1, so the hub sends managed.mcp and the receiver writes it."""
+    write(lab.repo / '.rulesync' / 'mcp.jsonc',
+          json.dumps({'mcpServers': {'graft': {'command': 'graft', 'args': ['mcp']}}}).encode())
+    home = lab.add_host('main-host', '10.0.0.10')
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'applied', (proc.stdout, proc.stderr)
+    assert 'notes' not in results['main-host']
+    config = json.loads((home / '.claude.json').read_text())
+    assert config['mcpServers']['graft']['command'] == 'graft'
+    # a second run finds the host in sync, with no drift on the MCP file
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync', results

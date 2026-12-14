@@ -12,14 +12,14 @@ rc=0
 . scripts/lib/stage-mcp.sh
 
 hub_owns_instructions || "$RS" generate -g --targets claudecode --features rules --check || rc=1
-mcp_generate claudecode --check || rc=1
+hub_owns_mcp || mcp_generate claudecode --check || rc=1
 hub_owns_instructions || "$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")" --check || rc=1
-mcp_generate codexcli --check || rc=1
+hub_owns_mcp || mcp_generate codexcli --check || rc=1
 if command -v opencode >/dev/null || [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ]; then
-  mcp_generate opencode --check || rc=1
+  hub_owns_mcp || mcp_generate opencode --check || rc=1
 fi
 if command -v agy >/dev/null || [ -d "$HOME/.gemini" ]; then
-  mcp_generate antigravity-cli --check || rc=1
+  hub_owns_mcp || mcp_generate antigravity-cli --check || rc=1
 fi
 python3 scripts/claude-home.py check || rc=1
 PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"

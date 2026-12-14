@@ -190,10 +190,11 @@ def test_manifest_maps_each_instruction_file_as_a_plain_file_entry():
         assert not entry.get('recursive', False)
 
 
-def test_todo_text_says_instructions_are_done_and_mcp_config_is_next():
+def test_todo_text_says_instructions_and_mcp_config_are_done():
     manifest = json.loads((ROOT / 'hub/bundle.json').read_text(encoding='utf-8'))
     todo = ' '.join(manifest.get('todo', []))
-    assert 'Phase 2b-2' in todo and 'MCP' in todo
+    assert 'Phase 2b-2' in todo and 'MCP' in todo and 'managed.mcp' in todo
+    assert 'keys-mode merge' not in todo
     assert 'it needs a Node build step on the hub' not in todo
 
 
@@ -395,10 +396,3 @@ def test_every_rules_generate_is_guarded_by_the_flag(script, expected):
     assert len(lines) == expected
     for line in lines:
         assert line.startswith('hub_owns_instructions || '), line
-
-
-def test_mcp_generation_is_not_guarded():
-    for script in ('agents-sync.sh', 'agents-check.sh'):
-        for line in (ROOT / 'scripts' / script).read_text().splitlines():
-            if line.strip().startswith('mcp_generate'):
-                assert 'hub_owns_instructions' not in line, line
