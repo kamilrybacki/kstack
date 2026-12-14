@@ -33,3 +33,7 @@ RENAME_EXCHANGE = pytest.mark.skipif(
 TAR_LINKS = pytest.mark.skipif(
     IS_WINDOWS,
     reason='Windows receivers refuse tar links, so extracting them safely is POSIX-only')
+LOCAL_SYNC = pytest.mark.skipif(
+    IS_WINDOWS,
+    reason='compares the receiver with scripts/hooks-sync.py, the POSIX local writer (POSIX command quoting, $HOME '
+           'expansion); the Windows receiver encodes commands for PowerShell and is covered by test_kstack_apply_adapters.py')

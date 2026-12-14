@@ -17,7 +17,8 @@ import time
 
 from . import fsretry, safefs, storage
 from . import plugins as plugin_sync
-from .merge import SUPPORTED, MARKER, merge_settings, object_update, parse_json, validate_entries
+from .adapters import FEATURES, MERGE_HARNESSES, plan_extra
+from .merge import HOOK_HARNESSES, SUPPORTED, MARKER, merge_settings, object_update, parse_json, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -90,6 +91,8 @@ class Config:
             self.backup_keep = max(1, int(get('KSTACK_BACKUP_KEEP', DEFAULT_BACKUP_KEEP)))
         except ValueError:
             self.backup_keep = DEFAULT_BACKUP_KEEP
+        # Adopting a pi/opencode hooks file kstack did not write (the old file is backed up) is a local decision.
+        self.adopt = (get('KSTACK_APPLY_ADOPT_GENERATED') or '').lower() in ('1', 'true')
         self.paths = {'claude': self.home / '.claude/settings.json', 'codex': self.home / '.codex/hooks.json',
                       'agy': self.home / '.gemini/config/hooks.json', 'pi': self.home / '.pi/agent/extensions/hooks-registry.ts',
                       'opencode': self.config_home / 'opencode/plugin/hooks-registry.js'}
@@ -97,7 +100,8 @@ class Config:
     def preflight(self):
         return {'os': os.name, 'python': sys.version.split()[0], 'home': str(self.home),
                 'paths': {key: str(path) for key, path in self.paths.items()},
-                'found': {key: path.exists() for key, path in self.paths.items()}}
+                'found': {key: path.exists() for key, path in self.paths.items()},
+                'features': list(FEATURES)}
 
     def target(self, raw):
         if not isinstance(raw, str) or not raw or '\x00' in raw or '..' in Path(raw).parts:
@@ -107,7 +111,7 @@ class Config:
             for part in Path(raw).parts:
                 if part and part != anchor:
                     safe_name(part, windows=True)
-        path = Path(os.path.abspath(self.home / raw))
+        path = Path(os.path.abspath(self.opencode_agent_remap(raw) or self.home / raw))
         roots = (self.home, self.config_home, self.state_home)
         if not any(path != root and root in path.parents for root in roots):
             raise ProtocolError('target outside configured roots')
@@ -116,8 +120,8 @@ class Config:
         if any(path == value or path in value.parents for value in self.paths.values()):
             raise ProtocolError('target overlaps harness settings')
         opencode = self.config_home / 'opencode'
-        if path == opencode or opencode in path.parents:
-            raise ProtocolError('opencode changes are not supported')
+        if (path == opencode or opencode in path.parents) and not self.opencode_agent(path):
+            raise ProtocolError('opencode changes are not supported (except agent/*.md)')
         for protected in map(self.home.joinpath, PROTECTED_HOME_PATHS):
             if path == protected or protected in path.parents:
                 raise ProtocolError('target is a protected credential, session or trust path')
@@ -125,6 +129,21 @@ class Config:
             raise ProtocolError('target is inside .claude/skills, which splicedock owns')
         no_symlink_ancestors(path)
         return path
+
+    def opencode_agent(self, path):
+        """True for a markdown file directly inside the opencode agent directory, the only opencode target allowed."""
+        key = path_key(self.windows)
+        agent = self.config_home / 'opencode/agent'
+        return key(str(path.parent)) == key(str(agent)) and bool(path.stem) and path.suffix.lower() == '.md'
+
+    def opencode_agent_remap(self, raw):
+        """A relative `.config/opencode/agent/<name>` follows XDG_CONFIG_HOME when that is not ~/.config."""
+        parts = Path(raw).parts
+        if Path(raw).is_absolute() or parts[:3] != ('.config', 'opencode', 'agent') or len(parts) != 4:
+            return None
+        if self.config_home == self.home / '.config':
+            return None
+        return self.config_home / 'opencode/agent' / parts[3]
 
     def in_skills(self, path):
         skills = self.home / SKILLS_DIR
@@ -163,14 +182,14 @@ def inventory(cfg):
     for raw in value['exclusive']:
         cfg.target(raw)
     if not isinstance(value.get('entries'), dict) or any(
-            key not in SUPPORTED or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
+            key not in HOOK_HARNESSES or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
             for key, commands in value['entries'].items()):
         raise ProtocolError('invalid hook inventory')
     return value
 
 
 def legacy_commands(cfg):
-    result = {key: set() for key in SUPPORTED}
+    result = {key: set() for key in MERGE_HARNESSES}
     for root in {cfg.home / '.local/state', cfg.state_home}:
         path = root / MARKER / 'managed.json'
         no_symlink_ancestors(path)
@@ -180,7 +199,7 @@ def legacy_commands(cfg):
         if not isinstance(value, dict):
             raise ProtocolError('invalid legacy managed state')
         # These are command lists, NOT file inventories. Never infer file ownership.
-        for key in SUPPORTED:
+        for key in MERGE_HARNESSES:
             commands = value.get(key, [])
             if not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands):
                 raise ProtocolError('invalid legacy command list')
@@ -425,6 +444,10 @@ def build_plan(managed, cfg, members, bundle, old):
             merged.append(harness)
         # Report stale commands; replacements remain merges rather than prunes.
         pruned.extend(harness + ':' + item['event'] for item in removed if item['command'] not in next_commands)
+    extra_ops, extra_entries, extra_merged = plan_extra(cfg, desired, old, previous, windows, no_symlink_ancestors)
+    operations.extend(extra_ops)
+    next_inventory['entries'].update(extra_entries)
+    merged.extend(extra_merged)
     return desired, next_inventory, operations, merged, pruned
 
 
@@ -886,7 +909,7 @@ def validate_record(cfg, record):
     if not isinstance(record, dict) or type(record.get('generation')) is not int or not isinstance(record.get('ops'), list):
         raise ProtocolError('invalid recovery journal')
     metadata = {cfg.state / name for name in ('inventory.json', 'active', 'last-good', 'staged')}
-    metadata.update(cfg.paths[key] for key in SUPPORTED)
+    metadata.update(cfg.paths.values())
     for operation in record['ops']:
         if not isinstance(operation, dict) or not isinstance(operation.get('path'), str):
             raise ProtocolError('invalid recovery journal')
@@ -1199,7 +1222,7 @@ def execute(header, bundle, cfg, result):
                 fresh_merge = take_merge(fresh_merges, path, cfg_windows)
                 before = operation['before']
                 if not storage.matches(path, operation['after'], allow_dir=operation.get('action') in ('rmdir', 'mkdir')):
-                    if path in (cfg.paths[key] for key in SUPPORTED):
+                    if path in (cfg.paths[key] for key in MERGE_HARNESSES):
                         if fresh_merge is not None:
                             operations.append(fresh_merge)
                         continue

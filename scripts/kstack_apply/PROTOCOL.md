@@ -65,7 +65,11 @@ three HOME/XDG directories and remove SSH and KSTACK environment overrides.
 Managed mappings use `{ "source": "relative/archive/path", "target": "..." }`.
 Targets may be absolute or relative to HOME, and must lie below HOME,
 XDG_CONFIG_HOME or XDG_STATE_HOME. They may not overlap receiver state, harness
-settings, or the OpenCode config directory. Ancestors must be directories rather
+settings, or the OpenCode config directory, with one carve-out: a `*.md` file
+directly inside `$XDG_CONFIG_HOME/opencode/agent/` (the suffix check is case
+insensitive). A relative `.config/opencode/agent/<name>` target is remapped under
+`XDG_CONFIG_HOME` when that differs from `~/.config`; an absolute target is used
+as given. Ancestors must be directories rather
 than symlinks. Existing unowned targets, directories, duplicate targets and
 ancestor/descendant target overlaps are rejected before writes.
 
@@ -90,8 +94,49 @@ Claude timeouts use seconds; Codex timeouts use milliseconds. New entries are
 schema-clean, without management markers. Ownership lives in receiver inventory.
 
 Claude uses `$HOME/.claude/settings.json`; Codex uses `$HOME/.codex/hooks.json`.
-TODO adapter interfaces: agy, pi and OpenCode. Empty lists for these adapters are
-accepted; nonempty requests fail before writes. These configs are not modified.
+
+### Hook adapters for agy, pi and OpenCode (capability `hooks-v2`)
+
+Nonempty lists for `agy`, `pi` and `opencode` are accepted. A receiver acts on one
+of these harnesses only when the bundle names it (a key in `entries`) or the
+receiver already owns ids for it, so a bundle that omits the key never touches the
+file.
+
+- `agy` (`~/.gemini/config/hooks.json`): a lossless merge. Only kstack-owned
+  entries are added, replaced or removed; foreign entries, key order and
+  formatting are kept. Ownership lives in `inventory.entries.agy`, like claude and
+  codex. An empty source file is rendered whole.
+- `pi` (`~/.pi/agent/extensions/hooks-registry.ts`) and `opencode`
+  (`$XDG_CONFIG_HOME/opencode/plugin/hooks-registry.js`): generated files owned
+  whole by kstack, byte-identical to what `scripts/hooks-sync.py` writes (an
+  equivalence test pins this). Ownership is the in-file marker plus the ids in
+  `inventory.entries.<harness>`. A file without the marker is refused and left
+  untouched, unless the receiver runs with `KSTACK_APPLY_ADOPT_GENERATED=1`
+  (`1` or `true`), which overwrites it; the previous content is kept by the
+  journal before-snapshot and is restored on rollback. An empty desired list
+  rewrites an existing file only when it carries the marker and was previously
+  owned. Status does not scan generated files for drift: a local edit is not
+  reported by `plan`/`status` and is overwritten by the next apply that carries
+  hooks for that harness.
+- POSIX hook commands for these three harnesses use shell quoting and no
+  ` || :`; fail-open is handled by the generated code. Windows uses the same
+  PowerShell encoded literal-argv rendering as claude and codex.
+
+### Capability gating
+
+`preflight` carries `features`, a list. This receiver advertises `hooks-v2` and
+`opencode-agents-v1` (existing entries in the list are kept; new ones are
+appended). The hub reads it from a `status` reply and sends:
+
+- nonempty agy, pi and opencode hooks only when `hooks-v2` is present;
+- the OpenCode agent mapping (`opencode/agent/*.md` to
+  `.config/opencode/agent`, mode `file`, additive) only when `opencode-agents-v1`
+  is present.
+
+Otherwise the hub keeps the older behaviour (empty lists, the mapping dropped) and
+records a non-fatal note `receiver_upgrade_needed: ...`. Notes are not part of the
+digest or identity. An old receiver never gets a payload it would reject. `plan`
+issues a single op without a preflight and assumes no features.
 
 ## Safety, adoption and pruning
 
@@ -422,7 +467,7 @@ emits one object and exits nonzero:
 ```
 
 `preflight` includes OS, Python version, injected home, paths and existence flags
-for all harnesses. `subscription` appears when configured. Applied lists describe
+for all harnesses, and `features` (see Capability gating). `subscription` appears when configured. Applied lists describe
 paths or harness/event identities, never file contents, keys or signature output.
 Stable error codes include `invalid_request`, `unsafe_tar`, and `locked`.
 

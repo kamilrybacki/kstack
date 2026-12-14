@@ -39,6 +39,7 @@ COPY --from=render /render/ hub/rendered/
 COPY hooks/registry.json hooks/registry.json
 COPY plugins/manifest.json plugins/manifest.json
 COPY pi/extensions/ pi/extensions/
+COPY opencode/agent/ opencode/agent/
 COPY claude-home/ claude-home/
 
 USER 10001:10001
