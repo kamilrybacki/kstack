@@ -16,7 +16,10 @@ import {
 } from "./orchestrator.js";
 import { PostgresThreadStore } from "./postgres-store.js";
 import { HttpStoreServer } from "./server.js";
-import { SplicedockHookClient } from "./splicedock-client.js";
+import {
+  parseDeadlineMs,
+  SplicedockHookClient,
+} from "./splicedock-client.js";
 import { SqliteThreadStore } from "./sqlite-store.js";
 import { defaultStateDir, type ThreadStoreBackend } from "./store.js";
 import {
@@ -25,6 +28,9 @@ import {
   type HistoryBudget,
   type ProviderKind,
 } from "./types.js";
+
+/** Extra time past the deadline before the process-level safety net exits the hook. */
+const HOOK_KILL_GRACE_MS = 500;
 
 function parseArgs(argv: string[]): {
   positionals: string[];
@@ -77,7 +83,7 @@ Usage:
   herdr-handoff open <threadId> [--provider claude|codex] [--name <terminalName>]
   herdr-handoff resolve <threadId> <handoffId> --as delivered|unsent
   herdr-handoff takeover --to <agent> [--cwd <dir>] [--prompt "<prompt>"] [--open-hc]
-  herdr-handoff hook --provider <agent> --event prompt|stop
+  herdr-handoff hook --provider <agent> --event prompt|stop [--splicedock] [--deadline-ms N]
   herdr-handoff prompt-context --provider <agent> [--cwd <dir>] [--session-id <id>]
   herdr-handoff record-turn --provider <agent> --prompt "<p>" --response "<r>" [--cwd <dir>] [--session-id <id>]
   herdr-handoff hooks-config
@@ -99,6 +105,7 @@ Environment:
   HERDR_HANDOFF_HC           Path to hc binary (default: ~/.local/bin/hc or hc)
   HERDR_HANDOFF_CLAUDE_BIN   Path to claude binary (default: claude)
   HERDR_HANDOFF_CODEX_BIN    Path to codex binary (default: codex)
+  HERDR_HANDOFF_HOOK_DEADLINE_MS  Overall budget of a --splicedock hook run (default: 3500)
 `);
 }
 
@@ -154,6 +161,21 @@ async function main(): Promise<void> {
   if (cmd === "hook" && flags.splicedock) {
     const provider = asProvider(flags.provider);
     const event = flags.event === "stop" ? "stop" : "prompt";
+
+    // One wall-clock budget for the whole invocation, started before stdin is read.
+    const deadlineMs = parseDeadlineMs(
+      flags["deadline-ms"],
+      parseDeadlineMs(process.env.HERDR_HANDOFF_HOOK_DEADLINE_MS),
+    );
+    const deadlineAt = Date.now() + deadlineMs;
+    // Hard safety net: if anything (stalled stdin, blocked event loop work, a stuck socket)
+    // outlives deadline + grace, exit 0 ourselves so the harness never has to kill the hook.
+    const safetyNet = setTimeout(() => {
+      if (provider === "agy") process.stdout.write("{}\n");
+      process.exit(0);
+    }, deadlineMs + HOOK_KILL_GRACE_MS);
+    safetyNet.unref();
+
     let rawStdin = "";
     if (!process.stdin.isTTY) {
       const chunks: Buffer[] = [];
@@ -180,6 +202,7 @@ async function main(): Promise<void> {
 
     try {
       const client = new SplicedockHookClient({
+        deadlineAt,
         url:
           typeof flags["splicedock-url"] === "string"
             ? flags["splicedock-url"]

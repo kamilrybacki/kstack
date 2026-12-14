@@ -6,7 +6,7 @@
       "event": "prompt_submit",
       "harnesses": ["claude", "codex", "agy", "pi", "opencode"],
       "command": "node $HOME/Code/kstack/packages/herdr-handoff/dist/src/cli.js hook --provider {harness} --event prompt --splicedock",
-      "timeout_sec": 5,
+      "timeout_sec": 10,
       "fail_open": true,
       "description": "Inject cross-agent delta handoff from Splicedock when another harness worked on this cwd"
     },
@@ -15,7 +15,7 @@
       "event": "stop",
       "harnesses": ["claude", "codex", "agy", "pi", "opencode"],
       "command": "node $HOME/Code/kstack/packages/herdr-handoff/dist/src/cli.js hook --provider {harness} --event stop --splicedock",
-      "timeout_sec": 5,
+      "timeout_sec": 10,
       "fail_open": true,
       "description": "Push completed turn to Splicedock (shared-postgres) and confirm handoff delivery"
     }
