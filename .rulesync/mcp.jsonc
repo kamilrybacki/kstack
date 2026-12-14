@@ -20,7 +20,9 @@
   //   - fills ${KSTACK_SPLICEDOCK_URL} and rewrites the splicedock line to this
   //     host's URL. Claude Code keeps the headersHelper; Codex (no
   //     headersHelper) gets bearer_token_env_var = SPLICEDOCK_MCP_TOKEN plus
-  //     required = true and startup_timeout_sec = 30.
+  //     required = true and startup_timeout_sec = 30. OpenCode gets headers
+  //     with {file:~/.config/splicedock/token}; Antigravity CLI (no header
+  //     support) gets the splicedock-stdio bridge (stdio -> mcp-remote).
   //   - rewrites the herdr line from KSTACK_HERDR_MCP_JS (path of the host's
   //     herdr-mcp dist/index.js) and optional KSTACK_HERDR_HC / KSTACK_NODE, or
   //     drops it on a host that does not set KSTACK_HERDR_MCP_JS.
