@@ -35,6 +35,21 @@ inlined file (needed for Codex, which cannot `@import`). Filename prefixes
 `rulesync.jsonc` sets `delete: false` so the `~/.claude/rules/` tree (Claude-only
 language rules, installed by `scripts/claude-home.py`) is NEVER pruned by rulesync.
 
+## Hub broadcast (kstack-hub, Phase 2b-1)
+
+kstack-hub can deliver the three instruction files itself. `scripts/render-instructions.sh
+<outdir>` runs rulesync (rules only) into `claude/CLAUDE.md`, `codex/AGENTS.md` and
+`pi/AGENTS.md`; the `hub/Dockerfile` render stage does that at image build time and
+`hub/bundle.json` maps them to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and
+`~/.pi/agent/AGENTS.md` (plain `file` mappings, protocol v1, only for subscribed
+harnesses). The MCP config is NOT in the bundle yet (Phase 2b-2, needs a receiver adapter),
+so `agents:sync` keeps writing it.
+
+Set `KSTACK_HUB_OWNS_INSTRUCTIONS=1` (process env or the kstack env file) on a host the hub
+feeds: `agents:sync` and `agents:check` then skip the three `--features rules` steps and the
+hub is the only writer. Unset (default) is the local fallback; both paths render the same
+bytes, so running both does not fight.
+
 ## Commands
 
 ```bash

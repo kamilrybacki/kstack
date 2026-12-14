@@ -13,6 +13,14 @@ kstack_conf_get() {
   printf '%s' "$val"
 }
 
+# True when kstack-hub broadcasts the agent instruction files (CLAUDE.md,
+# codex/pi AGENTS.md) to this host: set KSTACK_HUB_OWNS_INSTRUCTIONS=1 (env or
+# the kstack env file) and agents:sync / agents:check stop rendering them
+# locally, so the hub receiver is the only writer. Unset = local fallback.
+hub_owns_instructions() {
+  [ "$(kstack_conf_get KSTACK_HUB_OWNS_INSTRUCTIONS)" = 1 ]
+}
+
 kstack_host_tools() {
   local node py shim
   node="$(kstack_conf_get KSTACK_NODE_DIR)"

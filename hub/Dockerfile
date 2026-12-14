@@ -1,6 +1,19 @@
 # kstack-hub reconcile loop. Build from the repo root:
 #   docker build -f hub/Dockerfile .
 # Keys, the inventory and the signing key are mounted at run time, never baked in.
+
+# Stage 1: render the agent instruction files with rulesync (pinned in package-lock.json). Node
+# lives only in this stage; the runtime image below carries just the rendered files.
+FROM node:22.24.0-slim AS render
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY rulesync.jsonc ./
+COPY .rulesync/rules/ .rulesync/rules/
+COPY scripts/render-instructions.sh scripts/render-instructions.sh
+RUN bash scripts/render-instructions.sh /render
+
+# Stage 2: the python runtime.
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -21,6 +34,8 @@ WORKDIR /opt/kstack
 # hub/bundle.json and the hooks registry.
 COPY scripts/ scripts/
 COPY hub/ hub/
+# hub/rendered/ (claude/CLAUDE.md, codex/AGENTS.md, pi/AGENTS.md) comes from the render stage only.
+COPY --from=render /render/ hub/rendered/
 COPY hooks/registry.json hooks/registry.json
 COPY plugins/manifest.json plugins/manifest.json
 COPY pi/extensions/ pi/extensions/

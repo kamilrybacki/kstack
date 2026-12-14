@@ -6,9 +6,16 @@
 !plugins/manifest.json
 !pi/extensions/
 !claude-home/
+!package.json
+!package-lock.json
+!rulesync.jsonc
 scripts/tests/
+# hub/rendered/ is a build artifact: the image takes it from the render stage, never from the host.
+hub/rendered/
 **/__pycache__/
 **/*.pyc
 **/.*
 # The one dotfile the bundle ships (the rtk hook digest); later rules win.
 !claude-home/hooks/.rtk-hook.sha256
+# The render stage reads the rulesync rule sources; .rulesync is a dotdir, so re-include it here.
+!.rulesync/rules/

@@ -15,6 +15,11 @@ on:
       - 'claude-home/**'
       - 'scripts/install-kstack-receiver.ps1'
       - 'scripts/tests/**'
+      - '.rulesync/**'
+      - 'rulesync.jsonc'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/render-instructions.sh'
       - '.github/workflows/kstack-hub.yml'
   pull_request:
     paths:
@@ -27,6 +32,11 @@ on:
       - 'claude-home/**'
       - 'scripts/install-kstack-receiver.ps1'
       - 'scripts/tests/**'
+      - '.rulesync/**'
+      - 'rulesync.jsonc'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/render-instructions.sh'
       - '.github/workflows/kstack-hub.yml'
   workflow_dispatch:
 
@@ -41,19 +51,36 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: pip install pytest
+      # hub/rendered is gitignored build output (the image builds it in its render stage).
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: bash scripts/render-instructions.sh hub/rendered
       - run: python -m pytest -q jev/tests scripts/tests
+      # Windows rendering is unverified, so test-windows reuses this render.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-rendered
+          path: hub/rendered
+          if-no-files-found: error
 
   # Receiver and hub on Windows. The image does not wait for this job: it is
   # a linux/amd64+arm64 container, so a Windows-only failure must not block
   # publishing it. Failures still show as a red check on the PR.
   test-windows:
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: hub-rendered
+          path: hub/rendered
       - run: pip install pytest
       - run: python -m pytest -q scripts/tests
       - name: Installer -WhatIf

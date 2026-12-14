@@ -18,14 +18,16 @@ RS=./node_modules/.bin/rulesync
 bash splicedock/install.sh
 
 # Local agents → their live global paths.
+# KSTACK_HUB_OWNS_INSTRUCTIONS=1: kstack-hub broadcasts CLAUDE.md / AGENTS.md
+# (hub/bundle.json), so the three `--features rules` steps below are skipped.
 # rules: claudecode supports global; codexcli does not, so it needs -o ~/.codex.
 # mcp:   both support global (-g); rulesync REPLACES the MCP server set but keeps
 #        all other settings (model/auth in config.toml, projects/history in
 #        ~/.claude.json). Rendered per host from a staged copy (lib/stage-mcp.sh);
 #        no secret is ever written — the token stays in ~/.config/splicedock/token.
-"$RS" generate -g --targets claudecode --features rules
+hub_owns_instructions || "$RS" generate -g --targets claudecode --features rules
 mcp_generate claudecode
-"$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")"
+hub_owns_instructions || "$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")"
 mcp_generate codexcli
 # OpenCode and Antigravity CLI (agy): MCP only (their rules come from elsewhere).
 # rulesync writes the `mcp` key of ~/.config/opencode/opencode.jsonc (other keys
@@ -55,11 +57,12 @@ fi
 PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 if command -v pi >/dev/null || [ -d "$PI_DIR" ]; then
   mkdir -p "$PI_DIR/extensions"
-  "$RS" generate --targets pi --features rules -o "$(native_path "$PI_DIR")"
+  hub_owns_instructions || "$RS" generate --targets pi --features rules -o "$(native_path "$PI_DIR")"
   for f in pi/extensions/*.ts; do
     [ -f "$f" ] && cp -f "$f" "$PI_DIR/extensions/$(basename "$f")"
   done
-  echo "pi: rules + $(ls pi/extensions/*.ts | wc -l) extension(s) synced to $PI_DIR"
+  if hub_owns_instructions; then pi_what="extension(s)"; else pi_what="rules + extension(s)"; fi
+  echo "pi: $(ls pi/extensions/*.ts | wc -l) $pi_what synced to $PI_DIR"
 fi
 
 # Claude Code home: settings.json merge (plugins unless the hub writes them, env, hooks), hooks, RTK.md,

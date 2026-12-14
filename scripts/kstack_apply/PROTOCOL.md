@@ -521,6 +521,12 @@ repos, versions and SHAs only, never an install path).
   `hooks/registry.json` ships them. A test pins the bundle as a superset of the known
   live commands.
 
+- **Instruction files** (Phase 2b-1, no protocol change): the hub bundle carries the
+  rulesync-rendered `.claude/CLAUDE.md`, `.codex/AGENTS.md` and `.pi/agent/AGENTS.md` as plain
+  `file` mappings per subscribed harness; a v1 receiver applies them unchanged. Host opt-in
+  `KSTACK_HUB_OWNS_INSTRUCTIONS=1` makes `agents-sync.sh` / `agents-check.sh` skip their three
+  rules steps. MCP config stays local until a receiver adapter exists (Phase 2b-2).
+
 Never touched: plugin option values, plugin data directories, auth files, `.claude.json`.
 
 ## Fixture-only validation
