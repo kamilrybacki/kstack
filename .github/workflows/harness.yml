@@ -11,10 +11,32 @@ permissions:
   contents: read
 
 jobs:
-  jev:
+  # hub/rendered is gitignored build output that scripts/tests/conftest.py requires. Render it once on Linux
+  # (rulesync is not run on Windows) and share it with the test jobs below.
+  render:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: bash scripts/render-instructions.sh hub/rendered
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-rendered
+          path: hub/rendered
+          if-no-files-found: error
+
+  jev:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hub-rendered
+          path: hub/rendered
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -39,9 +61,14 @@ jobs:
   # The receiver is only ever tested on POSIX above; this installs it with the real
   # PowerShell 5.1 installer and drives it end to end the way the hub does.
   windows-receiver:
+    needs: render
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hub-rendered
+          path: hub/rendered
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -28,9 +28,11 @@ def _instructions():
 
 
 def _copied():
+    """Host paths the runtime (last) stage copies from the build context; --from copies come from the render stage."""
     paths = set()
-    for word, rest in _instructions():
-        if word == 'COPY':
+    last_from = max(i for i, (word, _) in enumerate(_instructions()) if word == 'FROM')
+    for word, rest in _instructions()[last_from:]:
+        if word == 'COPY' and '--from=' not in rest:
             parts = [p for p in rest.split() if not p.startswith('--')]
             paths.update(p.rstrip('/') for p in parts[:-1])
     return paths

@@ -11,9 +11,9 @@ RS=./node_modules/.bin/rulesync
 rc=0
 . scripts/lib/stage-mcp.sh
 
-"$RS" generate -g --targets claudecode --features rules --check || rc=1
+hub_owns_instructions || "$RS" generate -g --targets claudecode --features rules --check || rc=1
 mcp_generate claudecode --check || rc=1
-"$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")" --check || rc=1
+hub_owns_instructions || "$RS" generate --targets codexcli --features rules -o "$(native_path "$HOME/.codex")" --check || rc=1
 mcp_generate codexcli --check || rc=1
 if command -v opencode >/dev/null || [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/opencode" ]; then
   mcp_generate opencode --check || rc=1
@@ -24,7 +24,7 @@ fi
 python3 scripts/claude-home.py check || rc=1
 PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 if [ -d "$PI_DIR" ]; then
-  "$RS" generate --targets pi --features rules -o "$(native_path "$PI_DIR")" --check || rc=1
+  hub_owns_instructions || "$RS" generate --targets pi --features rules -o "$(native_path "$PI_DIR")" --check || rc=1
   for f in pi/extensions/*.ts; do
     cmp -s "$f" "$PI_DIR/extensions/$(basename "$f")" || { echo "DRIFT  pi extension: $(basename "$f")"; rc=1; }
   done
