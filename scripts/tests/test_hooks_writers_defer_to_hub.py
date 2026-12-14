@@ -52,18 +52,18 @@ def test_hooks_sync_local_writes_claude_settings(home):
     assert len(claude_hooks(home)['Stop']) == 2
 
 
-def test_hooks_sync_hub_writer_skips_claude_but_still_syncs_codex(home):
+def test_hooks_sync_hub_writer_skips_claude_and_codex(home):
     out = hooks_sync(home, 'hub')
     assert claude_hooks(home) == CUSTOM
-    assert len(codex_hooks(home)['Stop']) == 2
-    assert 'claude' in out.stdout and 'hub' in out.stdout
+    assert codex_hooks(home) == CUSTOM
+    assert 'claude' in out.stdout and 'codex' in out.stdout and 'hub' in out.stdout
 
 
-def test_hooks_sync_hub_writer_check_does_not_report_claude_drift(home):
+def test_hooks_sync_hub_writer_check_does_not_report_claude_or_codex_drift(home):
     out = run(ROOT / 'scripts' / 'hooks-sync.py', home, 'hub', '--registry', str(home / 'registry.json'),
-              '--home', str(home / 'home'), '--check', check=False)  # codex still drifts: exit 1
+              '--home', str(home / 'home'), '--check', check=False)
     assert 'claude: would update' not in out.stdout
-    assert 'codex: would update' in out.stdout
+    assert 'codex: would update' not in out.stdout
 
 
 def jev(tmp_path: Path, writer: str | None) -> None:
