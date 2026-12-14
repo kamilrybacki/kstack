@@ -41,6 +41,9 @@ COPY plugins/manifest.json plugins/manifest.json
 COPY pi/extensions/ pi/extensions/
 COPY opencode/agent/ opencode/agent/
 COPY claude-home/ claude-home/
+COPY splicedock/ splicedock/
+# the canonical MCP server list the hub turns into managed.mcp (mcp.py reads it)
+COPY .rulesync/mcp.jsonc .rulesync/mcp.jsonc
 
 USER 10001:10001
 # tini runs as PID 1: it reaps the ssh children reconcile spawns and forwards SIGTERM to serve.
