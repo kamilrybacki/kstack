@@ -18,7 +18,8 @@ import time
 from . import fsretry, safefs, storage
 from . import mcp_apply
 from . import plugins as plugin_sync
-from .adapters import FEATURES, MERGE_HARNESSES, plan_extra
+from .adapters import EXTRA_HARNESSES, FEATURES, MERGE_HARNESSES, plan_extra
+from .adapters import drift as adapters_drift
 from .merge import HOOK_HARNESSES, SUPPORTED, MARKER, merge_settings, object_update, parse_json, validate_entries
 from .protocol import ProtocolError, safe_name, validate_tar, extract_tar
 
@@ -172,6 +173,9 @@ def legacy_skills_entry(cfg, raw):
     return isinstance(raw, str) and cfg.in_skills(Path(os.path.abspath(raw)))
 
 
+DIGEST_RE = re.compile(r'[0-9a-f]{64}')
+
+
 def inventory(cfg):
     value = storage.read_json(cfg.state / 'inventory.json', {'files': [], 'symlinks': [], 'entries': {}, 'exclusive': []})
     if not isinstance(value, dict):
@@ -191,6 +195,11 @@ def inventory(cfg):
     if not isinstance(value.get('entries'), dict) or any(
             key not in HOOK_HARNESSES or not isinstance(commands, list) or any(not isinstance(cmd, str) for cmd in commands)
             for key, commands in value['entries'].items()):
+        raise ProtocolError('invalid hook inventory')
+    generated = value.get('generated', {})
+    if not isinstance(generated, dict) or any(
+            key not in EXTRA_HARNESSES or not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest)
+            for key, digest in generated.items()):
         raise ProtocolError('invalid hook inventory')
     if 'mcp' in value:
         value['mcp'] = mcp_apply.check_owned(value['mcp'])
@@ -455,9 +464,11 @@ def build_plan(managed, cfg, members, bundle, old):
             merged.append(harness)
         # Report stale commands; replacements remain merges rather than prunes.
         pruned.extend(harness + ':' + item['event'] for item in removed if item['command'] not in next_commands)
-    extra_ops, extra_entries, extra_merged = plan_extra(cfg, desired, old, previous, windows, no_symlink_ancestors)
+    extra_ops, extra_entries, extra_merged, extra_digests = plan_extra(cfg, desired, old, previous, windows, no_symlink_ancestors)
     operations.extend(extra_ops)
     next_inventory['entries'].update(extra_entries)
+    if extra_digests:
+        next_inventory['generated'] = extra_digests
     merged.extend(extra_merged)
     mcp_operations, mcp_owned = mcp_apply.plan(cfg, desired.get('mcp'), old.get('mcp', {}))
     operations.extend(mcp_operations)
@@ -788,6 +799,7 @@ def drift_scan(cfg, old, active, limit=10000, byte_limit=DRIFT_BYTE_LIMIT):
             found.append(root)
     if isinstance(manifest.get('mcp'), dict):
         found.extend(mcp_apply.drift(cfg, manifest['mcp'])[2])
+    found.extend(adapters_drift(cfg, old, no_symlink_ancestors))
     return sorted(set(found)), incomplete, sorted(set(unchecked))
 
 

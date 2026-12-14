@@ -115,9 +115,23 @@ file.
   (`1` or `true`), which overwrites it; the previous content is kept by the
   journal before-snapshot and is restored on rollback. An empty desired list
   rewrites an existing file only when it carries the marker and was previously
-  owned. Status does not scan generated files for drift: a local edit is not
-  reported by `plan`/`status` and is overwritten by the next apply that carries
-  hooks for that harness.
+  owned.
+- Drift: every apply records `inventory.generated`, a `{harness: sha256-hex}` map.
+  For `pi` and `opencode` it is the digest of the whole file; for `agy` it is the
+  digest of the canonical JSON of the kstack-owned top-level values only, so foreign
+  entries never count as drift. `status` reports the file path in `drift` when the
+  file is missing, unreadable, malformed (agy), or its digest differs, and the hub
+  re-applies with a higher generation like for any drifted file. A harness that owns
+  ids but has no recorded digest (a receiver upgraded in place) is reported once; the
+  repair apply records it. The digests live in the inventory, not the manifest, so
+  rollback and manifest identity are unchanged, and a receiver that predates the key
+  ignores it. The digest map is recomputed on every apply and is restored with the
+  inventory on rollback.
+- Host opt-in `KSTACK_HUB_OWNS_HOOKS=1` makes `scripts/hooks-sync.py` skip these three
+  targets (also for `--check` and `--remove`; the recorded local agy ids are kept).
+  Set it on every host whose subscription covers them, otherwise a differing local
+  registry and the hub rewrite each other's output. It does not cover claude
+  (`KSTACK_PLUGINS_WRITER=hub`) or codex, whose hooks stay a local write.
 - POSIX hook commands for these three harnesses use shell quoting and no
   ` || :`; fail-open is handled by the generated code. Windows uses the same
   PowerShell encoded literal-argv rendering as claude and codex.
@@ -191,8 +205,9 @@ the backup). Hook merging for managed commands is unchanged in both modes.
 
 Never touched under any mode: anything outside the explicit mapping targets and
 exclusive directories, including credentials, `auth.json`, sessions, history,
-caches and `.claude.json`. Settings-file and hook edits are not part of drift
-detection; they are simply replaced or re-merged on the next apply.
+caches and `.claude.json`. Settings-file edits are not part of drift detection; they are
+simply replaced or re-merged on the next apply. Generated hook files (agy owned entries, pi,
+opencode) are the exception: see "Hook adapters" above.
 
 Status reports candidates in `.local/bin`, `jev/fragments` and the user systemd
 directory under the HOME/config roots. Candidates are dangling links pointing

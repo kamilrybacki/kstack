@@ -6,6 +6,7 @@ The rendered text matches what `scripts/hooks-sync.py` writes locally (pinned by
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 
@@ -97,40 +98,99 @@ def read_text(path, guard) -> tuple[str | None, int]:
         raise ProtocolError('harness file is not UTF-8') from exc
 
 
+def text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def agy_digest(values: dict) -> str:
+    """Digest of the owned agy entries only: the rest of the shared file is not ours to compare."""
+    return text_digest(json.dumps(values, sort_keys=True, separators=(',', ':')))
+
+
+def agy_owned_values(text: str | None, ids) -> dict | None:
+    """The values of the owned ids in an agy hooks file; None when the file cannot vouch for them."""
+    if text is None:
+        return None
+    try:
+        root = parse_json(text)
+    except ProtocolError:
+        return None
+    values = {}
+    for name in ids:
+        found = root.get(name)
+        if found is None:
+            return None
+        values[name] = found.value
+    return values
+
+
 def plan_agy(cfg, entries, owned, windows, guard):
+    """Returns (operations, ids, digest); the digest is None when no owned entry should exist."""
     text, mode = read_text(cfg.paths['agy'], guard)
     after, ids = merge_agy(text or '', entries, owned, windows=windows)
+    digest = agy_digest({entry['id']: agy_value(entry, windows=windows) for entry in entries}) if entries else None
     if text is None and not ids:
-        return [], ids
+        return [], ids, None
     if after == text:
-        return [], ids
-    return [{'action': 'merge', 'path': cfg.paths['agy'], 'content': after.encode(), 'mode': mode}], ids
+        return [], ids, digest
+    return [{'action': 'merge', 'path': cfg.paths['agy'], 'content': after.encode(), 'mode': mode}], ids, digest
 
 
 def plan_generated(cfg, harness, entries, owned, windows, guard):
+    """Returns (operations, ids, digest); the digest is None when the harness file is not ours to track."""
     path = cfg.paths[harness]
     text, mode = read_text(path, guard)
     ids = [entry['id'] for entry in entries]
     ours = text is not None and generated.is_generated(text)
     if not entries and not (owned and ours):
-        return [], ids
+        return [], ids, None
     if text is not None and not ours and not cfg.adopt:
         raise ProtocolError(f'refusing to overwrite {path}: it was not written by kstack; '
                             'set KSTACK_APPLY_ADOPT_GENERATED=1 to adopt it (the old file is backed up)')
     after = GENERATED[harness](generated_hooks(entries, windows=windows))
+    digest = text_digest(after) if entries else None
     if after == text:
-        return [], ids
-    return [{'action': 'write', 'path': path, 'content': after.encode(), 'mode': mode}], ids
+        return [], ids, digest
+    return [{'action': 'write', 'path': path, 'content': after.encode(), 'mode': mode}], ids, digest
+
+
+def drift(cfg, old, guard) -> list:
+    """Paths of generated hook files that no longer match what the last apply wrote.
+
+    An owned harness with no recorded digest (a receiver upgraded in place) is drift once: the repair apply
+    records it. A file that cannot be read safely is drift too.
+    """
+    found = []
+    recorded = old.get('generated', {})
+    for harness in EXTRA_HARNESSES:
+        ids = old.get('entries', {}).get(harness, [])
+        if not ids:
+            continue
+        path = cfg.paths[harness]
+        expected = recorded.get(harness)
+        try:
+            text, _mode = read_text(path, guard)
+            if expected is None or text is None:
+                found.append(str(path))
+            elif harness == 'agy':
+                values = agy_owned_values(text, ids)
+                if values is None or agy_digest(values) != expected:
+                    found.append(str(path))
+            elif text_digest(text) != expected:
+                found.append(str(path))
+        except (OSError, ProtocolError):
+            found.append(str(path))
+    return found
 
 
 def plan_extra(cfg, desired, old, legacy, windows, guard):
     """Operations for agy, pi and opencode.
 
-    Returns (operations, {harness: ids}, merged). A harness is touched only when the bundle names it
-    or this receiver owns entries for it already, so a bundle that never mentions pi leaves a
-    hand-synced pi file alone.
+    Returns (operations, {harness: ids}, merged, {harness: digest}). A harness is touched only when the
+    bundle names it or this receiver owns entries for it already, so a bundle that never mentions pi
+    leaves a hand-synced pi file alone. The digests describe what the files hold after the operations.
     """
-    operations, inventory, merged = [], {}, []
+    operations, inventory, merged, digests = [], {}, [], {}
     for harness in EXTRA_HARNESSES:
         entries = desired['entries'].get(harness)
         owned = set(old['entries'].get(harness, []))
@@ -138,12 +198,13 @@ def plan_extra(cfg, desired, old, legacy, windows, guard):
             continue
         entries = entries or []
         if harness == 'agy':
-            ops, ids = plan_agy(cfg, entries, owned | set(legacy.get('agy', ())), windows, guard)
+            ops, ids, digest = plan_agy(cfg, entries, owned | set(legacy.get('agy', ())), windows, guard)
         else:
-            ops, ids = plan_generated(cfg, harness, entries, owned, windows, guard)
+            ops, ids, digest = plan_generated(cfg, harness, entries, owned, windows, guard)
         operations.extend(ops)
         inventory[harness] = ids
+        if digest:
+            digests[harness] = digest
         if ops and harness == 'agy':
             merged.append(harness)
-    return operations, inventory, merged
-
+    return operations, inventory, merged, digests

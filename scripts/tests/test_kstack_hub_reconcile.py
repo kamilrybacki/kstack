@@ -872,20 +872,40 @@ def test_new_harness_hooks_and_agents_converge_to_in_sync(lab):
     assert results['main-host']['status'] == 'in_sync'
     assert results['main-host']['generation'] == first['generation']
 
+    # A local edit to a generated hook file is drift: status reports it and the hub re-pushes.
     pi_file = home / '.pi/agent/extensions/hooks-registry.ts'
-    pi_file.write_text(pi_file.read_text() + '// local edit\n')
+    pi_file.write_bytes(pi_file.read_bytes() + b'// local edit\n')
     proc, results = lab.reconcile()
     assert proc.returncode == 0, proc.stderr
-    # Generated hook files are not drift-scanned: a local edit is not detected by status ...
-    assert results['main-host']['status'] == 'in_sync'
-    assert '// local edit' in pi_file.read_text()
-    # ... but the next apply that touches the hooks regenerates the file.
-    hook['command'] = 'false'
-    write(lab.repo / 'hooks/registry.json', json.dumps({'version': 1, 'hooks': [hook]}).encode())
+    assert results['main-host']['status'] == 'applied', results['main-host']
+    assert results['main-host']['generation'] > first['generation']
+    assert b'// local edit' not in pi_file.read_bytes()
+    repaired = results['main-host']['generation']
+    # The same for the opencode plugin.
+    plugin = config / 'opencode/plugin/hooks-registry.js'
+    plugin.write_bytes(plugin.read_bytes() + b'// local edit\n')
     proc, results = lab.reconcile()
-    assert proc.returncode == 0, proc.stderr
-    assert results['main-host']['status'] == 'applied'
-    assert '// local edit' not in pi_file.read_text()
+    assert results['main-host']['status'] == 'applied', results['main-host']
+    assert b'// local edit' not in plugin.read_bytes()
+    # A foreign key added to the shared agy file is not drift (no re-push loop) ...
+    agy_file = home / '.gemini/config/hooks.json'
+    agy = json.loads(agy_file.read_text(encoding='utf-8'))
+    agy['user-hook'] = {'Stop': [{'type': 'command', 'command': 'echo hi', 'timeout': 1}]}
+    agy_file.write_bytes(json.dumps(agy).encode('utf-8'))
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync', results['main-host']
+    assert 'user-hook' in agy_file.read_text(encoding='utf-8')
+    # ... but editing a kstack-owned agy entry is.
+    agy = json.loads(agy_file.read_text(encoding='utf-8'))
+    agy['fixture-hook']['Stop'][0]['command'] = 'tampered'
+    agy_file.write_bytes(json.dumps(agy).encode('utf-8'))
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'applied', results['main-host']
+    after = json.loads(agy_file.read_text(encoding='utf-8'))
+    assert after['fixture-hook']['Stop'][0]['command'] != 'tampered' and 'user-hook' in after
+    proc, results = lab.reconcile()
+    assert results['main-host']['status'] == 'in_sync', results['main-host']
+    assert results['main-host']['generation'] >= repaired
 
 
 def test_reconcile_applies_managed_mcp_through_the_real_receiver(lab):
