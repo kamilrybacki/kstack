@@ -10,8 +10,10 @@ from .protocol import ProtocolError
 MARKER = 'dotfiles-hooks-registry'
 EVENTS = {'prompt_submit': 'UserPromptSubmit', 'stop': 'Stop', 'pre_tool_use': 'PreToolUse',
           'post_tool_use': 'PostToolUse', 'session_start': 'SessionStart'}
-# TODO: add agy, pi and opencode adapters. Reject nonempty requests until implemented.
+# claude and codex merge into a shared settings JSON; agy merges into its hooks file, and pi and
+# opencode are whole generated files (see adapters.py). Every harness below takes structured entries.
 SUPPORTED = ('claude', 'codex')
+HOOK_HARNESSES = (*SUPPORTED, 'agy', 'pi', 'opencode')
 
 
 def render_command(entry, *, windows=False):
@@ -38,10 +40,8 @@ def validate_entries(entries):
     if not isinstance(entries, dict):
         raise ProtocolError('entries must be a per-harness object')
     for harness, items in entries.items():
-        if harness not in (*SUPPORTED, 'agy', 'pi', 'opencode') or not isinstance(items, list):
+        if harness not in HOOK_HARNESSES or not isinstance(items, list):
             raise ProtocolError('invalid harness entries')
-        if harness not in SUPPORTED and items:
-            raise ProtocolError('TODO: unsupported harness renderer: ' + harness)
         seen = set()
         for entry in items:
             if not isinstance(entry, dict) or set(entry) - {'id', 'event', 'program', 'args', 'timeout_sec', 'fail_open', 'matcher'}:

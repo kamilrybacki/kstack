@@ -307,7 +307,7 @@ def test_rejects_tar_topology_before_writes(client, items):
 @pytest.mark.parametrize('overrides', [
     {'v': True}, {'generation': True}, {'generation': -1}, {'issued_at': 'yesterday'},
     {'managed': {'files': 'wrong', 'entries': {}, 'symlinks': []}},
-    {'managed': {'files': [], 'entries': {'opencode': [entry()]}, 'symlinks': []}},
+    {'managed': {'files': [], 'entries': {'unknown-harness': [entry()]}, 'symlinks': []}},
 ])
 def test_validates_header_and_managed_schema_before_writes(client, overrides):
     proc, result = client(bundle=archive([]), overrides=overrides)
