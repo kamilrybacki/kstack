@@ -76,6 +76,7 @@ def test_an_mcp_v1_receiver_gets_managed_mcp(monkeypatch):
     outcome, pushed = run_reconcile(monkeypatch, ['mcp-v1'])
     assert outcome['status'] == 'applied' and 'notes' not in outcome
     assert set(pushed[0]['managed']['mcp']) == {'claude', 'codex'}
+    assert set(outcome['mcp']) == {'claude', 'codex'} and 'splicedock' in outcome['mcp']['claude']
 
 
 @pytest.mark.parametrize('features', [None, [], ['other'], 'mcp-v1'])
@@ -84,11 +85,12 @@ def test_an_older_receiver_gets_no_mcp_and_a_note(monkeypatch, features):
     assert outcome['status'] == 'applied'
     assert 'mcp' not in pushed[0]['managed']
     assert outcome['notes'] == ['receiver_upgrade_needed']
+    assert 'mcp' not in outcome
 
 
 def test_no_note_when_the_hub_has_nothing_to_send(monkeypatch):
     outcome, pushed = run_reconcile(monkeypatch, None, harnesses=('pi',))
-    assert 'notes' not in outcome and 'mcp' not in pushed[0]['managed']
+    assert 'notes' not in outcome and 'mcp' not in outcome and 'mcp' not in pushed[0]['managed']
 
 
 def test_a_malformed_source_fails_before_anything_is_sent(monkeypatch, tmp_path):

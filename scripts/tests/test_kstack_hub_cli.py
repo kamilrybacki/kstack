@@ -173,13 +173,17 @@ def test_plan_pushes_a_read_only_plan_op_and_prints_the_reply(tmp_path, monkeypa
     def fake_push(entry, payload, key, env=None, timeout=None):
         header, _raw, _sig, _tar = protocol.decode(io.BytesIO(payload))
         seen.append(header)
+        if header['op'] == 'status':
+            return PushResult({'ok': True, 'host': 'main-host', 'generation': 0,
+                               'preflight': {'home': '/home/example', 'features': ['mcp-v1']}}, None, '', 0)
         return PushResult({'ok': True, 'host': 'main-host', 'plan': {'steps': []}}, None, '', 0)
     monkeypatch.setattr(rec, 'push', fake_push)
     monkeypatch.setattr(rec, 'sign', lambda raw, key: b'sig')
     FileStore(tmp_path / 'store').set_subscription('main-host', ['claude'], plugins=True)
     before = FileStore(tmp_path / 'store').get('main-host')
     assert main(_plan_args(tmp_path)) == 0
-    assert [h['op'] for h in seen] == ['plan'] and seen[0]['generation'] == 0
+    # the plan runs the same signed status preflight as reconcile, then the plan op itself
+    assert [h['op'] for h in seen] == ['status', 'plan'] and seen[1]['generation'] == 0
     assert json.loads(capsys.readouterr().out)['plan'] == {'steps': []}
     # read-only: nothing is allocated or recorded in the hub store
     assert FileStore(tmp_path / 'store').get('main-host') == before

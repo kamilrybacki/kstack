@@ -60,8 +60,9 @@ def _preflight(ctx, store, host_id, entry, profile):
             code, message = 'preflight_rejected', _error_message(result.reply)
         else:
             code = 'unreachable'
-        raise HostError(code, _note_attempt(store, host_id, message))
-    store.record_contact(host_id, reached=True)
+        raise HostError(code, message if store is None else _note_attempt(store, host_id, message))
+    if store is not None:  # the read-only plan op passes no store: it must leave no trace
+        store.record_contact(host_id, reached=True)
     home = (result.reply.get('preflight') or {}).get('home')
     if home != entry['home']:
         raise HostError('home_mismatch', 'the host reports a different home than the inventory')
@@ -149,9 +150,22 @@ def reconcile_host(ctx, store, host_id, entry, harnesses, plugins=False):
     # managed.mcp only goes to a receiver that advertises mcp-v1 (an older one would reject the unknown
     # key and refuse every push). The same features feed every bundle of this run, so identities stay comparable.
     outcome = _reconcile_with(ctx, store, host_id, entry, profile, pre, plugins, features)
-    if servers and MCP_FEATURE not in features:
-        outcome = {**outcome, 'notes': [*outcome.get('notes', []), UPGRADE_NOTE]}
+    notes = _upgrade_notes(servers, features)
+    if notes:
+        outcome = {**outcome, 'notes': [*outcome.get('notes', []), *notes]}
+    elif servers:
+        # The servers this host was sent, so a run's output shows what the receiver now holds.
+        outcome = {**outcome, 'mcp': _server_names(servers)}
     return outcome
+
+
+def _upgrade_notes(servers, features):
+    """The hub has MCP servers for this host but the receiver cannot take them: one place for reconcile and plan."""
+    return [UPGRADE_NOTE] if servers and MCP_FEATURE not in features else []
+
+
+def _server_names(servers):
+    return {harness: [item['name'] for item in items] for harness, items in servers.items()}
 
 
 def _reconcile_with(ctx, store, host_id, entry, profile, pre, plugins, features):
@@ -294,15 +308,21 @@ def _offline_outcome(store, host_id, ctx, exc):
 
 
 def plan_host(ctx, host_id, entry, harnesses, plugins=False):
-    """Ask one host for its plugin/settings plan (read-only `plan` op; nothing is allocated or stored)."""
+    """Ask one host for its plan (read-only `plan` op; nothing is allocated or stored).
+
+    The same signed status preflight as reconcile runs first (without a store), so the plan bundle is rendered
+    with the features the receiver advertises and shows what an apply would really send. The receiver's own
+    reply comes back unchanged, plus a `hub` block: the features, the hub's notes and the MCP servers per harness."""
     profile = profile_for(host_id, entry, harnesses)
-    # A plan is one read-only op with no preflight, so it assumes no receiver features. It covers plugins and
-    # settings, which do not depend on them; agy, pi and opencode hooks and OpenCode agents are not in it.
-    bundle = build_bundle(ctx['repo'], profile, 0, ctx['issued_at'], 'plan', plugins=plugins)
+    servers = mcp_lists(ctx['repo'], profile['harnesses'])
+    features = _features(_preflight(ctx, None, host_id, entry, profile))
+    bundle = build_bundle(ctx['repo'], profile, 0, ctx['issued_at'], 'plan', plugins=plugins, features=features)
     result = push(entry, _signed(bundle, ctx['signing_key']), ctx['ssh_key'], env=ctx['env'], timeout=ctx['timeout'])
     if result.reply is None:
         raise HostError('unreachable', f'plan failed ({result.transport or "invalid reply"})')
-    return result.reply
+    summary = bundle.summary
+    notes = [*summary['notes'], *_upgrade_notes(servers, features)]
+    return {**result.reply, 'hub': {'features': features, 'notes': notes, 'mcp': summary.get('mcp', {})}}
 
 
 def reconcile(store, inventory, ctx, only=None):
