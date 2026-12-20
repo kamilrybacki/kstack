@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { cliSpawnEnv, resolveCliBin } from "../cli-bin.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -64,7 +65,7 @@ export class CodexCliAdapter implements ProviderAdapter {
   private readonly extraArgs: string[];
 
   constructor(opts: CodexAdapterOptions = {}) {
-    this.bin = opts.bin ?? process.env.HERDR_HANDOFF_CODEX_BIN ?? "codex";
+    this.bin = opts.bin ?? resolveCliBin("codex", "HERDR_HANDOFF_CODEX_BIN");
     this.codexHome = opts.codexHome ?? join(homedir(), ".codex");
     this.extraArgs = opts.extraArgs ?? [];
   }
@@ -99,7 +100,7 @@ export class CodexCliAdapter implements ProviderAdapter {
         child = spawn(this.bin, args, {
           cwd: req.cwd,
           stdio: ["pipe", "pipe", "pipe"],
-          env: process.env,
+          env: cliSpawnEnv(),
         });
       } catch (err) {
         resolvePromise({

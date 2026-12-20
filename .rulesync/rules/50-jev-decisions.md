@@ -14,24 +14,32 @@ Principle: **the context window is assembled on purpose, not accumulated by acci
 Treat context, tools, permissions and routing as per-turn decisions.
 
 **What is wired in:**
-- **No exec gate.** Since 2026-10-29 jev-bridge does not hook shell commands and never
-  blocks an operation (operator decision). `jev-bridge exec` and `policy.json` remain in
-  the repo but are not registered; `register_hooks.py` removes any old registration.
+- **No exec gate.** Since 2026-10-29 (operator decision) jev-bridge does not hook shell
+  commands and never blocks an operation (`jev-bridge exec` and `policy.json` remain in the repo but are
+  unregistered).
 - **Auto-route** (T3 top-level threads only; delegated children and plain terminals are
   skipped). A UserPromptSubmit hook (`jev-bridge autoroute prompt`, Claude Code + Codex)
   classifies each prompt (role → model family, criticality → effort, sensitivity) and
-  injects the route as context. In Claude Code a PreToolUse hook on
-  `mcp__t3-code__delegate_task` denies delegation to a model other than the route's
-  target, fallback, reviewer or one-tier-up escalation. On the native `Agent` tool it denies a `model` above the routed tier (unset = Haiku), and logs every call. Research (find facts, compare tools, investigate a cause) is its own role and goes cross-vendor to GPT (Gemini via Antigravity takes research/review overflow only when GPT burns and Gemini's own quota is fresh and not burning); design stays on Claude. Tiers: T1 Haiku/Luna/flash,
-  T2 Sonnet/Terra, T3 Opus/Sol high; T4 (Astra, Fable, xhigh/max) always asks. The thread
-  itself should run on Sonnet; Opus only for design. Subscription budget pressure (from the
-  quota-axi cache) lowers non-critical tiers and swaps vendor when one is burning; critical
-  work is never lowered. A failed result may be retried once, one tier up. Restricted work
-  is never allowed to go to opencode, Pi, Gemini (antigravity) or Luna (Haiku is allowed). A Stop hook (Claude Code) blocks the end of a turn once when a delegated
-  role (implement/review/mechanical) edited files inline without any delegate_task: delegate,
-  or say in one line why inline was right. To skip routing for one prompt, write "bez routingu" (or "bez delegowania",
-  "auto-route off"). To turn it off everywhere, put `{"enabled": false}` in
-  `~/.config/jev/auto-route.json`. Every other hook failure fails open.
+  injects the route as context.
+  - **Enforcement (Claude Code):** a PreToolUse hook on `mcp__t3-code__delegate_task` denies
+    a model other than the route's target, fallback, reviewer or one-tier-up escalation. On
+    the native `Agent` tool it denies a `model` above the routed tier (unset = Haiku) and
+    logs every call. A failed result may be retried once, one tier up.
+  - **Tiers:** T1 Haiku/Luna/flash, T2 Sonnet/Terra, T3 Opus/Sol high; T4 (Astra, Fable,
+    xhigh/max) always asks. The thread runs on Sonnet; Opus only for design.
+  - **Research** (find facts, compare tools, investigate a cause) is its own role and goes
+    cross-vendor to GPT. Gemini (Antigravity) takes research/review overflow only when GPT
+    burns and Gemini's own quota is fresh and not burning. Design stays on Claude.
+  - **Budget:** subscription pressure (quota-axi cache) lowers non-critical tiers and swaps
+    vendor when one is burning; critical work is never lowered.
+  - **Restricted** work never goes to opencode, Pi, Gemini (antigravity) or Luna (Haiku is
+    allowed).
+  - **Stop hook (Claude Code):** blocks the end of a turn once when a delegated role
+    (implement/review/mechanical) edited files inline without any delegate_task. Delegate,
+    or say in one line why inline was right.
+  - **Opt-out:** write "bez routingu" (or "bez delegowania", "auto-route off") to skip one
+    prompt; `{"enabled": false}` in `~/.config/jev/auto-route.json` turns it off
+    everywhere. Every other hook failure fails open.
 - **Conditional instructions** (Claude Code + Codex, UserPromptSubmit): fragments in
   `~/.config/jev/fragments/*.md` are injected when their `when:` condition holds. They
   re-appear on every matching prompt, so compaction cannot drop them. A durable,

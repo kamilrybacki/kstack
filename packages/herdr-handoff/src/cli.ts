@@ -103,8 +103,8 @@ Environment:
   HERDR_HANDOFF_URL          Remote HTTP store URL (optional)
   HERDR_HANDOFF_TOKEN        Bearer token for HTTP store server/client
   HERDR_HANDOFF_HC           Path to hc binary (default: ~/.local/bin/hc or hc)
-  HERDR_HANDOFF_CLAUDE_BIN   Path to claude binary (default: claude)
-  HERDR_HANDOFF_CODEX_BIN    Path to codex binary (default: codex)
+  HERDR_HANDOFF_CLAUDE_BIN   Path to claude binary (default: ~/.local/bin/claude or claude)
+  HERDR_HANDOFF_CODEX_BIN    Path to codex binary (default: ~/.local/bin/codex or codex)
   HERDR_HANDOFF_HOOK_DEADLINE_MS  Overall budget of a --splicedock hook run (default: 3500)
 `);
 }
