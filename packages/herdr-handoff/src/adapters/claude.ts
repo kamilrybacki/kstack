@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { cliSpawnEnv, resolveCliBin } from "../cli-bin.js";
+import { planCliLaunch } from "../cli-launch.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -53,12 +53,12 @@ export interface ClaudeAdapterOptions {
 
 export class ClaudeCodeAdapter implements ProviderAdapter {
   readonly provider = "claude" as const;
-  private readonly bin: string;
+  private readonly explicitBin: string | undefined;
   private readonly claudeHome: string;
   private readonly extraArgs: string[];
 
   constructor(opts: ClaudeAdapterOptions = {}) {
-    this.bin = opts.bin ?? resolveCliBin("claude", "HERDR_HANDOFF_CLAUDE_BIN");
+    this.explicitBin = opts.bin;
     this.claudeHome = opts.claudeHome ?? join(homedir(), ".claude");
     this.extraArgs = opts.extraArgs ?? [];
   }
@@ -80,10 +80,17 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
     return await new Promise<AdapterTurnResult>((resolvePromise) => {
       let child;
       try {
-        child = spawn(this.bin, args, {
+        const launch = planCliLaunch({
+          name: "claude",
+          envVar: "HERDR_HANDOFF_CLAUDE_BIN",
+          explicitBin: this.explicitBin,
+          args,
           cwd: req.cwd,
+        });
+        child = spawn(launch.command, launch.args, {
+          cwd: launch.cwd,
           stdio: ["pipe", "pipe", "pipe"],
-          env: cliSpawnEnv(),
+          env: launch.env,
         });
       } catch (err) {
         resolvePromise({

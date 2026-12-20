@@ -163,7 +163,7 @@ node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js record-turn --provider
 
 ## Serwer MCP (do schowania za Splicedock)
 
-`herdr-handoff` udostępnia serwer MCP po `stdio` (`dist/src/mcp-server.js` / binarka `herdr-handoff-mcp`) z 8 narzędziami:
+`herdr-handoff` udostępnia serwer MCP z 8 narzędziami (`dist/src/mcp-server.js` / binarka `herdr-handoff-mcp`). Domyślnie działa po `stdio`; z `--http --host 0.0.0.0 --port 8080` po Streamable HTTP (tak działa w obrazie kontenera):
 
 - `handoff_list_threads` — lista wątków i kursorów per agent
 - `handoff_get_thread` — szczegóły wątku (po `threadId` lub `cwd`)
@@ -174,20 +174,33 @@ node ~/Code/kstack/packages/herdr-handoff/dist/src/cli.js record-turn --provider
 - `handoff_resolve_delivery` — ręczne rozstrzygnięcie niejednoznacznego dostarczenia (`delivered` / `unsent`)
 - `handoff_open_terminal` — otwarcie/wznowienie terminala w `hc` z etykietami wątku
 
-Przykładowa definicja backendu MCP w **Splicedock** (wspólny PostgreSQL, dostępny dla wszystkich agentów z homelab host i laptopa):
+### Wdrożenie w k3s i tryb zdalny (ssh)
+
+W homelabie serwer działa jako kontener (`ghcr.io/kamilrybacki/herdr-handoff`, obraz budowany z `Dockerfile` po tagu `herdr-handoff-vX.Y.Z`), a Splicedock łączy się z nim jako backend `mcp_proxy`. Zmiany w kstack nie trafiają do działającego poda bez nowego obrazu.
+
+Kontener nie ma CLI `codex`/`claude`, więc `handoff_switch_and_run` uruchamia je na zdalnym hoście przez ssh. Prompt idzie na stdin, zdarzenia JSON wracają ze stdout, więc parsowanie jest takie samo jak lokalnie.
+
+| Zmienna | Znaczenie |
+|---|---|
+| `HERDR_HANDOFF_REMOTE_SSH` | Cel ssh (alias lub `user@host`). Puste lub brak = uruchamianie lokalne. |
+| `HERDR_HANDOFF_SSH_BIN` | Binarka ssh (domyślnie `ssh`). |
+| `HERDR_HANDOFF_SSH_CONFIG` | Opcjonalny plik konfiguracji ssh (`ssh -F`). |
+| `HERDR_HANDOFF_CODEX_BIN`, `HERDR_HANDOFF_CLAUDE_BIN` | Nazwa lub ścieżka CLI (lokalnie lub na zdalnym hoście). |
+| `HERDR_HANDOFF_DATABASE_URL`, `HERDR_HANDOFF_PG_SCHEMA` | Wspólna baza PostgreSQL i schemat. |
+
+Zdalnie polecenie to `cd '<cwd>' && PATH="$HOME/.local/bin:$PATH" exec <cli> ...`, więc `cwd` musi istnieć na zdalnym hoście (np. wspólny dysk NAS), a CLI muszą być na nim zalogowane. Klucz ssh i `known_hosts` dostarcza chart helm (sekret z Vault przez ESO), nigdy repozytorium.
+
+Ograniczenia trybu zdalnego: wykrywanie natywnego logu (`findCodexNativeLogPath`) i `probeDelivery` patrzą tylko na dysk poda, więc zwracają konserwatywne „unknown”; identyfikator sesji pochodzi ze zdarzeń JSON. Timeout zabija lokalny ssh, niekoniecznie zdalny proces.
+
+Lokalna definicja backendu (stdio, bez kontenera):
 
 ```json
 {
   "command": "node",
-  "args": ["~/Code/kstack/packages/herdr-handoff/dist/src/mcp-server.js"],
+  "args": ["/path/to/kstack/packages/herdr-handoff/dist/src/mcp-server.js"],
   "env": {
     "HERDR_HANDOFF_DATABASE_URL": "postgres://<user>:<pass>@<pg-host>:5432/<db>",
     "HERDR_HANDOFF_PG_SCHEMA": "herdr_handoff"
   }
 }
 ```
-
-
-
-
-
