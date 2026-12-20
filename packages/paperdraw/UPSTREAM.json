@@ -1,0 +1,10 @@
+{
+  "name": "PaperDraw",
+  "repo": "https://github.com/xzx34/PaperDraw",
+  "commit": "5de7daa9ecdf3330607050f0fb92587243514d58",
+  "committed": "2026-12-16T14:25:59-08:00",
+  "license": "Apache-2.0",
+  "vendored_at": "packages/paperdraw/upstream",
+  "removed": ["CLAUDE.md (symlink to AGENTS.md; the installer does not recreate it)"],
+  "update": "Replace upstream/ with `git archive <commit>` of the new commit, drop CLAUDE.md, run `python3 packages/paperdraw/manifest.py --write`, update this file, re-run the tests and re-read NOTICE.md."
+}

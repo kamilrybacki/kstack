@@ -25,7 +25,8 @@ Splicedock clients, plus the herdr and use-jev packages. Public repo.
   state dir with that name are kept on purpose: renaming them orphans installed hooks.
 - **Packages** are independent. Run each package's tests from its own directory:
   `packages/use-jev`: `uv run ruff check src tests && uv run pytest -q`;
-  `packages/herdr-*`: `npm test`; root: `python3 -m pytest -q jev/tests scripts/tests`.
+  `packages/herdr-*`: `npm test`; `packages/paperdraw`: `python3 -m pytest -q packages/paperdraw/tests`
+  (vendored upstream, pinned by `UPSTREAM.json` + `MANIFEST.sha256`, no release tag); root: `python3 -m pytest -q jev/tests scripts/tests`.
 - **Releases** are tags with a package prefix (`use-jev-v0.1.3`). A bare `v*` tag
   builds nothing.
 - Conventional commits. Never push to `main` without being asked.

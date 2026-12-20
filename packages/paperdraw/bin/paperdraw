@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# paperdraw: launcher for the PaperDraw harness installed by packages/paperdraw/install.sh.
+#
+#   paperdraw path        folder of the installation
+#   paperdraw skill       SKILL.md to read before drawing a figure
+#   paperdraw doctor      check programs and the model wiring (runs no model)
+#   paperdraw check       try every wired model family (SPENDS a few short model calls)
+#   paperdraw py ARGS...  run the venv python from the installation folder, e.g.
+#                         paperdraw py scripts/ask.py ...
+set -euo pipefail
+home="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+py="$home/.venv/bin/python"
+
+chrome() {
+  [[ -n "${CHROME:-}" && -x "${CHROME}" ]] && { echo "$CHROME"; return 0; }
+  local c
+  for c in google-chrome google-chrome-stable chromium chromium-browser chrome; do
+    command -v "$c" && return 0
+  done
+  return 1
+}
+
+case "${1:-}" in
+  path)  echo "$home" ;;
+  skill) echo "$home/SKILL.md" ;;
+  doctor)
+    rc=0
+    [[ -x "$py" ]] && echo "venv:     ok" || { echo "venv:     MISSING (run packages/paperdraw/install.sh)"; rc=1; }
+    [[ -f "$home/interface/installed.py" ]] && echo "wiring:   ok" || { echo "wiring:   MISSING interface/installed.py"; rc=1; }
+    if c="$(chrome)"; then echo "chrome:   $c"; else echo "chrome:   MISSING (set CHROME or install Chrome/Chromium)"; rc=1; fi
+    if command -v tectonic >/dev/null || command -v latexmk >/dev/null; then echo "latex:    ok"; else echo "latex:    MISSING (tectonic or latexmk; needed for tables and in-page figures)"; fi
+    command -v claude >/dev/null && echo "claude:   $(command -v claude)" || echo "claude:   not found"
+    [[ -x "$py" ]] && (cd "$home" && "$py" scripts/models.py) || true
+    exit $rc ;;
+  check) cd "$home" && exec "$py" scripts/models.py check ;;
+  py)    shift; cd "$home" && exec "$py" "$@" ;;
+  *)     sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 2 ;;
+esac

@@ -1,0 +1,1 @@
+This folder produces figures and tables for research papers. Asked to install it, follow [INSTALL.md](INSTALL.md). Asked to make or change a display of a paper, read [SKILL.md](SKILL.md) and follow it; do not edit the files here.

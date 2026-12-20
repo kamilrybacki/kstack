@@ -3,6 +3,7 @@
 #
 #   npm run packages:install            # build + link + user systemd units
 #   npm run packages:install -- --no-systemd
+#   npm run packages:install -- --no-paperdraw
 #
 # What it does:
 #   1. npm ci + build for packages/herdr-work and packages/herdr-handoff
@@ -12,12 +13,22 @@
 #   3. installs user units: kstack-hooks-sync.{path,service} and
 #      agent-trust.{service,timer} (enables the hooks watcher and the trust
 #      timer) and retires the old herdr-work.service daemon unit
+#   4. packages/paperdraw/install.sh: copies the vendored PaperDraw harness to
+#      ~/.local/share/kstack/paperdraw, builds its venv, links ~/.local/bin/paperdraw.
+#      A failure there only warns. It never touches ~/.claude/skills (Splicedock owns skills).
 # use-jev is not installed here: it runs in-cluster from ghcr.io/kamilrybacki/use-jev.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
 systemd=1
-[[ "${1:-}" == "--no-systemd" ]] && systemd=0
+paperdraw=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-systemd) systemd=0 ;;
+    --no-paperdraw) paperdraw=0 ;;
+    *) echo "install-packages: unknown option $arg" >&2; exit 2 ;;
+  esac
+done
 
 for p in herdr-work herdr-handoff; do
   echo "== build $p"
@@ -55,5 +66,9 @@ if [[ $systemd -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload
   systemctl --user enable --now kstack-hooks-sync.path
   systemctl --user enable --now agent-trust.timer
+fi
+if [[ $paperdraw -eq 1 ]]; then
+  echo "== paperdraw"
+  bash packages/paperdraw/install.sh || echo "warning: paperdraw install failed (continuing)" >&2
 fi
 echo "kstack packages installed."
