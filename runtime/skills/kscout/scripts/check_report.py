@@ -15,6 +15,17 @@ def squash(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+def norm(value):
+    """Identity of ids and repositories: case-insensitive, surrounding blanks ignored."""
+    return value.strip().casefold() if isinstance(value, str) else value
+
+
+def no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    need(len(keys) == len(set(keys)), "duplicate JSON key")
+    return dict(pairs)
+
+
 def need(condition, message):
     if not condition:
         raise ValueError(message)
@@ -27,18 +38,19 @@ def items(report, key, fields):
     for entry in value:
         need(isinstance(entry, dict), f"{key} entries must be objects")
         for field in fields:
-            need(isinstance(entry.get(field), str) and entry[field], f"{key} entry needs a string {field}")
+            need(isinstance(entry.get(field), str) and entry[field].strip(), f"{key} entry needs a non-blank string {field}")
     return value
 
 
 def index(entries, key, kind, errors):
-    """Map key to entry, reporting duplicates instead of silently overwriting."""
+    """Map key to entry (identity is case-insensitive), reporting duplicates instead of overwriting."""
     mapping = {}
     for entry in entries:
-        if entry[key] in mapping:
+        name = norm(entry[key])
+        if name in mapping:
             errors.append(f"duplicate {kind} {entry[key]}")
         else:
-            mapping[entry[key]] = entry
+            mapping[name] = entry
     return mapping
 
 
@@ -58,15 +70,15 @@ def check_assessment(where, a, repo, criteria, sources, errors, warnings):
     if len(cites) > MAX_CITATIONS:
         errors.append(f"{where}: more than {MAX_CITATIONS} citations")
     for c in cites:
-        source = sources.get(c.get("source"))
+        source = sources.get(norm(c.get("source")))
         excerpt = c.get("excerpt")
         if source is None:
             errors.append(f"{where}: citation names unknown source")
-        elif source["repo"] != repo:
+        elif norm(source["repo"]) != repo:
             errors.append(f"{where}: citation uses a source from another repository")
         elif not isinstance(excerpt, str) or not squash(excerpt) or squash(excerpt) not in squash(source.get("text", "")):
             errors.append(f"{where}: excerpt not found in source {c['source']}")
-    if verdict == "Needs review" and criteria[a["criterion"]]["required"]:
+    if verdict == "Needs review" and criteria[norm(a["criterion"])]["required"]:
         warnings.append(f"{where}: required criterion needs review")
     return verdict
 
@@ -90,8 +102,8 @@ def check(report):
              "assessments must be a list of objects")
         seen = set()
         for a in assessments:
-            cid = a.get("criterion")
-            where = f"{repo} / {cid}"
+            cid = norm(a.get("criterion"))
+            where = f"{project['repo']} / {a.get('criterion')}"
             if cid not in criteria:
                 errors.append(f"{where}: unknown criterion")
                 continue
@@ -101,17 +113,18 @@ def check(report):
             seen.add(cid)
             status[(repo, cid)] = check_assessment(where, a, repo, criteria, sources, errors, warnings)
         for cid in criteria.keys() - seen:
-            errors.append(f"{repo} / {cid}: missing assessment")
+            errors.append(f"{project['repo']} / {criteria[cid]['id']}: missing assessment")
     listed = set()
     for item in report["shortlist"]:
         need(isinstance(item, dict), "shortlist entries must be objects")
-        repo = item.get("repo")
+        repo = norm(item.get("repo"))
         if repo in listed:
             errors.append(f"{repo}: shortlisted twice")
         listed.add(repo)
         if repo not in projects:
             errors.append(f"{repo}: shortlisted without assessment")
-        if not item.get("tradeoffs"):
+        tradeoffs = item.get("tradeoffs")
+        if not (isinstance(tradeoffs, str) and tradeoffs.strip()):
             errors.append(f"{repo}: shortlist entry without tradeoffs")
         for cid, criterion in criteria.items():
             if criterion["required"] and status.get((repo, cid)) == "Does not match":
@@ -121,7 +134,7 @@ def check(report):
 
 def main(argv):
     try:
-        report = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+        report = json.loads(Path(argv[1]).read_text(encoding="utf-8"), object_pairs_hook=no_duplicates)
         need(isinstance(report, dict), "report must be an object")
         result = check(report)
     except (IndexError, OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError) as exc:

@@ -110,6 +110,9 @@ class QA(unittest.TestCase):
             lambda: fresh["criteria"].append({"id": "lic", "required": False}),
             lambda: fresh["projects"].append(json.loads(json.dumps(fresh["projects"][0]))),
             lambda: fresh["shortlist"].append(fresh["shortlist"][0]),
+            lambda: fresh["projects"].append({**fresh["projects"][0], "repo": "HTTPS://EXAMPLE.INVALID/A"}),
+            lambda: fresh["shortlist"][0].update(tradeoffs="  "),
+            lambda: fresh["shortlist"][0].update(tradeoffs=True),
         ]
         for mutate in mutations:
             fresh = json.loads(json.dumps(report))
@@ -141,6 +144,11 @@ class QA(unittest.TestCase):
             weird = json.loads(json.dumps(report))
             mutate(weird)
             self.cli(script, self.write("report", weird), code=2)
+        (self.root / "dup.json").write_text('{"criteria": [], "criteria": []}')
+        self.cli(script, self.root / "dup.json", code=2)
+        blank = json.loads(json.dumps(report))
+        blank["criteria"][0]["id"] = " "
+        self.cli(script, self.write("report", blank), code=2)
         deep = self.root / "deep.json"
         deep.write_text("[" * 20000 + "]" * 20000)
         self.cli(script, deep, code=2)
