@@ -35,8 +35,11 @@ Needs Python 3.10+, Chrome or Chromium (`CHROME` overrides the lookup) and, for 
 ## Cost and models
 
 Upstream measured about 200k output and 8.7M input tokens for one Figure 1 with four artists. kstack therefore
-defaults to **one Claude artist on a Sonnet-class model**. Raise it in `~/.config/kstack/env`
-(`KSTACK_PAPERDRAW_*`, see `config/kstack.env.example`) only with the operator's approval.
+defaults to the **Claude family only, on a Sonnet-class model, one conversation at a time**
+(`KSTACK_PAPERDRAW_PLACES=1`). `PLACES` caps how many conversations run in parallel; it does **not** set how many
+artists a display gets (that is part of the run, see `SKILL.md`), so a low value makes a run slower, not cheaper.
+Before a run, state the model, the families and the number of artists and get the operator's approval. Change the
+defaults in `~/.config/kstack/env` (`KSTACK_PAPERDRAW_*`, see `config/kstack.env.example`).
 
 ## Update upstream
 

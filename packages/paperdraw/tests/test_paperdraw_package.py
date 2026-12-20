@@ -29,13 +29,27 @@ def load_installed(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[st
     )
     base = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "data"),
             "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "PYTHONDONTWRITEBYTECODE": "1"}
-    return subprocess.run([sys.executable, "-I", "-c", code, str(UP / "interface"), str(PKG)],
+    return subprocess.run([sys.executable, "-I", "-B", "-c", code, str(UP / "interface"), str(PKG)],
                           capture_output=True, text=True, env={**base, **env})
 
 
 def test_tree_matches_manifest():
     r = run_manifest()
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_manifest_rejects_unknown_option():
+    assert run_manifest("--wirte").returncode == 2
+
+
+def test_manifest_flags_symlinks(tmp_path):
+    copy = tmp_path / "pkg"
+    (copy / "upstream").mkdir(parents=True)
+    for name in ("manifest.py", "MANIFEST.sha256"):
+        (copy / name).write_text((PKG / name).read_text())
+    (copy / "upstream" / "LICENSE").symlink_to(UP / "LICENSE")
+    r = subprocess.run([sys.executable, str(copy / "manifest.py"), "--write"], capture_output=True, text=True)
+    assert r.returncode == 1 and "LICENSE" in r.stderr
 
 
 def test_manifest_detects_drift(tmp_path):
@@ -106,6 +120,62 @@ def test_bad_values_are_refused(tmp_path, key, value):
     r = load_installed(tmp_path, **{key: value})
     assert r.returncode != 0
     assert "ValueError" in r.stderr
+
+
+def test_gpt_only_ignores_obsolete_claude_model(tmp_path):
+    r = load_installed(tmp_path, KSTACK_PAPERDRAW_FAMILIES="gpt", KSTACK_PAPERDRAW_CLAUDE_MODEL="not a model!")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["families"] == {"gpt": "codex"}
+
+
+def run_install(tmp_path: Path, dest: Path, bin_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "KSTACK_PAPERDRAW_HOME": str(dest),
+           "KSTACK_BIN_DIR": str(bin_dir or tmp_path / "bin"), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run(["bash", str(PKG / "install.sh")], capture_output=True, text=True, env=env)
+
+
+def test_installer_refuses_unowned_nonempty_dest(tmp_path):
+    dest = tmp_path / "work"
+    dest.mkdir()
+    (dest / "precious.txt").write_text("keep")
+    r = run_install(tmp_path, dest)
+    assert r.returncode == 1 and ".kstack-paperdraw" in r.stderr
+    assert (dest / "precious.txt").read_text() == "keep"
+
+
+def test_installer_refuses_symlinked_dest(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    r = run_install(tmp_path, link)
+    assert r.returncode == 1 and "symlink" in r.stderr
+    assert not list(real.iterdir())
+
+
+def test_installer_refuses_dest_inside_checkout(tmp_path):
+    r = run_install(tmp_path, REPO / "packages" / "paperdraw" / "inplace")
+    assert r.returncode == 1 and "checkout" in r.stderr
+    assert not (REPO / "packages" / "paperdraw" / "inplace").exists()
+
+
+def test_installer_refuses_foreign_launcher(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "paperdraw").write_text("#!/bin/sh\n")
+    r = run_install(tmp_path, tmp_path / "pd", bin_dir)
+    assert r.returncode == 1 and "not a paperdraw link" in r.stderr
+    assert (bin_dir / "paperdraw").read_text() == "#!/bin/sh\n"
+    assert not (tmp_path / "pd").exists()
+
+
+def test_check_rejects_extra_arguments(tmp_path):
+    home = tmp_path / "pd"
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / "paperdraw").write_text((PKG / "bin" / "paperdraw").read_text())
+    (home / "bin" / "paperdraw").chmod(0o755)
+    r = subprocess.run([str(home / "bin" / "paperdraw"), "check", "--help"], capture_output=True, text=True)
+    assert r.returncode == 2
 
 
 def test_installer_never_touches_skill_dirs():

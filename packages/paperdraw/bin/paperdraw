@@ -30,9 +30,13 @@ case "${1:-}" in
     if c="$(chrome)"; then echo "chrome:   $c"; else echo "chrome:   MISSING (set CHROME or install Chrome/Chromium)"; rc=1; fi
     if command -v tectonic >/dev/null || command -v latexmk >/dev/null; then echo "latex:    ok"; else echo "latex:    MISSING (tectonic or latexmk; needed for tables and in-page figures)"; fi
     command -v claude >/dev/null && echo "claude:   $(command -v claude)" || echo "claude:   not found"
-    [[ -x "$py" ]] && (cd "$home" && "$py" scripts/models.py) || true
+    command -v codex >/dev/null && echo "codex:    $(command -v codex)" || echo "codex:    not found"
+    if [[ -x "$py" ]]; then
+      (cd "$home" && "$py" scripts/models.py) || { echo "wiring:   ERROR (see above)"; rc=1; }
+    fi
     exit $rc ;;
-  check) cd "$home" && exec "$py" scripts/models.py check ;;
+  check) [[ $# -eq 1 ]] || { echo "paperdraw check takes no arguments" >&2; exit 2; }
+         cd "$home" && exec "$py" scripts/models.py check ;;
   py)    shift; cd "$home" && exec "$py" "$@" ;;
   *)     sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

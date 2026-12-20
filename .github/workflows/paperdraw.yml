@@ -3,9 +3,9 @@ name: paperdraw
 on:
   push:
     branches: [main]
-    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml', 'scripts/lib/kstack_env.py']
+    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml', 'scripts/lib/kstack_env.py', 'scripts/install-packages.sh']
   pull_request:
-    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml', 'scripts/lib/kstack_env.py']
+    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml', 'scripts/lib/kstack_env.py', 'scripts/install-packages.sh']
 
 permissions:
   contents: read
@@ -13,10 +13,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.10', '3.12']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
       - run: pip install pytest
       - run: python3 -m pytest -q packages/paperdraw/tests

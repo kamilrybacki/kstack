@@ -1,7 +1,7 @@
 """kstack's model wiring for PaperDraw. Installed as interface/installed.py by packages/paperdraw/install.sh.
 
-Upstream ships `installed.example.py` (Opus, Codex Astra, four artists at once). That is a deliberate spend
-decision, so kstack defaults to one Claude family on a Sonnet-class model with one artist, and every step up is
+Upstream ships `installed.example.py` (Opus, Codex Astra, four conversations at once). That is a deliberate spend
+decision, so kstack defaults to one Claude family on a Sonnet-class model with one conversation at a time, and every step up is
 an explicit key in ~/.config/kstack/env (see config/kstack.env.example):
 
   KSTACK_PAPERDRAW_FAMILIES      claude, gpt, both or claude,gpt        default: claude
@@ -25,16 +25,20 @@ _LIB = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
 
 
 def _file_values() -> dict[str, str]:
-    """Keys from ~/.config/kstack/env, through the shared loader when it is installed."""
+    """Keys from ~/.config/kstack/env through the shared loader.
+
+    install.sh ships the loader next to this file (interface/kstack_env.py); a copy under
+    ~/.local/share/kstack/lib is the fallback. If neither exists the process environment alone is used.
+    """
+    sys.path.append(str(_LIB))
     try:
-        sys.path.insert(0, str(_LIB))
         import kstack_env  # type: ignore[import-not-found]
-        return kstack_env.load_file()
-    except Exception:  # loader absent or unreadable: the process environment alone still works
+    except ImportError:
         return {}
     finally:
-        if sys.path and sys.path[0] == str(_LIB):
-            sys.path.pop(0)
+        if sys.path and sys.path[-1] == str(_LIB):
+            sys.path.pop()
+    return kstack_env.load_file()
 
 
 _FILE = _file_values()
@@ -67,12 +71,11 @@ def _families() -> list[str]:
 
 
 PLACES = _places()
-claude_code.MODEL = _model("KSTACK_PAPERDRAW_CLAUDE_MODEL", "sonnet")
-claude_code.PLACES = PLACES
-
 FAMILIES = {}
 for _name in _families():
     if _name == "claude":
+        claude_code.MODEL = _model("KSTACK_PAPERDRAW_CLAUDE_MODEL", "sonnet")
+        claude_code.PLACES = PLACES
         FAMILIES["claude"] = claude_code
     else:
         import codex

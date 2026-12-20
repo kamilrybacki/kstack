@@ -17,10 +17,12 @@ MANIFEST = HERE / "MANIFEST.sha256"
 
 def compute() -> dict[str, str]:
     out: dict[str, str] = {}
-    for path in sorted(p for p in TREE.rglob("*")
-                       if (p.is_file() or p.is_symlink()) and "__pycache__" not in p.parts):
+    for path in sorted(p for p in TREE.rglob("*") if "__pycache__" not in p.parts and not p.is_dir()):
         rel = path.relative_to(TREE).as_posix()
-        out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if path.is_symlink() or not path.is_file():
+            out[rel] = "non-regular"  # symlinks and devices are never vendored: always drift
+        else:
+            out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return out
 
 
@@ -38,7 +40,14 @@ def load() -> dict[str, str]:
 
 
 def main(argv: list[str]) -> int:
+    if argv[1:] not in ([], ["--write"]):
+        print("usage: manifest.py [--write]", file=sys.stderr)
+        return 2
     if argv[1:] == ["--write"]:
+        bad = sorted(k for k, v in compute().items() if v == "non-regular")
+        if bad:
+            print("refusing to pin symlinks or special files: " + ", ".join(bad), file=sys.stderr)
+            return 1
         MANIFEST.write_text(render(compute()), encoding="utf-8")
         print(f"wrote {MANIFEST.name}")
         return 0
