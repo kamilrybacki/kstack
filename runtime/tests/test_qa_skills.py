@@ -131,6 +131,16 @@ class QA(unittest.TestCase):
         stringy = json.loads(json.dumps(report))
         stringy["criteria"][0]["required"] = "false"
         self.cli(script, self.write("report", stringy), code=2)
+        for mutate in (
+            lambda r: r["projects"][0]["assessments"][0].update(verdict=[]),
+            lambda r: r["projects"][0]["assessments"][0].update(criterion={}),
+            lambda r: r["sources"][0].update(text=5),
+            lambda r: r["shortlist"][0].update(repo=[]),
+            lambda r: r["projects"][0]["assessments"][0]["citations"][0].update(source=[]),
+        ):
+            weird = json.loads(json.dumps(report))
+            mutate(weird)
+            self.cli(script, self.write("report", weird), code=2)
         deep = self.root / "deep.json"
         deep.write_text("[" * 20000 + "]" * 20000)
         self.cli(script, deep, code=2)

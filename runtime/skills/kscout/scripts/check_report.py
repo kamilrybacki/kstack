@@ -124,7 +124,7 @@ def main(argv):
         report = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
         need(isinstance(report, dict), "report must be an object")
         result = check(report)
-    except (IndexError, OSError, ValueError, RecursionError) as exc:
+    except (IndexError, OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError) as exc:
         print(f"invalid input: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
