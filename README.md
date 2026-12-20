@@ -133,6 +133,7 @@ The response identifies the orchestrator terminal. A handoff confirms placement 
 | Configure an agent | [Claude Code](claude-home/) · [Pi](pi/) · [OpenCode](opencode/) · [Plugin manifest](plugins/manifest.json) |
 | Run a check at the right moment | [Hook registry](hooks/registry.json) · [Sync script](scripts/hooks-sync.py) |
 | Route by model, budget or sensitivity | [Jev bridge](jev/) · [use-jev MCP server](packages/use-jev/README.md) |
+| Draw a figure for a paper | [PaperDraw package](packages/paperdraw/README.md) |
 | Move work between agents | [Herdr templates](herdr/templates/) · [Work CLI](packages/herdr-work/) · [Thread handoff](packages/herdr-handoff/README.md) |
 | Find a skill or change a quality gate | [Skill catalog](runtime/skills/) · [Schemas](runtime/schemas/) · [Runtime engine](runtime/kstack/) |
 | Connect to Splicedock | [MCP clients](splicedock/) · [Orchestrator skills](splicedock/skills/) |
@@ -150,6 +151,7 @@ Run each command from the directory in the first column. [GitHub Actions](.githu
 | [packages/herdr-work](packages/herdr-work/) | `npm test` | Runs from the checkout |
 | [packages/herdr-handoff](packages/herdr-handoff/) | `npm test` | `herdr-handoff-vX.Y.Z` |
 | [packages/use-jev](packages/use-jev/) | `uv run pytest` | `use-jev-vX.Y.Z` |
+| [packages/paperdraw](packages/paperdraw/) | `python3 -m pytest -q packages/paperdraw/tests` | Vendored upstream, no tag |
 | Repository root | `python3 -m pytest -q jev/tests scripts/tests` | Runs from the checkout |
 
 The two package tags above publish images to `ghcr.io/kamilrybacki/<package>:vX.Y.Z`. The in-cluster `use-jev` deployment requires `KSTACK_MAIN_HOST`.
