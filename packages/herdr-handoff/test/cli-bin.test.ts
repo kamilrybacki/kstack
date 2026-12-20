@@ -37,6 +37,32 @@ describe("resolveCliBin", () => {
     }
   });
 
+  it("keeps the bare name when it already resolves on PATH", () => {
+    const home = mkdtempSync(join(tmpdir(), "cli-bin-"));
+    const pathDir = mkdtempSync(join(tmpdir(), "cli-path-"));
+    try {
+      mkdirSync(join(home, ".local", "bin"), { recursive: true });
+      for (const dir of [join(home, ".local", "bin"), pathDir]) {
+        writeFileSync(join(dir, "codex"), "#!/bin/sh\n");
+        chmodSync(join(dir, "codex"), 0o755);
+      }
+      assert.equal(resolveCliBin("codex", "X_BIN", { PATH: pathDir }, home), "codex");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(pathDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a directory named like the binary", () => {
+    const home = mkdtempSync(join(tmpdir(), "cli-bin-"));
+    try {
+      mkdirSync(join(home, ".local", "bin", "codex"), { recursive: true });
+      assert.equal(resolveCliBin("codex", "X_BIN", {}, home), "codex");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to the bare name when nothing is installed locally", () => {
     assert.equal(resolveCliBin("codex", "X_BIN", {}, "/nonexistent"), "codex");
   });
@@ -63,6 +89,9 @@ describe("cliSpawnEnv", () => {
 
   it("builds a PATH even when none was set", () => {
     const env = cliSpawnEnv({}, "/home/u", "/opt/node/bin/node");
-    assert.equal(env.PATH, ["/home/u/.local/bin", "/opt/node/bin"].join(delimiter));
+    assert.equal(
+      env.PATH,
+      ["/usr/local/bin", "/usr/bin", "/bin", "/home/u/.local/bin", "/opt/node/bin"].join(delimiter),
+    );
   });
 });

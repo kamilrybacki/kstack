@@ -28,7 +28,7 @@ Treat context, tools, permissions and routing as per-turn decisions.
     xhigh/max) always asks. The thread runs on Sonnet; Opus only for design.
   - **Research** (find facts, compare tools, investigate a cause) is its own role and goes
     cross-vendor to GPT. Gemini (Antigravity) takes research/review overflow only when GPT
-    burns and Gemini's own quota is fresh. Design stays on Claude.
+    burns and Gemini's own quota is fresh and not burning. Design stays on Claude.
   - **Budget:** subscription pressure (quota-axi cache) lowers non-critical tiers and swaps
     vendor when one is burning; critical work is never lowered.
   - **Restricted** work never goes to opencode, Pi, Gemini (antigravity) or Luna (Haiku is
