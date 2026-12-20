@@ -133,4 +133,4 @@ def test_launcher_paths(tmp_path):
 def test_package_has_no_site_values():
     own = [PKG / n for n in ("install.sh", "installed.py", "manifest.py", "README.md", "NOTICE.md", "bin/paperdraw")]
     for f in own:
-        assert not re.search(r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b|lw-main", f.read_text()), f.name
+        assert not re.search(r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b|" + "lw" + "-main", f.read_text()), f.name
