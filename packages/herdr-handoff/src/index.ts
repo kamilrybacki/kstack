@@ -10,5 +10,6 @@ export * from "./auto-discover.js";
 export * from "./auto-takeover.js";
 export * from "./splicedock-client.js";
 export * from "./hc-bridge.js";
+export * from "./cli-bin.js";
 export * from "./adapters/claude.js";
 export * from "./adapters/codex.js";

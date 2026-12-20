@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { cliSpawnEnv, resolveCliBin } from "../cli-bin.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -57,7 +58,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
   private readonly extraArgs: string[];
 
   constructor(opts: ClaudeAdapterOptions = {}) {
-    this.bin = opts.bin ?? process.env.HERDR_HANDOFF_CLAUDE_BIN ?? "claude";
+    this.bin = opts.bin ?? resolveCliBin("claude", "HERDR_HANDOFF_CLAUDE_BIN");
     this.claudeHome = opts.claudeHome ?? join(homedir(), ".claude");
     this.extraArgs = opts.extraArgs ?? [];
   }
@@ -82,7 +83,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
         child = spawn(this.bin, args, {
           cwd: req.cwd,
           stdio: ["pipe", "pipe", "pipe"],
-          env: process.env,
+          env: cliSpawnEnv(),
         });
       } catch (err) {
         resolvePromise({
