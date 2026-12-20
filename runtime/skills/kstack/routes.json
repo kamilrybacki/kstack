@@ -894,6 +894,17 @@
         "kedit",
         "kfactcheck"
       ]
+    },
+    "kscout": {
+      "aliases": [
+        "kscout",
+        "repo scout",
+        "find a library",
+        "znajdź bibliotekę",
+        "reuse search"
+      ],
+      "before": [],
+      "after": []
     }
   }
 }

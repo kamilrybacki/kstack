@@ -55,6 +55,7 @@
 - [kpostmortem](../skills/kpostmortem/SKILL.md) — postmortem
 - [kship](../skills/kship/SKILL.md) — gotowość do wydania
 - [kresearch](../skills/kresearch/SKILL.md) — research
+- [kscout](../skills/kscout/SKILL.md) — znajdź bibliotekę
 - [kfactcheck](../skills/kfactcheck/SKILL.md) — sprawdź fakty
 - [kbrief](../skills/kbrief/SKILL.md) — brief komunikacyjny
 - [kstory](../skills/kstory/SKILL.md) — narracj
