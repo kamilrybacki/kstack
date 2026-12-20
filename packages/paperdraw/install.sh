@@ -33,7 +33,8 @@ if [[ -d "$dest" && -n "$(ls -A "$dest")" && ! -f "$dest/$marker" ]]; then
   die "$dest is not empty and has no $marker; refusing to replace its contents"
 fi
 if [[ -e "$bin_dir/paperdraw" || -L "$bin_dir/paperdraw" ]]; then
-  [[ -L "$bin_dir/paperdraw" && "$(readlink "$bin_dir/paperdraw")" == */paperdraw/bin/paperdraw ]] \
+  # ours = a link to a bin/paperdraw inside an installation that carries the marker
+  [[ -L "$bin_dir/paperdraw" && -f "$(dirname "$(dirname "$(readlink "$bin_dir/paperdraw")")")/$marker" ]] \
     || die "$bin_dir/paperdraw exists and is not a paperdraw link; refusing"
 fi
 

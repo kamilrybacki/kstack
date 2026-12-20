@@ -169,6 +169,17 @@ def test_installer_refuses_foreign_launcher(tmp_path):
     assert not (tmp_path / "pd").exists()
 
 
+def test_installer_refuses_link_to_unmarked_launcher(tmp_path):
+    other = tmp_path / "other" / "bin"
+    other.mkdir(parents=True)
+    (other / "paperdraw").write_text("#!/bin/sh\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "paperdraw").symlink_to(other / "paperdraw")
+    r = run_install(tmp_path, tmp_path / "pd", bin_dir)
+    assert r.returncode == 1 and "not a paperdraw link" in r.stderr
+
+
 def test_check_rejects_extra_arguments(tmp_path):
     home = tmp_path / "pd"
     (home / "bin").mkdir(parents=True)
