@@ -13,7 +13,7 @@ describe("resolveCliBin", () => {
     );
   });
 
-  it("uses an executable ~/.local/bin/<name> when PATH lacks it", () => {
+  it("uses an executable ~/.local/bin/<name>", () => {
     const home = mkdtempSync(join(tmpdir(), "cli-bin-"));
     try {
       mkdirSync(join(home, ".local", "bin"), { recursive: true });
@@ -37,7 +37,7 @@ describe("resolveCliBin", () => {
     }
   });
 
-  it("keeps the bare name when it already resolves on PATH", () => {
+  it("prefers ~/.local/bin over a copy elsewhere on PATH", () => {
     const home = mkdtempSync(join(tmpdir(), "cli-bin-"));
     const pathDir = mkdtempSync(join(tmpdir(), "cli-path-"));
     try {
@@ -46,7 +46,10 @@ describe("resolveCliBin", () => {
         writeFileSync(join(dir, "codex"), "#!/bin/sh\n");
         chmodSync(join(dir, "codex"), 0o755);
       }
-      assert.equal(resolveCliBin("codex", "X_BIN", { PATH: pathDir }, home), "codex");
+      assert.equal(
+        resolveCliBin("codex", "X_BIN", { PATH: pathDir }, home),
+        join(home, ".local", "bin", "codex"),
+      );
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(pathDir, { recursive: true, force: true });

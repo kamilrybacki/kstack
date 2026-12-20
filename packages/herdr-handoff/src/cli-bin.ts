@@ -16,10 +16,10 @@ function isExecutable(path: string): boolean {
 
 /**
  * Pick the binary for a provider CLI. Order: explicit env override, then
- * the bare name when it already resolves on PATH (the caller's choice wins),
- * then `<home>/.local/bin/<name>` (where kstack installs user-prefix CLIs, and
- * where a server launched with a minimal PATH will not look), then the bare
- * name.
+ * `<home>/.local/bin/<name>` (where kstack installs user-prefix CLIs, so the
+ * handoff runs the same copy as the operator's terminal; deliberately ahead of
+ * PATH because a server with a minimal PATH would otherwise find a different
+ * system copy), then the bare name.
  */
 export function resolveCliBin(
   name: string,
@@ -29,11 +29,6 @@ export function resolveCliBin(
 ): string {
   const override = env[envVar];
   if (override) return override;
-  const onPath = (env.PATH ?? "")
-    .split(delimiter)
-    .filter(Boolean)
-    .some((dir) => isExecutable(join(dir, name)));
-  if (onPath) return name;
   const local = join(home, ".local", "bin", name);
   return isExecutable(local) ? local : name;
 }

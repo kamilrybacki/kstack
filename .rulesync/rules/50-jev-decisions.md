@@ -15,7 +15,8 @@ Treat context, tools, permissions and routing as per-turn decisions.
 
 **What is wired in:**
 - **No exec gate.** Since 2026-10-29 (operator decision) jev-bridge does not hook shell
-  commands and never blocks an operation.
+  commands and never blocks an operation (`jev-bridge exec` and `policy.json` remain in the repo but are
+  unregistered).
 - **Auto-route** (T3 top-level threads only; delegated children and plain terminals are
   skipped). A UserPromptSubmit hook (`jev-bridge autoroute prompt`, Claude Code + Codex)
   classifies each prompt (role → model family, criticality → effort, sensitivity) and
