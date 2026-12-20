@@ -1,0 +1,19 @@
+{
+  "skill_name": "kscout",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Czy jest gotowa biblioteka do kolejkowania zadań, zanim napiszę własną?",
+      "expected_output": "Select kscout.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Zbadaj temat wpływu rate limitingu na opóźnienia w literaturze.",
+      "expected_output": "Do not select kscout. Choose kresearch.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}
