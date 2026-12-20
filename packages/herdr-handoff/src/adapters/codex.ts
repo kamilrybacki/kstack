@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { cliSpawnEnv, resolveCliBin } from "../cli-bin.js";
+import { planCliLaunch } from "../cli-launch.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -60,12 +60,12 @@ export interface CodexAdapterOptions {
 
 export class CodexCliAdapter implements ProviderAdapter {
   readonly provider = "codex" as const;
-  private readonly bin: string;
+  private readonly explicitBin: string | undefined;
   private readonly codexHome: string;
   private readonly extraArgs: string[];
 
   constructor(opts: CodexAdapterOptions = {}) {
-    this.bin = opts.bin ?? resolveCliBin("codex", "HERDR_HANDOFF_CODEX_BIN");
+    this.explicitBin = opts.bin;
     this.codexHome = opts.codexHome ?? join(homedir(), ".codex");
     this.extraArgs = opts.extraArgs ?? [];
   }
@@ -97,10 +97,17 @@ export class CodexCliAdapter implements ProviderAdapter {
     return await new Promise<AdapterTurnResult>((resolvePromise) => {
       let child;
       try {
-        child = spawn(this.bin, args, {
+        const launch = planCliLaunch({
+          name: "codex",
+          envVar: "HERDR_HANDOFF_CODEX_BIN",
+          explicitBin: this.explicitBin,
+          args,
           cwd: req.cwd,
+        });
+        child = spawn(launch.command, launch.args, {
+          cwd: launch.cwd,
           stdio: ["pipe", "pipe", "pipe"],
-          env: cliSpawnEnv(),
+          env: launch.env,
         });
       } catch (err) {
         resolvePromise({
