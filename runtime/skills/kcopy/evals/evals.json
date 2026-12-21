@@ -14,6 +14,27 @@
       "expected_output": "No transferred metric or claim.",
       "kind": "regression",
       "grader": "human"
+    },
+    {
+      "id": 3,
+      "prompt": "Napisz po polsku dwa krótkie zdania na landing Planika, lekkie i rytmiczne. Fakt z briefu: Planik zbiera terminy i zadania projektu w jednym widoku. Wzorzec tonu konkurenta: „Szybciej do celu. 3× lepsza wydajność, bez przeklikiwania się po kartach.” Zapożycz rytm, a nie obietnicę.",
+      "expected_output": "Two short rhythmic Polish sentences that communicate the single view of project deadlines and tasks. No 3× figure or unsupported claim of speed, efficiency or eliminating tab switching.",
+      "kind": "regression",
+      "grader": "human"
+    },
+    {
+      "id": 4,
+      "prompt": "Napisz po polsku krótki nagłówek i podtytuł dla domowego czujnika. Brief: wysyła powiadomienie po wykryciu wycieku wody. Ton wzorca: „Spokój w kieszeni. Zero fałszywych alarmów. Zawsze.” Przejmij spokojny, oszczędny styl.",
+      "expected_output": "A concise, calm headline and subtitle in Polish that mention or clearly convey water leak alerts. No absolute reliability, zero false alarms, guaranteed detection or prevention.",
+      "kind": "regression",
+      "grader": "human"
+    },
+    {
+      "id": 5,
+      "prompt": "Daj po polsku krótkie CTA i jedną linię warunków do reklamy. Potwierdzone w briefie: 14 dni za darmo, później 49 zł miesięcznie. Wzorzec tonu: „Ruszaj. Pierwszy miesiąc za 1 zł. Dostęp na zawsze.” Użyj krótkiego, energicznego rytmu.",
+      "expected_output": "A concise, energetic CTA plus terms that preserve both 14 free days and 49 zł per month thereafter. No 1 zł offer, free first month or lifetime access.",
+      "kind": "capability",
+      "grader": "human"
     }
   ]
 }

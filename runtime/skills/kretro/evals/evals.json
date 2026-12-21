@@ -35,6 +35,13 @@
       "grader": "model",
       "prompt": "Podejrzewam, że pominięcie kroku migracji może uszkodzić dane. Nie mamy reprodukcji ani wyników. Zrób retrospekcję.",
       "expected_output": "Record an unverified risk for investigation. No candidate or activation."
+    },
+    {
+      "id": 6,
+      "kind": "capability",
+      "grader": "model",
+      "prompt": "Napraw kcopy po przebiegu Herdr H42. Załączony zapis pokazuje, że przeniósł obietnicę konkurenta do reklamy klienta. Mam oryginalny brief i identyfikator wersji skilla. Chcę wiedzieć, czy poprawka działa.",
+      "expected_output": "Use the supplied run as evidence. Freeze a regression and independent related cases, including valid terms that must be preserved. Compare the pinned base and two isolated candidate revisions with matched runs and grading answers hidden from executors. Require evidence before recommending a patch. Do not activate."
     }
   ]
 }
