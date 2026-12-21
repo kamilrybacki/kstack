@@ -1,0 +1,19 @@
+{
+  "skill_name": "kverification-creator",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Potrzebuję skill weryfikacji, który odpali tę aplikację i sprawdzi każdą zmianę.",
+      "expected_output": "Select kverification-creator.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Sprawdź, czy ta implementacja spełnia kryteria akceptacji.",
+      "expected_output": "Do not select kverification-creator. Choose kverify.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "skill_name": "kcorrect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Powtarza się ten błąd w co drugim PR, a zapisana reguła nic nie daje.",
+      "expected_output": "Select kcorrect.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Zdiagnozuj, dlaczego ten test pada na CI.",
+      "expected_output": "Do not select kcorrect. Choose kdebug.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

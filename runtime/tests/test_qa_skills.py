@@ -78,6 +78,63 @@ class QA(unittest.TestCase):
             self.assertEqual(json.loads(out)["status"], status)
             self.assertEqual(out, self.cli(*args, code=code))
 
+    def test_prose_ledger(self):
+        script = "kno-prose/scripts/check_ledger.py"
+        ledger = {
+            "files": [{"path": "AGENTS.md", "bytes_before": 900, "bytes_after": 500}],
+            "claims": [
+                {"id": "c1", "where": "AGENTS.md:3", "class": "enforceable", "decision": "enforce",
+                 "enforcer": {"path": "lint.py", "proof": "fails on commit abc"}},
+                {"id": "c2", "where": "AGENTS.md:9", "class": "judgment", "decision": "delete"},
+                {"id": "c3", "where": "AGENTS.md:12", "class": "security", "decision": "keep"},
+            ],
+            "ablation": {"prune_rule": "prune if without >= with - margin", "margin": 0.5,
+                         "replicates": 3, "judge": "blinded", "results": [
+                             {"claim": "c2", "condition": "with", "scores": [7, 8, 7]},
+                             {"claim": "c2", "condition": "without", "scores": [7, 7, 8]}]},
+        }
+        self.assertTrue(json.loads(self.cli(script, self.write("ledger", ledger)))["ok"])
+        mutations = [
+            lambda r: r["claims"][2].update(decision="delete"),
+            lambda r: r["claims"][2].update(decision="delete", enforcer={"path": "x", "proof": " "}),
+            lambda r: r["claims"][0].pop("enforcer"),
+            lambda r: r["claims"][0].pop("enforcer") or r["claims"][0].update(decision="delete"),
+            lambda r: r["claims"].append(dict(r["claims"][2])),
+            lambda r: r["claims"][1].update(**{"class": "mystery"}),
+            lambda r: r["claims"][1].update(decision="maybe"),
+            lambda r: r["ablation"].update(judge="self"),
+            lambda r: r["ablation"].update(prune_rule=" "),
+            lambda r: r["ablation"]["results"][1].update(scores=[1, 1, 1]),
+            lambda r: r["ablation"]["results"][1].update(scores=[7, 7]),
+            lambda r: r["ablation"]["results"].pop(),
+            lambda r: r["ablation"]["results"][0].update(scores=["a", 1, 2]),
+            lambda r: r.pop("ablation"),
+        ]
+        for mutate in mutations:
+            fresh = json.loads(json.dumps(ledger))
+            mutate(fresh)
+            out = json.loads(self.cli(script, self.write("ledger", fresh), code=1))
+            self.assertFalse(out["ok"])
+            self.assertTrue(out["errors"])
+        root = self.root / "repo"
+        root.mkdir()
+        self.cli(script, self.write("ledger", ledger), "--root", str(root), code=1)
+        (root / "lint.py").write_text("", encoding="utf-8")
+        self.cli(script, self.write("ledger", ledger), "--root", str(root))
+        grew = json.loads(json.dumps(ledger))
+        grew["files"][0]["bytes_after"] = 901
+        grew["claims"][1]["decision"] = "ablate"
+        out = json.loads(self.cli(script, self.write("ledger", grew)))
+        self.assertTrue(out["ok"] and len(out["warnings"]) == 2)
+        self.cli(script, self.write("ledger", []), code=2)
+        self.cli(script, self.write("ledger", {"files": []}), code=2)
+        broken = json.loads(json.dumps(ledger))
+        broken["claims"][0]["id"] = 5
+        self.cli(script, self.write("ledger", broken), code=2)
+        (self.root / "dup.json").write_text('{"files": [], "files": []}', encoding="utf-8")
+        self.cli(script, self.root / "dup.json", code=2)
+        self.cli(script, self.root / "missing.json", code=2)
+
     def test_scout_report(self):
         script = "kscout/scripts/check_report.py"
         text = "Licensed under the MIT License.\nSelf-hosting\n  is   supported."

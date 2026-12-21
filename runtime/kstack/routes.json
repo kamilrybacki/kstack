@@ -905,6 +905,34 @@
       ],
       "before": [],
       "after": []
+    },
+    "kcorrect": {
+      "aliases": [
+        "kcorrect",
+        "popraw klasę błędów",
+        "powtarza się ten błąd"
+      ],
+      "before": [],
+      "after": []
+    },
+    "kno-prose": {
+      "aliases": [
+        "kno-prose",
+        "no prose",
+        "audyt instrukcji",
+        "skróć instrukcje"
+      ],
+      "before": [],
+      "after": []
+    },
+    "kverification-creator": {
+      "aliases": [
+        "kverification-creator",
+        "verification skill",
+        "skill weryfikacji"
+      ],
+      "before": [],
+      "after": []
     }
   }
 }

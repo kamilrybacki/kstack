@@ -115,7 +115,7 @@ def test_profile_denial(monkeypatch):
 
 def test_catalogue(tmp_path):
     pins = build(ROOT / "skills", tmp_path / "pack")
-    assert len(pins) == 89
+    assert len(pins) == 92
     client = Client()
     pkg = verification_package(client)
     assert pkg.plan["name"] == "kverify"
@@ -221,3 +221,20 @@ def test_scout_route():
     assert route("kscout")["selected"] == ["kscout"]
     assert route("find a library for rate limiting")["selected"] == ["kscout"]
     assert route("zbadaj temat rynku")["selected"] == ["kresearch"]
+
+
+def test_pstack_method_routes():
+    assert route("kcorrect")["selected"] == ["kcorrect"]
+    assert route("ten błąd się powtarza, popraw klasę błędów")["selected"] == ["kcorrect"]
+    assert route("kno-prose")["selected"] == ["kno-prose"]
+    assert route("zrób audyt instrukcji w AGENTS.md")["selected"] == ["kno-prose"]
+    assert route("kverification-creator")["selected"] == ["kverification-creator"]
+    assert route("potrzebny skill weryfikacji aplikacji")["selected"] == ["kverification-creator"]
+    for plain in ("fix the class constructor in models.py", "shift left the bits"):
+        assert not {"kcorrect", "kno-prose", "kverification-creator"} & set(route(plain)["selected"])
+    for case, skill in {
+        "Powtarza się ten błąd w co drugim PR, a zapisana reguła nic nie daje.": "kcorrect",
+        "Zrób audyt instrukcji: AGENTS.md ma 400 linii, skróć je bez utraty skuteczności.": "kno-prose",
+        "Potrzebuję skill weryfikacji, który odpali tę aplikację i sprawdzi każdą zmianę.": "kverification-creator",
+    }.items():
+        assert route(case)["selected"] == [skill]
