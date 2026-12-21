@@ -33,6 +33,16 @@ The child inherits the current environment and permissions. This is not a sandbo
 
 Each dimension needs a reason or link. PASS means supported, WARN a nonblocking concern, FAIL a reproduced violation, UNKNOWN insufficient evidence. Record material uncertainty as UNKNOWN. For criteria and reviews only PASS satisfies the gate. Classify advisory findings separately as dimension warnings. Retain reviewer evidence even when a finding is disproved, recording the final adjudication and reproduction. Missing reviewer identities do not qualify for cross-provider credit.
 
+## Coverage and reproducers
+
+Optional contract field `coverage` maps a criterion ID to the check IDs that cover it. Each mapped check needs `discriminates` in `report.check`: `{"mutant_exit": 1, "evidence": "..."}` proving it fails on a defective revision. A criterion whose checks all discriminate is derived from them and needs no `criterion` entry or model review at low or standard risk. Anything else falls back to judgment and a warning. High risk still requires independent review. Absent `coverage`, behavior is unchanged. Run the covered example:
+
+```text
+python scripts/gate.py examples/contract-covered.json examples/report-covered.json demo-r1
+```
+
+A review with `status` FAIL needs a non-empty `reproducer`. Without one the gate records the warning `review/N unreproduced`, does not fail the run, does not consume a repair and gives no cross-provider credit.
+
 ## Decision table
 
 Run the synthetic example from the skill folder:

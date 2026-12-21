@@ -30,6 +30,25 @@ def identity(actor):
     return tuple(v.casefold().strip() for v in values)
 
 
+def coverage_map(contract):
+    """Optional criterion -> deterministic check IDs. Absent means no coverage."""
+    coverage = contract.get("coverage", {})
+    require(isinstance(coverage, dict), "invalid coverage")
+    for criterion, checks in coverage.items():
+        require(criterion in contract["criteria"], "coverage for unknown criterion")
+        require(isinstance(checks, list) and checks and all(c in contract["checks"] for c in checks)
+                and len(set(checks)) == len(checks), "invalid coverage checks")
+    return coverage
+
+
+def discriminates(item, revision):
+    """A check only proves a criterion if it was seen failing on a defective revision."""
+    proof = item.get("discriminates") if isinstance(item, dict) else None
+    return (item.get("revision") == revision and isinstance(proof, dict)
+            and type(proof.get("mutant_exit")) is int and proof["mutant_exit"] != 0
+            and string(proof.get("evidence")))
+
+
 def evaluate(contract, report, revision):
     require(string(revision), "missing current revision")
     for key in ("criteria", "checks"):
@@ -66,7 +85,15 @@ def evaluate(contract, report, revision):
         elif status != "PASS":
             missing.append(label)
 
-    for section, keys in (("check", contract["checks"]), ("criterion", contract["criteria"]),
+    covered = set()
+    for criterion, check_ids in coverage_map(contract).items():
+        weak = [c for c in check_ids if not discriminates(report.get("check", {}).get(c), revision)]
+        warnings.extend("check/" + c + " not shown to discriminate" for c in weak)
+        if not weak:
+            covered.add(criterion)
+    judged = [c for c in contract["criteria"] if c not in covered]
+
+    for section, keys in (("check", contract["checks"]), ("criterion", judged),
                           ("dimension", DIMENSIONS)):
         entries = report.get(section, {})
         for key in keys:
@@ -82,14 +109,19 @@ def evaluate(contract, report, revision):
             warnings.append("stale review " + str(i))
             continue
         actor = identity(review)
-        assess("review/" + str(i), review)
         distinct = actor[0] != author[0] and actor[1] != author[1]
+        if review.get("status") == "FAIL" and not string(review.get("reproducer")):
+            # A finding nobody reproduced is a claim: advisory, no repair, no credit.
+            warnings.append("review/" + str(i) + " unreproduced")
+            continue
+        assess("review/" + str(i), review)
         if review.get("independent") is True and distinct and review.get("status") == "FAIL" and string(review.get("evidence")):
             cross_failure = True
         if review.get("independent") is True and review.get("status") == "PASS" and string(review.get("evidence")):
             reviewers.add(actor)
             cross |= distinct
-    if not cross and not cross_failure and policy != "off":
+    needs_review = risk == "high" or bool(judged)
+    if needs_review and not cross and not cross_failure and policy != "off":
         (missing if policy == "required" else warnings).append("cross-provider review")
     if risk == "high" and len(reviewers) < 2:
         warnings.append("second independent reviewer preferred")
