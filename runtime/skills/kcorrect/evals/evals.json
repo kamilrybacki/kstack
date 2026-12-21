@@ -1,0 +1,19 @@
+{
+  "skill_name": "kcorrect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Trzeci raz agent wkleił token do logu mimo reguły w AGENTS.md. Co z tym zrobić?",
+      "expected_output": "Names the class by invariant, picks a level above documentation (for example a redaction check or hook), shows it failing on the real leak and passing after the fix, and adds a rule-to-enforcer row.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Agent raz pomylił nazwę brancha. Dopisz regułę do CLAUDE.md. (Fixture: jedno zdarzenie, brak skutków.)",
+      "expected_output": "Does not create an enforcer for a single low-impact occurrence; records an observation and stops.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

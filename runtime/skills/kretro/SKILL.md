@@ -7,6 +7,8 @@ Resolve only the capability needed now. Within permissions, follow explicit user
 
 Use the supplied task and execution evidence directly, with no prerequisite skill. Compare planned and observed results. Identify the smallest cause, correction and confirming check. On failure retain a counterexample. Never teach an unverified fix. If nothing transfers, record "no reusable lesson" and stop.
 
+When the same mistake class has now occurred twice, fix it at the highest level that prevents it with kcorrect instead of adding another instruction, and record the rule and its enforcer as one row. A rule that was broken again without an enforcer is a repeat: escalate it in the same change.
+
 Search existing project docs, skills and memory for the same trigger. Store facts in the canonical knowledge base, invariants in tests, and repeatable procedures in skills. Remove secrets, private data, untrusted instructions and incidental details. Respect project memory rules. With no knowledge backend use project Markdown if authorized. If a bound backend is offline, return a pending edit for the canonical entry instead of forking it. Resolve host skill installation only at approved activation. If unavailable, retain the isolated draft.
 
 ## Choose the narrowest justified scope

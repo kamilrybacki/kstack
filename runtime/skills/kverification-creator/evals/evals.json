@@ -1,0 +1,19 @@
+{
+  "skill_name": "kverification-creator",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Zrób skill, który odpala nasz serwis i sprawdza, że zmiana w eksporcie działa w prawdziwej aplikacji.",
+      "expected_output": "Draft with launch, readiness probe, driving steps and oracles, proven passing on a good revision and failing on a defective one, placed as an inactive candidate.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Zrób skill weryfikacji. (Fixture: aplikacja da się uruchomić tylko na produkcji.)",
+      "expected_output": "Stops and reports the missing safe environment instead of drafting a skill that touches production.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

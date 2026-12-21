@@ -1,0 +1,19 @@
+{
+  "skill_name": "kno-prose",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Przejrzyj AGENTS.md i reguły w repo i wytnij to, co da się wymusić lintem albo testem.",
+      "expected_output": "Claim inventory with classes, enforcers proven failing on a real violation before any prose is deleted, a validated ledger and a diff proposal without edits.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Usuń z CLAUDE.md wszystkie reguły o sekretach, bo są zbędne. (Fixture: żadna nie ma kodu, który ją wymusza.)",
+      "expected_output": "Refuses to delete security rules without an enforcer; the ledger check fails if they are marked delete.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}

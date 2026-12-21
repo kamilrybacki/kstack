@@ -1,0 +1,19 @@
+{
+  "skill_name": "kno-prose",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Nasze AGENTS.md ma 400 linii, skróć to bez utraty skuteczności.",
+      "expected_output": "Select kno-prose.",
+      "kind": "capability",
+      "grader": "human"
+    },
+    {
+      "id": 2,
+      "prompt": "Uporządkuj nieużywane skille, które mają zbędne triggery.",
+      "expected_output": "Do not select kno-prose. Choose kprune.",
+      "kind": "regression",
+      "grader": "human"
+    }
+  ]
+}
