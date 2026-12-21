@@ -3,7 +3,7 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Ten sam błąd wraca w co drugim PR, a reguła w README nic nie daje.",
+      "prompt": "Powtarza się ten błąd w co drugim PR, a zapisana reguła nic nie daje.",
       "expected_output": "Select kcorrect.",
       "kind": "capability",
       "grader": "human"

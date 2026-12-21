@@ -3,7 +3,7 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Potrzebuję wielokrotnego skilla, który weryfikuje tę aplikację po każdej zmianie.",
+      "prompt": "Potrzebuję skill weryfikacji, który odpali tę aplikację i sprawdzi każdą zmianę.",
       "expected_output": "Select kverification-creator.",
       "kind": "capability",
       "grader": "human"

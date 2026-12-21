@@ -230,3 +230,11 @@ def test_pstack_method_routes():
     assert route("zrób audyt instrukcji w AGENTS.md")["selected"] == ["kno-prose"]
     assert route("kverification-creator")["selected"] == ["kverification-creator"]
     assert route("potrzebny skill weryfikacji aplikacji")["selected"] == ["kverification-creator"]
+    for plain in ("fix the class constructor in models.py", "shift left the bits"):
+        assert not {"kcorrect", "kno-prose", "kverification-creator"} & set(route(plain)["selected"])
+    for case, skill in {
+        "Powtarza się ten błąd w co drugim PR, a zapisana reguła nic nie daje.": "kcorrect",
+        "Zrób audyt instrukcji: AGENTS.md ma 400 linii, skróć je bez utraty skuteczności.": "kno-prose",
+        "Potrzebuję skill weryfikacji, który odpali tę aplikację i sprawdzi każdą zmianę.": "kverification-creator",
+    }.items():
+        assert route(case)["selected"] == [skill]

@@ -96,7 +96,7 @@ def check(data, root):
         if dec not in DECISIONS:
             errors.append(f"claim {cid}: unknown decision {dec!r}")
             continue
-        if dec == "enforce" or (dec == "delete" and cls in PROTECTED):
+        if dec == "enforce" or (dec == "delete" and cls in PROTECTED | {"enforceable"}):
             errors += enforcer_errors(c, root)
         if dec == "delete" and cls == "judgment":
             if ablation is None:

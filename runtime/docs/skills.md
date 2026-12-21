@@ -66,6 +66,6 @@
 - [kcarousel](../skills/kcarousel/SKILL.md) — karuzel
 - [knewsletter](../skills/knewsletter/SKILL.md) — newsletter
 - [kbook](../skills/kbook/SKILL.md) — książk
-- [kcorrect](../skills/kcorrect/SKILL.md) — popraw klasę błędów, shift left
+- [kcorrect](../skills/kcorrect/SKILL.md) — popraw klasę błędów
 - [kno-prose](../skills/kno-prose/SKILL.md) — audyt instrukcji, no prose
 - [kverification-creator](../skills/kverification-creator/SKILL.md) — skill weryfikacji aplikacji

@@ -98,6 +98,7 @@ class QA(unittest.TestCase):
             lambda r: r["claims"][2].update(decision="delete"),
             lambda r: r["claims"][2].update(decision="delete", enforcer={"path": "x", "proof": " "}),
             lambda r: r["claims"][0].pop("enforcer"),
+            lambda r: r["claims"][0].pop("enforcer") or r["claims"][0].update(decision="delete"),
             lambda r: r["claims"].append(dict(r["claims"][2])),
             lambda r: r["claims"][1].update(**{"class": "mystery"}),
             lambda r: r["claims"][1].update(decision="maybe"),

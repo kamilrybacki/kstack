@@ -3,7 +3,7 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Nasze AGENTS.md ma 400 linii, skróć to bez utraty skuteczności.",
+      "prompt": "Zrób audyt instrukcji: AGENTS.md ma 400 linii, skróć je bez utraty skuteczności.",
       "expected_output": "Select kno-prose.",
       "kind": "capability",
       "grader": "human"

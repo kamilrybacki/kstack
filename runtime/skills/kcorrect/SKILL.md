@@ -1,6 +1,6 @@
 ---
 name: kcorrect
-description: "Fix a repeated mistake class at the highest level that prevents it (architecture, types, lint, test, docs last) instead of adding another instruction. Use for shift left, popraw klasę błędów or the same mistake keeps coming back."
+description: "Fix a repeated mistake class at the highest level that prevents it (architecture, types, lint, test, docs last) instead of adding another instruction. Use for popraw klasę błędów, powtarza się ten błąd or the same mistake class keeps coming back."
 ---
 
 Method adapted from the public pstack `/correct` idea (no code reused). The instruction is the symptom: a rule that has to be repeated needs an enforcer.
