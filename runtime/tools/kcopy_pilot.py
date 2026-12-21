@@ -5,16 +5,15 @@ The blind model verdicts are pilot evidence for review against the human rubrics
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from difflib import unified_diff
-from hashlib import sha256
 import json
-from pathlib import Path
 import random
 import runpy
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from difflib import unified_diff
+from hashlib import sha256
+from pathlib import Path
 from tempfile import TemporaryDirectory
-
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
 EXECUTOR = "gpt-6.1-terra"
