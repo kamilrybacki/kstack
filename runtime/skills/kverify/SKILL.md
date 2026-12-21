@@ -13,9 +13,25 @@ Observe permissions, routing, cost and data restrictions first. Only use allowed
 
 Give each authorized reviewer a fresh read-only context. Omit author identity, conversation, previous verdicts and solution rationale. Use identical materials and comparable budgets. Keep actual model, provider, version if known and reviewed revision in the audit record. Request:
 
-> Given the attached requirements, exclusions, base, change and test outputs, independently try to falsify each criterion. Return ID, pass/fail/unknown, observable counterexample or supporting evidence, file and line if applicable, impact and shortest reproducer. Distinguish out-of-scope ideas. Do not edit.
+> Given the attached one-sentence goal, requirements, exclusions, base, change and test outputs, independently try to falsify each criterion. Return ID, pass/fail/unknown, observable counterexample or supporting evidence, file and line if applicable, impact and a reproducer: a command, input or test that fails on the candidate. Without a reproducer a finding is a suggestion, not a failure. Distinguish out-of-scope ideas. Do not edit.
+
+Include the one-sentence goal (the restated intent, never the solution rationale) so the reviewer judges against intent, not in the abstract. Review against criteria, not taste: style nitpicks and speculative generality are out of scope unless a criterion names them.
+
+An abstract review round that reproduces nothing is wasted spend. Prefer executable evidence over another review round.
 
 For low risk (localized, reversible) prefer one independent review. For standard changes prefer one cross-provider reviewer. For high risk require cross-provider review and seek two independent reviewers when permitted. Resolve disagreements by reproduction against the contract. A vote cannot override a failing check. A credible unresolved material risk is unknown.
+
+## Evidence over opinion
+
+Map each criterion to the deterministic checks that cover it in the contract `coverage` object (criterion ID to check IDs). A covered criterion needs no model review at low or standard risk. The gate derives it from the checks. A criterion that only judgment can settle stays uncovered and still needs the independent review. High risk never relaxes: it always needs cross-provider review.
+
+A check covers a criterion only when it discriminates. Record `discriminates` on the check (`mutant_exit` nonzero, plus `evidence`) showing it fails on a known-defective revision or mutant and passes on the candidate. Use kmutation or the same repair baseline for the defective side. The gate reads `discriminates` as recorded and cannot verify it, so cite a run or artifact a reviewer can replay. A check that was never seen failing proves nothing, so the gate warns and falls back to review for that criterion.
+
+A reviewer FAIL needs a `reproducer`. The gate treats a FAIL without one as advisory: it warns, spends no repair and earns no cross-provider credit. Ask the reviewer for a reproducer or a PASS. When the policy is required, that review still counts as missing.
+
+Triage every reproduced finding before repairing: accepted, rejected with a counter-reproduction, or out of scope. Do not accept feedback by default, and do not reject it without a reproduction. A reproduced failure is fixed, not argued. The gate does not enforce triage. Keep it in the audit record.
+
+When the same class of finding recurs across two tasks, hand it to kcorrect when that skill is available, so a durable guard replaces another reviewer round. Otherwise record it for the retrospective.
 
 ## Repeatable checks
 

@@ -6,8 +6,8 @@
   "files": [
     {
       "path": "SKILL.md",
-      "size": 6359,
-      "sha256": "2e8695159a7a8961d235f60626b7ed9676a372c1adba0880bc1f6a042052939d"
+      "size": 8574,
+      "sha256": "84a08b7c4692fffc8a0ec6fedbcd8131dabed2d157147b25a21025f348566766"
     },
     {
       "path": "blueprint.v1.json",
@@ -15,9 +15,19 @@
       "sha256": "821fd9a2f948e0623ac8cc9b9248535f71707ba11bdb25afe88e2284832412cf"
     },
     {
+      "path": "examples/contract-covered.json",
+      "size": 172,
+      "sha256": "78ac6f7f29bddb32debc99ac953750075b3c6a6760612cee19072b310bcfa339"
+    },
+    {
       "path": "examples/contract.json",
       "size": 189,
       "sha256": "06c60d97227c96a87d1a47583654e353fea32b20af575951e15f82718ea89746"
+    },
+    {
+      "path": "examples/report-covered.json",
+      "size": 1189,
+      "sha256": "4e65565134a3fe198d4e49dd3c77d854d4d9441805a53c8922700fb6310d1793"
     },
     {
       "path": "examples/report.json",
@@ -26,8 +36,8 @@
     },
     {
       "path": "references/blueprint.md",
-      "size": 5063,
-      "sha256": "7fb89227f81dfff96f80c0affbdfe5bb8e06381372c03f96d89ed3b973df5f62"
+      "size": 5936,
+      "sha256": "612963dfdfb111f93dbce0d64844067ae7888ebb7d2595819e27182dca6e6eb5"
     },
     {
       "path": "scripts/check.py",
@@ -36,8 +46,8 @@
     },
     {
       "path": "scripts/gate.py",
-      "size": 4844,
-      "sha256": "32d083d4ef0e4093ffe220595c843eed08dc216cac6e19ba6be137ad0db8d715"
+      "size": 6501,
+      "sha256": "01bbbfe881a67cdfe2064ebde1d687e534d4d65bf13b83eab63419bb8301fea8"
     }
   ],
   "dependencies": [
