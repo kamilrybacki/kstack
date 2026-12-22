@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Capture an application from a disposable NOCA guest."""
+
+import argparse
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import uuid
+
+
+UNIT = "kstack-noca-visual-smoke"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+GUEST_FILES = (
+    ("guest.sh", "/usr/local/sbin/noca-pilot-guest", "0755"),
+    ("capture.py", "/usr/local/lib/noca-pilot-capture.py", "0644"),
+    ("xorg.conf", "/etc/X11/noca-pilot.conf", "0644"),
+)
+
+
+def build_seed(workdir, app):
+    source = Path(__file__).resolve().with_name("noca")
+    config = {
+        "ssh_pwauth": False,
+        "disable_root": True,
+        "write_files": [
+            {"path": path, "permissions": mode, "content": (source / name).read_text()}
+            for name, path, mode in GUEST_FILES
+        ],
+        "runcmd": [[GUEST_FILES[0][1]]],
+        "power_state": {"mode": "poweroff", "timeout": 45, "delay": "now"},
+    }
+    if app is not None:
+        config["write_files"].append({
+            "path": "/usr/local/bin/noca-visual-app",
+            "permissions": "0755",
+            "encoding": "b64",
+            "content": base64.b64encode(app.read_bytes()).decode("ascii"),
+        })
+    user_data = workdir / "user-data"
+    meta_data = workdir / "meta-data"
+    seed = workdir / "seed.iso"
+    user_data.write_text("#cloud-config\n" + json.dumps(config) + "\n")
+    meta_data.write_text(f"instance-id: kstack-noca-{uuid.uuid4().hex}\n")
+    subprocess.run(["cloud-localds", seed, user_data, meta_data], check=True)
+    return seed
+
+
+def capture(base, output, app):
+    qemu = shutil.which("qemu-system-x86_64")
+    if not qemu:
+        raise RuntimeError("qemu-system-x86_64 is required")
+    available = next(
+        int(line.split()[1])
+        for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.startswith("MemAvailable:")
+    )
+    if available < 2 * 1024 * 1024:
+        raise RuntimeError("The host needs at least 2 GiB of available RAM")
+
+    with tempfile.TemporaryDirectory(prefix="smoke-", dir=base.parent) as tmp:
+        workdir = Path(tmp)
+        disk = workdir / "session.qcow2"
+        result = workdir / "capture.png"
+        seed = build_seed(workdir, app)
+        subprocess.run(
+            ["qemu-img", "create", "-f", "qcow2", "-F", "raw", "-b", base, disk],
+            check=True,
+        )
+        command = [
+            "sudo", "-n", "systemd-run", "--wait", "--collect", f"--unit={UNIT}",
+            f"--property=User={os.getuid()}", "--property=SupplementaryGroups=kvm",
+            "--property=RuntimeMaxSec=5min", "--property=TimeoutStopSec=10s",
+            "--property=CPUQuota=75%",
+            "--property=MemoryMax=1700M", "--property=MemorySwapMax=0",
+            "--property=MemoryAccounting=yes", f"--property=ExecStopPost=/usr/bin/rm -f {disk}",
+            qemu, "-enable-kvm", "-cpu", "host", "-smp", "1", "-m", "1280",
+            "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
+            "-drive", f"file={disk},if=virtio,format=qcow2",
+            "-drive", f"file={seed},media=cdrom,readonly=on",
+            "-device", "virtio-serial-pci",
+            "-chardev", f"file,id=capture,path={result}",
+            "-device", "virtserialport,chardev=capture,name=org.kstack.noca.capture",
+        ]
+        try:
+            subprocess.run(command, check=True)
+        except KeyboardInterrupt:
+            subprocess.run(["sudo", "-n", "systemctl", "stop", UNIT], check=False)
+            raise
+
+        data = result.read_bytes()
+        if not data.startswith(PNG_SIGNATURE) or not data.endswith(b"IEND\xaeB\x60\x82"):
+            raise RuntimeError(f"No complete PNG returned. See journalctl -u {UNIT}.")
+        with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as pending:
+            try:
+                pending.write(data)
+                pending.close()
+                Path(pending.name).replace(output)
+            finally:
+                Path(pending.name).unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="PNG destination")
+    parser.add_argument(
+        "--guest-script", type=Path,
+        help="shell script to open the application as the guest's ubuntu user",
+    )
+    state = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    parser.add_argument("--base", type=Path, default=state / "kstack/noca/base.raw")
+    args = parser.parse_args()
+    try:
+        base = args.base.resolve(strict=True)
+        if not base.is_file() or any(char.isspace() or char in ',%\\' for char in str(base)):
+            raise RuntimeError("Use a regular base image at a simple local path")
+        output = args.output.absolute()
+        if output.resolve() == base:
+            raise RuntimeError("The output must be separate from the base image")
+        with base.with_name("smoke.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError("A NOCA smoke session is already running") from error
+            capture(base, output, args.guest_script)
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+    print(output)
+
+
+if __name__ == "__main__":
+    main()
