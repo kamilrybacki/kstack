@@ -6,7 +6,7 @@ The host needs QEMU, `qemu-img`, `cloud-localds`, systemd, access to `/dev/kvm`,
 
 Prepare the base from an Ubuntu 24.04 x86-64 cloud image. Install `xserver-xorg-core`, `xserver-xorg-video-dummy`, `openbox`, `xauth`, `x11-utils`, `xterm`, `dbus-x11`, `at-spi2-core`, and `gir1.2-atspi-2.0`. Verify the released NOCA Linux controller package against its published checksum and install `computer_controller` at `/opt/noca-pilot/computer_controller`. Shut down the guest before converting the disk to a sparse raw base. Keep the base read-only.
 
-Each run boots a fresh copy-on-write disk with one vCPU, 1,280 MiB of guest RAM and no virtual network interface. A transient systemd unit limits host CPU use to 75% of a core and caps host memory at 1,700 MiB with no swap. It stops the guest after at most five minutes of running, plus the stop timeout. The PNG crosses a virtio serial port, and the session disk is deleted on exit. Use `sudo journalctl -u kstack-noca-visual-smoke` for guest logs.
+Each run boots a fresh copy-on-write disk with one vCPU, 896 MiB of guest RAM and no virtual network interface. A transient systemd unit limits host CPU use to 75% of a core and caps host memory at 1,280 MiB with no swap. Startup requires at least 1,664 MiB of available host memory, leaving 384 MiB of headroom even at the unit limit. The unit stops the guest after at most five minutes of running, plus the stop timeout. The PNG crosses a virtio serial port, and the session disk is deleted on exit. Use `sudo journalctl -u kstack-noca-visual-smoke` for guest logs.
 
 ## Splicedock
 

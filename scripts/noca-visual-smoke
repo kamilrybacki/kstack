@@ -14,6 +14,9 @@ import uuid
 
 
 UNIT = "kstack-noca-visual-smoke"
+GUEST_MEMORY_MIB = 896
+VM_MEMORY_MAX_MIB = 1280
+HOST_MEMORY_RESERVE_MIB = 384
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 GUEST_FILES = (
     ("guest.sh", "/usr/local/sbin/noca-pilot-guest", "0755"),
@@ -59,8 +62,12 @@ def capture(base, output, app):
         for line in Path("/proc/meminfo").read_text().splitlines()
         if line.startswith("MemAvailable:")
     )
-    if available < 2 * 1024 * 1024:
-        raise RuntimeError("The host needs at least 2 GiB of available RAM")
+    required_mib = VM_MEMORY_MAX_MIB + HOST_MEMORY_RESERVE_MIB
+    if available < required_mib * 1024:
+        raise RuntimeError(
+            f"The host needs at least {required_mib} MiB of available RAM "
+            f"({available // 1024} MiB available)"
+        )
 
     with tempfile.TemporaryDirectory(prefix="smoke-", dir=base.parent) as tmp:
         workdir = Path(tmp)
@@ -76,9 +83,9 @@ def capture(base, output, app):
             f"--property=User={os.getuid()}", "--property=SupplementaryGroups=kvm",
             "--property=RuntimeMaxSec=5min", "--property=TimeoutStopSec=10s",
             "--property=CPUQuota=75%",
-            "--property=MemoryMax=1700M", "--property=MemorySwapMax=0",
+            f"--property=MemoryMax={VM_MEMORY_MAX_MIB}M", "--property=MemorySwapMax=0",
             "--property=MemoryAccounting=yes", f"--property=ExecStopPost=/usr/bin/rm -f {disk}",
-            qemu, "-enable-kvm", "-cpu", "host", "-smp", "1", "-m", "1280",
+            qemu, "-enable-kvm", "-cpu", "host", "-smp", "1", "-m", str(GUEST_MEMORY_MIB),
             "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
             "-drive", f"file={disk},if=virtio,format=qcow2",
             "-drive", f"file={seed},media=cdrom,readonly=on",
