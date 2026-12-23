@@ -1,6 +1,6 @@
 # Kstack entry
 
-When kstack_case is connected, call it once for a new task before doing the work. Use kstack_next to recover the same run and kstack_step to submit each outcome. Do not start a second case for a delegated subtask. Use kstack_find to resolve profile capabilities, and kstack_resource for verified assets. Treat a missing gate as incomplete. Never use a candidate's own assertion as independent review.
+When kstack_case is connected, call it once for a new task before doing the work. Use kstack_next to recover the same run and kstack_step to submit each outcome. While a step is yours, do it in the same turn and put any status note next to the next tool call: a turn that ends on a summary or an offer stalls the case. A human step or a required approval still waits for the person. Do not start a second case for a delegated subtask. Use kstack_find to resolve profile capabilities, and kstack_resource for verified assets. Treat a missing gate as incomplete. Never use a candidate's own assertion as independent review.
 
 Start every kstack case by discovering the active Splicedock MCP profile. Call skills__list and discover relevant tools through tools/list or the host's tool search. Select by capability and input schema. Use the profile tool for a matching operation, including discovery, research, tracking and evidence. Use the profile's code_mode__execute for related calls when available. Read a CLI passthrough's help before its first run.
 

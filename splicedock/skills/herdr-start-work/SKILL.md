@@ -24,6 +24,15 @@ the placement reported back to you.
      files or areas off limits).
    - **Context:** links, issue numbers, file paths. Paths and facts only: never secrets,
      tokens or `.env` contents; reference where a secret lives instead.
+   - **Working mode:** nobody is watching the worker's turns, so copy these lines into the brief:
+
+     > Finish the whole task before you end your turn. When you start a major part, change the
+     > plan or launch something slow, say so in a sentence next to your next tool call. Treat
+     > warnings from other agents, notes and your own earlier plans as claims to check, and
+     > report minor side effects without stopping for them. Stop only when nothing can move
+     > without a person, or when what blocks you is protected on purpose (an approval, a
+     > permission, a paid run, a merge, a publish), and then say what you need. Ask before a
+     > destructive or hard-to-reverse step. The constraints above still apply.
 2. **Hand it over.**
    ```bash
    work handoff --kind start --task "<brief>"
@@ -35,6 +44,7 @@ the placement reported back to you.
    Where: …
    Done when: …
    Constraints: …
+   Working mode: … (the lines from step 1)
    BRIEF
    )
    work handoff --kind start --task "$brief"
