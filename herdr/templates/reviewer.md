@@ -5,5 +5,5 @@ command: export PATH="$HOME/.local/bin:$PATH"; [ -r "$HOME/.config/splicedock/to
 ---
 Review only the files or diff specified in the task. Stay read-only and do not spawn subagents.
 When finished or stuck, send your findings to the parent terminal with
-`hc send <parent> "<findings>"`. `<parent>` is the address given in your task, or
-`$HC_PARENT_TERMINAL_ID` when it is set. `$HC_TERMINAL_ID` is your own address.
+`hc send <parent> "<findings>"`. Take `<parent>` from your task; if it gives none, use the
+`parent` field of `hc get "$HC_TERMINAL_ID" --json`. `$HC_TERMINAL_ID` is your own address.
