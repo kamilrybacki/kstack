@@ -1,6 +1,6 @@
 ---
 name: kbook
-description: "Plan or revise a long-form manuscript across chapters. Use for książk or book outline."
+description: "Plan or revise a long-form manuscript across chapters. Use for książka or book outline."
 ---
 
 Build a chapter map of reader questions, promises, evidence and dependencies. Maintain a continuity sheet for terms, people, timeline and unresolved threads. Draft one coherent section at a time.

@@ -1,6 +1,6 @@
 ---
 name: kparallel
-description: "Schedule independent work without overlapping edits. Use for równolegl or parallel tasks."
+description: "Schedule independent work without overlapping edits. Use for równolegle or parallel tasks."
 ---
 
 Build a dependency graph and intersect read and write sets. Include shared generated outputs and lockfiles. Serialize conflicts and cap concurrency to available authorized slots.

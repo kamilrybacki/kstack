@@ -20,7 +20,7 @@ instead; it does not go through the orchestrator.
 1. **Check you are in herdr.** `echo "$HC_TERMINAL_ID"` must print an address (`t…`). If it
    is empty, you are not in a herdr terminal: use `herdr-start-work` (no reply possible).
 2. **Write a self-contained brief** (same rules as `herdr-start-work`: goal, where, done
-   when, constraints, context; no secrets). Add **Report:** what the worker should produce
+   when, constraints, context, working mode; no secrets). Add **Report:** what the worker should produce
    for you (a PR link, a file, a summary in its terminal).
 3. **Hand it over with a reply address.**
    ```bash

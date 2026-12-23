@@ -1,6 +1,6 @@
 ---
 name: kmigration
-description: "Plan a reversible schema, data or interface migration. Use for migracj or migrate data."
+description: "Plan a reversible schema, data or interface migration. Use for migracja or migrate data."
 ---
 
 Map producers, consumers, compatibility window and data invariants. Plan expand, backfill, compare, cutover and retirement. Identify the point where restoration requires a backup.

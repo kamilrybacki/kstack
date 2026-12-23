@@ -1,6 +1,6 @@
 ---
 name: kimplement
-description: "Implement a bounded change against agreed acceptance IDs. Use for zaimplementuj or wdroż funkcj."
+description: "Implement a bounded change against agreed acceptance IDs. Use for zaimplementuj or wdroż funkcję."
 ---
 
 Use the supplied task packet and edit only assigned files. Reproduce the gap, preserve existing contracts and add regression coverage. Keep changes minimal and respect the execution role. When the harness runs checks, leave them to it.

@@ -1,6 +1,6 @@
 ---
 name: kstory
-description: "Structure a narrative around an audience decision. Use for narracj or storytelling."
+description: "Structure a narrative around an audience decision. Use for narracja or storytelling."
 ---
 
 Identify the starting assumption, concrete tension, turning point, evidence and consequence. Arrange beats so each resolves a question raised by the previous beat.

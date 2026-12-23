@@ -29,13 +29,12 @@ Lower context sensitivity tasks:
 - Documentation updates
 - Simple bug fixes
 
-## Extended Thinking + Plan Mode
+## Effort and thinking
 
-Control extended thinking via:
-- **Toggle**: Option+T (macOS) / Alt+T (Windows/Linux)
-- **Config**: Set `alwaysThinkingEnabled` in `~/.claude/settings.json`
-- **Budget cap**: `export MAX_THINKING_TOKENS=10000`
-- **Verbose mode**: Ctrl+O to see thinking output
+On Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 and newer models thinking cannot be turned
+off, and effort (`/effort`) is what changes how much the model thinks. Their default is
+`medium`; raise it only when a task shows it needs more. Nonzero `MAX_THINKING_TOKENS`
+budgets are ignored on adaptive-reasoning models.
 
 Use Plan Mode and several critique rounds only for work the route marks as design at T3.
 

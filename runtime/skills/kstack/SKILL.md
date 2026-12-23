@@ -3,7 +3,7 @@ name: kstack
 description: Route a new kstack case, select skills and tools from the active Splicedock profile, and enforce evidence at stage transitions.
 ---
 
-For a new case call kstack_case once with run and goal. If this is the entry returned by that call, continue the supplied request. Recover with kstack_next, find profile tools with kstack_find, read support files with kstack_resource and return each outcome through kstack_step. Stop on COMPLETE, BLOCKED or STOP. If the bridge is absent use the configured kstack flow CLI. Never start a nested case for a delegated step.
+For a new case call kstack_case once with run and goal. If this is the entry returned by that call, continue the supplied request. Recover with kstack_next, find profile tools with kstack_find, read support files with kstack_resource and return each outcome through kstack_step. Stop on COMPLETE, BLOCKED or STOP. While a step is yours, do it in the same turn and put any status note next to the next tool call: a turn that ends on a summary or an offer stalls the case. A human step or a required approval still waits for the person. If the bridge is absent use the configured kstack flow CLI. Never start a nested case for a delegated step.
 
 Start every kstack case by discovering the active Splicedock MCP profile. Call skills__list and discover relevant tools through tools/list or the host's tool search. Select by capability and input schema. Use the profile tool for a matching operation, including discovery, research, tracking and evidence. Use the profile's code_mode__execute for related calls when available. Read a CLI passthrough's help before its first run.
 

@@ -1,6 +1,6 @@
 ---
 name: kregression
-description: "Measure behavioral drift between a baseline and candidate. Use for regresj or regression."
+description: "Measure behavioral drift between a baseline and candidate. Use for regresja or regression."
 ---
 
 Run identical fixtures with matched environment and seed. Separate pre-existing failures, newly failing cases and recovered cases. Repeat a suspected flaky case under unchanged limits.
