@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 import pytest
 
@@ -25,7 +26,6 @@ def _answers(role_crit):
 def t3(monkeypatch, tmp_path):
     monkeypatch.setenv("T3CODE_THREAD_ID", "0b6f6a1e-1111-2222-3333-444455556666")
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
-    monkeypatch.delenv("HC_PARENT_TERMINAL_ID", raising=False)
     monkeypatch.delenv("JEV_DELEGATED", raising=False)
     monkeypatch.setenv("JEV_AUTOROUTE_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("JEV_AUTOROUTE_CONFIG", str(tmp_path / "auto-route.json"))
@@ -58,15 +58,72 @@ def test_inactive_outside_t3_and_in_delegated_threads(monkeypatch, t3):
     assert not autoroute.active()
 
 
-def test_herdr_top_level_and_child_terminals(monkeypatch, t3):
+def _fake_hc(monkeypatch, reply):
+    """Answer `hc get <tid> --json` with `reply(tid)`; return the list of calls made."""
+    calls = []
+
+    def run(argv, **kwargs):
+        assert argv[1:] == ["get", argv[2], "--json"] and kwargs["timeout"] and kwargs["check"]
+        calls.append(argv[2])
+        out = reply(argv[2])
+        return subprocess.CompletedProcess(argv, 0, out if isinstance(out, str) else json.dumps(out))
+
+    monkeypatch.setattr(autoroute.subprocess, "run", run)
+    return calls
+
+
+@pytest.mark.parametrize("tid, record, routed", [
+    ("t7", {"parent": None}, True),
+    ("t1b", {"parent": None}, True),  # letters start at the 20th terminal, not at children
+    ("t7", {}, True),
+    ("t7", {"parent": "t1"}, False),
+    ("t7", {"parent": "desktop/t3"}, False),
+])
+def test_herdr_routes_only_terminals_without_a_parent(monkeypatch, t3, tid, record, routed):
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.setenv("HC_TERMINAL_ID", tid)
+    _fake_hc(monkeypatch, lambda asked: {"address": asked, **record})
+    assert autoroute.active() is routed
+
+
+@pytest.mark.parametrize("failure", [
+    FileNotFoundError("hc"),
+    subprocess.TimeoutExpired("hc", 1),
+    subprocess.CalledProcessError(1, "hc"),
+    "not json",
+    [],
+    {"error": "not_found"},
+])
+def test_herdr_does_not_route_when_hc_cannot_answer(monkeypatch, t3, failure):
     monkeypatch.delenv("T3CODE_THREAD_ID")
     monkeypatch.setenv("HC_TERMINAL_ID", "t7")
-    assert autoroute.active()
-    monkeypatch.setenv("HC_TERMINAL_ID", "t7b")
+
+    def reply(_tid):
+        if isinstance(failure, BaseException):
+            raise failure
+        return failure
+
+    _fake_hc(monkeypatch, reply)
     assert not autoroute.active()
+
+
+def test_herdr_is_not_asked_for_t3_threads_or_delegated_workers(monkeypatch, t3):
     monkeypatch.setenv("HC_TERMINAL_ID", "t7")
-    monkeypatch.setenv("HC_PARENT_TERMINAL_ID", "t1")
+    calls = _fake_hc(monkeypatch, lambda asked: {"address": asked})
+    assert autoroute.active()
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.setenv("JEV_DELEGATED", "1")
     assert not autoroute.active()
+    assert calls == []
+
+
+def test_herdr_top_level_prompt_delegates_with_hc(fake_jev, monkeypatch, t3):
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t1b")
+    _fake_hc(monkeypatch, lambda asked: {"address": asked, "parent": None})
+    fake_jev.answers = _answers(IMPLEMENT)
+    text = _prompt("add a CSV export to the report helper")["hookSpecificOutput"]["additionalContext"]
+    assert "hc run --bg" in text
 
 
 def test_prompt_routes_and_delegate_enforces(fake_jev, t3):
