@@ -1,6 +1,6 @@
 ---
 name: ksecurity
-description: "Review defensive configuration and dependency hygiene. Use for bezpiecz or security review."
+description: "Review defensive configuration and dependency hygiene. Use for przegląd bezpieczeństwa or security review."
 ---
 
 Inspect maintained dependency versions, permissions, secret handling policy, logging redaction and existing defensive checks using authorized read-only evidence. Keep sensitive data within approved providers.

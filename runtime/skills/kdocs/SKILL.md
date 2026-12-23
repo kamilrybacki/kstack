@@ -1,6 +1,6 @@
 ---
 name: kdocs
-description: "Update technical documentation against implemented behavior. Use for dokumentacj or technical docs."
+description: "Update technical documentation against implemented behavior. Use for dokumentacja techniczna or technical docs."
 ---
 
 Select reader and task, trace actual interfaces and defaults, and verify examples in an authorized environment. Document prerequisites, failure recovery and version boundaries.

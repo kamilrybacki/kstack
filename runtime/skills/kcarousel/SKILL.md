@@ -1,6 +1,6 @@
 ---
 name: kcarousel
-description: "Turn a supported argument into a visual slide sequence for social media. Use for karuzel or carousel."
+description: "Turn a supported argument into a visual slide sequence for social media. Use for karuzela or carousel."
 ---
 
 Map the opening promise, one idea per frame, evidence and final action. Keep text readable on a phone. Supply visual direction, alt text and source placement per frame.

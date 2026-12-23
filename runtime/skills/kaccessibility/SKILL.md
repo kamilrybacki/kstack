@@ -1,6 +1,6 @@
 ---
 name: kaccessibility
-description: "Assess accessibility of an implemented user task. Use for dostępność cyfrow or accessibility."
+description: "Assess accessibility of an implemented user task. Use for dostępność cyfrowa or accessibility."
 ---
 
 Inspect accessible names and roles, keyboard traversal, visible focus, contrast, zoom, validation and status announcements. Combine available automation with manual task evidence.
