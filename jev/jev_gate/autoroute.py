@@ -14,8 +14,9 @@
             files were edited in this thread and delegate_task was never called, block the
             stop once and ask the agent to delegate or say why it did the work inline.
 
-Only top-level T3 threads are routed: T3CODE_THREAD_ID set and not a delegated child
-(`thread:delegated-task:...`), so a delegated worker is never re-routed. Restricted work
+Only top-level sessions are routed, so a delegated worker is never re-routed: a T3 thread
+(T3CODE_THREAD_ID set and not `thread:delegated-task:...`) or a Herdr terminal that
+`hc get` reports without a parent. Restricted work
 is never delegated to opencode, Pi, Gemini (antigravity) or Luna, even with an override phrase.
 Both hooks fail open: any error or a missing decision means no opinion.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -34,6 +36,7 @@ CONFIG_PATH = Path.home() / ".config" / "jev" / "auto-route.json"
 STATE_DIR = Path.home() / ".local" / "state" / "jev" / "autoroute"
 STATE_TTL_S = 7 * 24 * 3600
 MAX_PROMPT_CHARS = 1500
+HC_TIMEOUT_S = 1.0
 OVERRIDE = re.compile(r"bez\s+routingu|bez\s+delegowania|auto-?route\s+off|no\s+auto-?route", re.IGNORECASE)
 DELEGATED_PREFIX = "thread:delegated-task:"
 DELEGATE_TOOL = "mcp__t3-code__delegate_task"
@@ -50,14 +53,27 @@ def _config() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _hc_bin() -> str:
+    local = Path.home() / ".local" / "bin" / "hc"
+    return str(local) if local.exists() else "hc"
+
+
 def _is_herdr_top_level() -> bool:
-    """True for a top-level Herdr terminal (t<digits>); child terminals (e.g. t1b) are skipped."""
+    """True for a Herdr terminal that has no parent.
+
+    Addresses (t1, t19, t1b, ...) are one numbering sequence and say nothing about parentage,
+    and Herdr exports no parent variable, so ask `hc`. If it cannot answer, do not route.
+    """
     tid = os.environ.get("HC_TERMINAL_ID", "").strip()
-    if not tid:
+    if not tid or os.environ.get("JEV_DELEGATED"):
         return False
-    if os.environ.get("HC_PARENT_TERMINAL_ID") or os.environ.get("JEV_DELEGATED"):
+    try:
+        out = subprocess.run([_hc_bin(), "get", tid, "--json"], capture_output=True, text=True,
+                             timeout=HC_TIMEOUT_S, check=True).stdout
+        record = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
-    return bool(re.fullmatch(r"t\d+", tid))
+    return isinstance(record, dict) and record.get("address") == tid and not record.get("parent")
 
 
 def active() -> bool:
@@ -113,7 +129,7 @@ def instruction(decision: dict) -> str:
                     f"still applies: target={_fmt(carried.get('target'))}, reviewer {_fmt(carried.get('review'))}.")
         return head + " Reply directly in this thread; no delegation needed."
     lines = [head]
-    herdr = _is_herdr_top_level() and not os.environ.get("T3CODE_THREAD_ID")
+    herdr = not os.environ.get("T3CODE_THREAD_ID") and _is_herdr_top_level()
     delegate_verb = "hc run --bg (see `hc --skill` / `hc templates`)" if herdr else "mcp__t3-code__delegate_task"
     if role == "research":
         lines.append(f"Research: delegate it with {delegate_verb} target={_fmt(decision['target'])} "
