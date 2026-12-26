@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # sito masks secrets before text goes to Jev. Version and checksums are those of scripts/install-sito.sh.
 FROM scratch AS sito-amd64
-ADD --checksum=sha256:ef702c1daf7766b97abf770ec475400de015aa0916742508c5955bf51271796b \
-    https://github.com/kamilrybacki/sito/releases/download/v1.5.0/sito-x86_64-unknown-linux-musl.tar.gz /sito.tar.gz
+ADD --checksum=sha256:151214113c580b509aa3115a4bf1e34189d1eba4f66a8184979bc1522279f58c \
+    https://github.com/kamilrybacki/sito/releases/download/v1.7.0/sito-x86_64-unknown-linux-musl.tar.gz /sito.tar.gz
 
 FROM scratch AS sito-arm64
-ADD --checksum=sha256:5f821d132de230dd0feee583679d08e2f1ee082a92ee176bf2f08e588c6de822 \
-    https://github.com/kamilrybacki/sito/releases/download/v1.5.0/sito-aarch64-unknown-linux-musl.tar.gz /sito.tar.gz
+ADD --checksum=sha256:b6d070e037d00ccf21bfbb23b41eb2b8416b5e1f1333ba5b71bfdb0a4d887b82 \
+    https://github.com/kamilrybacki/sito/releases/download/v1.7.0/sito-aarch64-unknown-linux-musl.tar.gz /sito.tar.gz
 
 FROM sito-${TARGETARCH} AS sito
 
