@@ -8,6 +8,22 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from jev_gate import redact  # noqa: E402
+
+_REAL_FIND_SITO = redact._find_sito
+
+
+@pytest.fixture(autouse=True)
+def no_sito(monkeypatch):
+    """Tests must not depend on whether this machine has sito."""
+    monkeypatch.setattr(redact, "_find_sito", lambda: None)
+    monkeypatch.setattr(redact, "_told", set())
+
+
+@pytest.fixture()
+def real_find_sito():
+    return _REAL_FIND_SITO
+
 
 @pytest.fixture(autouse=True)
 def isolated_t3_provider_cache(monkeypatch, tmp_path):

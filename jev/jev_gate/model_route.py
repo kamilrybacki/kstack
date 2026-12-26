@@ -375,8 +375,8 @@ def decide(task: str, files: list[str] | None = None, *, deliverable: str = "unk
            scope: str = "unknown", history: str = "none", timeout: float = 15.0) -> dict:
     task = redact(task)[:FIELD_CHARS]
     files = list(files or []) or paths_in(f"{task}\n{history}")
-    state = {"task": task, "deliverable": deliverable[:FIELD_CHARS],
-             "scope": scope[:FIELD_CHARS], "history": redact(history)[:FIELD_CHARS]}
+    state = {"task": task, "deliverable": redact(deliverable)[:FIELD_CHARS],
+             "scope": redact(scope)[:FIELD_CHARS], "history": redact(history)[:FIELD_CHARS]}
     with ThreadPoolExecutor(max_workers=3) as pool:
         probs_future = pool.submit(ask_jev, state, timeout)
         # A short follow-up ("ok, do it") is judged together with the task it continues.

@@ -20,7 +20,12 @@ at the harness's high-frequency decision points.
 - **Deterministic first.** `deny`/`ask` regexes and a read-only fast path run
   locally. Jev only sees the residual commands.
 - **Redacted egress.** Commands, prompts and inspected scripts go through
-  `redact.py` before they leave the host. Unit tests cover this.
+  `redact.py` before they leave the host. It runs
+  [sito](https://github.com/kamilrybacki/sito) first, which also finds keys
+  without a known shape and short passwords, and then its own patterns.
+  `install.sh` installs sito (pinned, with checksum) as `~/.local/bin/sito`. If it
+  is missing, broken or slower than a second, only the patterns run and a warning
+  goes to stderr. Unit tests cover this.
 - **Fails open (hooks), fails closed (route).** If the API is down, slow (2s
   default, `JEV_TIMEOUT`) or the key is missing, hooks print nothing and the
   harness behaves exactly as before. `route` falls back to `restricted`; the only exception is a split between
@@ -32,7 +37,7 @@ at the harness's high-frequency decision points.
 ## Install (main host / any workstation)
 
 ```bash
-./jev/install.sh        # symlinks bin + fragments, registers hooks (backs up configs)
+./jev/install.sh        # symlinks bin + fragments, registers hooks (backs up configs), installs sito
 jev-key-sync            # Vault secret/homelab/typesafe/jev -> ~/.config/jev/api_key (0600)
 ./jev/install.sh --remove   # unregister hooks
 ```

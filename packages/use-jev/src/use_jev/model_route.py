@@ -260,8 +260,8 @@ def choose_model(
     file_list = list(files or []) or paths_in(f"{clean_task}\n{history}")
     state = {
         "task": clean_task,
-        "deliverable": deliverable[:FIELD_CHARS],
-        "scope": scope[:FIELD_CHARS],
+        "deliverable": redact(deliverable)[:FIELD_CHARS],
+        "scope": redact(scope)[:FIELD_CHARS],
         "history": redact(history)[:FIELD_CHARS],
     }
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -298,8 +298,8 @@ def route_task(
         "task": clean_task,
         "files": file_list[:50],
         "current_host": current_host,
-        "deliverable": deliverable[:FIELD_CHARS],
-        "scope": scope[:FIELD_CHARS],
+        "deliverable": redact(deliverable)[:FIELD_CHARS],
+        "scope": redact(scope)[:FIELD_CHARS],
         "history": redact(history)[:FIELD_CHARS],
     }
     with ThreadPoolExecutor(max_workers=2) as pool:

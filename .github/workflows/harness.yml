@@ -41,6 +41,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install pytest
+      - run: bash scripts/install-sito.sh
       - run: python -m pytest -q jev/tests scripts/tests
 
   lint:

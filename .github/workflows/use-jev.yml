@@ -26,6 +26,20 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run pytest -q
 
+  # The image is only pushed from main and from tags. This finds a broken Dockerfile before that.
+  image-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image (never pushed) and mask something in it
+        run: |
+          docker build --tag use-jev:ci .
+          docker run --rm use-jev:ci python -c "
+          from use_jev.redact import redact
+          masked = redact('deploy it with the key ' + 'q7Zr' + 'K2mW9xTb' + '4LpVn8Yc')
+          assert '[secret' in masked, masked"
+
   image:
     needs: test
     if: github.event_name == 'push'
