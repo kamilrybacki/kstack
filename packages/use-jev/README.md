@@ -13,6 +13,15 @@ When mounted behind Splicedock as `name: use_jev` (`type: mcp_proxy`, `transport
 | `use_jev__select_context` | Evaluates conditional context fragments (`[{id, when, content?}]`) in a single batched `noul` request |
 | `use_jev__ask` | Low-level typed Jev call (`choice` / `score` / `noul`) with automatic secret redaction |
 
+## Redaction
+
+Every text goes through `redact.py` before it is sent to Jev. It runs
+[sito](https://github.com/kamilrybacki/sito) first and then its own patterns. The image contains
+sito. Elsewhere `scripts/install-sito.sh` in the root of kstack installs it as `~/.local/bin/sito`;
+without it only the patterns run, and the log says so once. `redact.py` is a copy of
+`jev/jev_gate/redact.py`: change both, a test in `jev/tests` compares them. The versions of sito in
+the `Dockerfile` and in `scripts/install-sito.sh` are compared, too.
+
 ## Local development
 
 ```bash

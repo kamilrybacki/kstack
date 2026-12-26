@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from use_jev import client
+from use_jev import client, redact
 
 TEST_MAIN_HOST = "main-host"
 
@@ -17,6 +17,13 @@ class FakeJev:
         if self.handler is not None:
             return self.handler(state, questions)
         return {}
+
+
+@pytest.fixture(autouse=True)
+def no_sito(monkeypatch):
+    """Tests must not depend on whether this machine has sito."""
+    monkeypatch.setattr(redact, "_find_sito", lambda: None)
+    monkeypatch.setattr(redact, "_told", set())
 
 
 @pytest.fixture(autouse=True)

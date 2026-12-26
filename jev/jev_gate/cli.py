@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import autoroute, client, context, exec_gate, model_route, route
 from .policy import load_policy
-from .redact import redact
+from .redact import redact_data
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -58,8 +58,7 @@ def _hook(mode: str, args: argparse.Namespace, raw: str) -> str:
 
 def _ask(raw: str, timeout: float) -> int:
     request = json.loads(raw)
-    state = request.get("state", "")
-    state = redact(state) if isinstance(state, str) else json.loads(redact(json.dumps(state)))
+    state = redact_data(request.get("state", ""))
     try:
         answers = client.ask(state, request["questions"], model=request.get("model"), timeout=timeout)
     except client.JevError as exc:

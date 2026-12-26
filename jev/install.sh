@@ -18,4 +18,10 @@ for fragment in "$here"/fragments/*.md; do
 done
 
 python3 "$here/register_hooks.py" "$@"
+case " $* " in
+  *" --remove "* | *" --dry-run "*) ;;
+  # Without it redact.py still masks known patterns, so this must not stop the installation.
+  *) bash "$here/../scripts/install-sito.sh" ||
+    echo "WARNING: sito is not installed, only known patterns are masked before text goes to Jev" >&2 ;;
+esac
 echo "jev-bridge installed (compat symlink: jev-gate). Key: $( [[ -s $conf_dir/api_key || -n ${TYPESAFE_API_KEY:-} ]] && echo present || echo 'MISSING - run jev-key-sync')"

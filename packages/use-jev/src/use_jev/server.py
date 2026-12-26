@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
@@ -11,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import client, context_select, host_route, model_route, sensitivity
-from .redact import redact
+from .redact import redact_data
 
 
 def _listen_port() -> int:
@@ -128,7 +127,7 @@ def ask(
     model: str | None = None,
 ) -> dict[str, Any]:
     """Low-level escape hatch: ask Jev custom typed questions (`choice`, `score`, `noul`) with automatic secret redaction."""
-    scrubbed = redact(state) if isinstance(state, str) else json.loads(redact(json.dumps(state)))
+    scrubbed = redact_data(state)
     try:
         answers = client.ask(scrubbed, questions, model=model)
     except client.JevError as exc:
