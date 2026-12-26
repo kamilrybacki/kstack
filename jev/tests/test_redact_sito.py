@@ -100,6 +100,14 @@ def test_the_real_sito_finds_what_no_pattern_knows(real_sito):
     assert redact("git status && npm test") == "git status && npm test"
 
 
+def test_the_real_sito_knows_where_commands_expect_a_password(real_sito):
+    word = "kw7tz" + "4mn"
+    for command in (f"curl -u kamil:{word} x", f"sshpass -p {word} ssh x", f"mysql -p{word} x", f"redis-cli -a {word} x"):
+        assert word in module._patterns(command)
+        assert word not in redact(command)
+    assert redact("docker run -p 8080:80 nginx") == "docker run -p 8080:80 nginx"
+
+
 def test_the_real_sito_masks_inside_data(real_sito):
     state = {"env": {"DB_PASSWORD": "kitten-7-moon", "PORT": 5432}, "log": [f"key {UNSHAPED}", HOMELAB]}
     masked = redact_data(state)

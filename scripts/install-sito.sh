@@ -4,16 +4,16 @@
 # packages/use-jev/Dockerfile pins the same version and checksums; jev/tests compares the two.
 set -euo pipefail
 
-version=1.5.0
+version=1.7.0
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=x86_64-unknown-linux-musl
-    sum=ef702c1daf7766b97abf770ec475400de015aa0916742508c5955bf51271796b ;;
+    sum=151214113c580b509aa3115a4bf1e34189d1eba4f66a8184979bc1522279f58c ;;
   Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-musl
-    sum=5f821d132de230dd0feee583679d08e2f1ee082a92ee176bf2f08e588c6de822 ;;
+    sum=b6d070e037d00ccf21bfbb23b41eb2b8416b5e1f1333ba5b71bfdb0a4d887b82 ;;
   Darwin-x86_64) target=x86_64-apple-darwin
-    sum=faa41bd1d74a8bc9909b730c5dfed0a1a0b22b20e66a82fe9080100baed5f1fa ;;
+    sum=843d5742a074302c3e79bed7d6a7f448ce8c2da8ba11169602a7c661e88ac8f1 ;;
   Darwin-arm64) target=aarch64-apple-darwin
-    sum=1b6535ae356e3a8cba6920531e25006146afd15566c767b5169308bc1c44315a ;;
+    sum=bf6a638e1001659d5c00033f6cbaf09f4f143b63bebae6425e05373274603933 ;;
   *) echo "install-sito: no program for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
 esac
 
