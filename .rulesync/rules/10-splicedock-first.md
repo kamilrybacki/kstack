@@ -16,7 +16,6 @@ globs: ["**/*"]
 | Search personal docs/notes | `obsidian__*` |
 | Cross-session knowledge graph | `memory__*` |
 | Homelab/project knowledge base (gotchas, past decisions, research) | `openviking__*` |
-| Headless browser, web scraping, JS sites | `lightpanda__*` |
 | Run GitHub CLI (issues/PRs/repos) — all repos live under the private `kamilrybacki` account since 2026-10-12 (Forgejo abandoned; the old `kamilandrzejrybacki-inc` GitHub org is archived, never use it) | `gh__help` then `gh__run` |
 | Run Codex CLI from inside Claude | `codex__help` then `codex__run` |
 
