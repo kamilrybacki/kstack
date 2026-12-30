@@ -303,6 +303,9 @@ export class CodexCliAdapter implements ProviderAdapter {
         });
       });
 
+      // A program that ends before it has read the prompt breaks the pipe. Its exit code already says why;
+      // without a listener this error would end the whole server.
+      child.stdin.on("error", () => {});
       child.stdin.write(req.effectivePrompt);
       child.stdin.end();
     });
