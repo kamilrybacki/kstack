@@ -10,7 +10,7 @@ way to hand work from one to the next, and proof before anything counts as done.
 | Part | What it is |
 |---|---|
 | [Rules](RULES.md) | One page that every agent reads. I change it once. |
-| [Skills](runtime/README.md#skills) | 33 instructions: plan a feature, test it, review it, write about it. |
+| [Skills](runtime/README.md#skills) | Instructions for one job each: plan a feature, test it, review it, write about it. |
 | [Engine](runtime/README.md) | Takes an agent through a case step by step. A step without proof does not count. |
 | [herdr-handoff](packages/herdr-handoff/README.md) | Hands a conversation from one agent to another, with only the turns it has not seen. |
 | [use-jev](packages/use-jev/README.md) | Small decisions in a moment, as an MCP server: which model, which machine, how sensitive. |
@@ -19,7 +19,7 @@ way to hand work from one to the next, and proof before anything counts as done.
 
 ## Try it
 
-You need Git, [uv](https://docs.astral.sh/uv/) and Python 3.11+. No model account, and nothing outside the folder changes.
+You need Git, [uv](https://docs.astral.sh/uv/) and Python 3.11+, but no account with any model.
 
 ```bash
 git clone https://github.com/kamilrybacki/kstack.git
