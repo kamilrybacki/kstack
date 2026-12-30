@@ -25,13 +25,13 @@ For low risk (localized, reversible) prefer one independent review. For standard
 
 Map each criterion to the deterministic checks that cover it in the contract `coverage` object (criterion ID to check IDs). A covered criterion needs no model review at low or standard risk. The gate derives it from the checks. A criterion that only judgment can settle stays uncovered and still needs the independent review. High risk never relaxes: it always needs cross-provider review.
 
-A check covers a criterion only when it discriminates. Record `discriminates` on the check (`mutant_exit` nonzero, plus `evidence`) showing it fails on a known-defective revision or mutant and passes on the candidate. Use kmutation or the same repair baseline for the defective side. The gate reads `discriminates` as recorded and cannot verify it, so cite a run or artifact a reviewer can replay. A check that was never seen failing proves nothing, so the gate warns and falls back to review for that criterion.
+A check covers a criterion only when it discriminates. Record `discriminates` on the check (`mutant_exit` nonzero, plus `evidence`) showing it fails on a known-defective revision or mutant and passes on the candidate. Use a mutant you made or the same repair baseline for the defective side. The gate reads `discriminates` as recorded and cannot verify it, so cite a run or artifact a reviewer can replay. A check that was never seen failing proves nothing, so the gate warns and falls back to review for that criterion.
 
 A reviewer FAIL needs a `reproducer`. The gate treats a FAIL without one as advisory: it warns, spends no repair and earns no cross-provider credit. Ask the reviewer for a reproducer or a PASS. When the policy is required, that review still counts as missing.
 
 Triage every reproduced finding before repairing: accepted, rejected with a counter-reproduction, or out of scope. Do not accept feedback by default, and do not reject it without a reproduction. A reproduced failure is fixed, not argued. The gate does not enforce triage. Keep it in the audit record.
 
-When the same class of finding recurs across two tasks, hand it to kcorrect when that skill is available, so a durable guard replaces another reviewer round. Otherwise record it for the retrospective.
+When the same class of finding recurs across two tasks, record it for the retrospective, so that a durable guard can replace another reviewer round.
 
 ## Repeatable checks
 

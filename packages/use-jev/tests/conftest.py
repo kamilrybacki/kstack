@@ -5,6 +5,7 @@ import pytest
 from use_jev import client, redact
 
 TEST_MAIN_HOST = "main-host"
+_REAL_FIND_SITO = redact._find_sito
 
 
 class FakeJev:
@@ -24,6 +25,11 @@ def no_sito(monkeypatch):
     """Tests must not depend on whether this machine has sito."""
     monkeypatch.setattr(redact, "_find_sito", lambda: None)
     monkeypatch.setattr(redact, "_told", set())
+
+
+@pytest.fixture()
+def real_find_sito():
+    return _REAL_FIND_SITO
 
 
 @pytest.fixture(autouse=True)

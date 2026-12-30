@@ -1,6 +1,6 @@
 ---
 name: kscout
-description: "Find and compare existing repositories or libraries against explicit requirements, with cited evidence per criterion. Use for find a library, repo scout, reuse search or znajdź bibliotekę. Not for open-ended topic research (kresearch)."
+description: "Find and compare existing repositories or libraries against explicit requirements, with cited evidence per criterion. Use for find a library, repo scout, reuse search or znajdź bibliotekę. Not for open-ended topic research."
 ---
 
 Method adapted from the public RepoScout idea (no code reused). Run it before writing a new utility or adopting a dependency.

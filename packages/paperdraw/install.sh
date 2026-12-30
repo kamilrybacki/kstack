@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Install the vendored PaperDraw harness on this host. Idempotent.
+# Install PaperDraw on this host. Idempotent.
 #
 #   bash packages/paperdraw/install.sh
 #
-# Copies upstream/ plus kstack's interface/installed.py and the shared config loader into
+# Downloads the version in UPSTREAM.json (upstream.py checks every file) and puts it with kstack's
+# interface/installed.py into
 #   ${KSTACK_PAPERDRAW_HOME:-${XDG_DATA_HOME:-~/.local/share}/kstack/paperdraw}
-# builds a venv there and links ${KSTACK_BIN_DIR:-~/.local/bin}/paperdraw. The copy is
-# self-contained, so nothing depends on where this checkout lives.
+# builds a venv there and links ${KSTACK_BIN_DIR:-~/.local/bin}/paperdraw. After that it needs
+# neither this checkout nor the network.
 #
-# It does NOT touch ~/.claude/skills or ~/.codex/skills (Splicedock owns skills).
-# Agents find the harness through the `paperdraw` launcher and the instruction rule
-# .rulesync/rules/65-paperdraw.md. It never runs a model.
+# It does NOT touch ~/.claude/skills or ~/.codex/skills (Splicedock owns skills), and it never runs a model.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -19,8 +18,6 @@ dest="$(abspath "${KSTACK_PAPERDRAW_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/k
 bin_dir="$(abspath "${KSTACK_BIN_DIR:-$HOME/.local/bin}")"
 marker=".kstack-paperdraw"
 die() { echo "paperdraw: $*" >&2; exit 1; }
-
-python3 "$here/manifest.py" || die "vendored tree drifted from MANIFEST.sha256; refusing to install"
 
 # Never mutate anything that is not ours: no symlinked roots, no overlap with this checkout,
 # and a non-empty folder must carry our marker before its contents are replaced.
@@ -41,10 +38,8 @@ fi
 mkdir -p "$(dirname "$dest")" "$bin_dir"
 stage="$(mktemp -d "$dest.stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp -a "$here/upstream/." "$stage/"
-find "$stage" -name __pycache__ -prune -exec rm -rf {} +
+python3 "$here/upstream.py" "$stage"
 cp "$here/installed.py" "$stage/interface/installed.py"
-cp "$repo/scripts/lib/kstack_env.py" "$stage/interface/kstack_env.py"
 mkdir -p "$stage/bin"
 cp "$here/bin/paperdraw" "$stage/bin/paperdraw"
 chmod 0755 "$stage/bin/paperdraw"

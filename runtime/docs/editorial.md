@@ -20,7 +20,7 @@ W tym poleceniu każdy materiał ma inne uprawnienia. Największe ryzyko to świ
 
 ## Minimalny zestaw skilli
 
-Uzgodnienia 1B, 2C, 3B, 4B i 5B obejmują wspólne wejście, Markdown z JSON, osobne profile autorów i marek, kontrolowaną promocję poprawek oraz niezależną warstwę argumentacji. Siedem skilli jest dostępnych w źródłach projektu jako szkice. [Mapa](../EXPANSIONS.md) prowadzi do ich instrukcji.
+Uzgodnienia 1B, 2C, 3B, 4B i 5B obejmują wspólne wejście, Markdown z JSON, osobne profile autorów i marek, kontrolowaną promocję poprawek oraz niezależną warstwę argumentacji. Siedem skilli jest dostępnych w źródłach projektu jako szkice. [Mapa](../README.md#skills) prowadzi do ich instrukcji.
 
 | Skill | Odpowiedzialność | Przykładowy wynik |
 |---|---|---|

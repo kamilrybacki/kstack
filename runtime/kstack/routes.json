@@ -159,12 +159,10 @@
         "write article"
       ],
       "before": [
-        "kbrief",
         "kvoice"
       ],
       "after": [
-        "kedit",
-        "kfactcheck"
+        "kedit"
       ]
     },
     "kvoice": {
@@ -182,9 +180,7 @@
         "create voice"
       ],
       "before": [],
-      "after": [
-        "kvoice-eval"
-      ]
+      "after": []
     },
     "kcopy": {
       "aliases": [
@@ -193,7 +189,6 @@
         "tekst reklamy"
       ],
       "before": [
-        "kbrief",
         "kvoice"
       ],
       "after": [
@@ -208,7 +203,6 @@
         "social media"
       ],
       "before": [
-        "kbrief",
         "kvoice"
       ],
       "after": [
@@ -221,37 +215,14 @@
         "slide deck",
         "pitch deck"
       ],
-      "before": [
-        "kbrief",
-        "kstory"
-      ],
-      "after": [
-        "kfactcheck"
-      ]
+      "before": [],
+      "after": []
     },
     "kedit": {
       "aliases": [
         "redakcja tekstu",
         "przeredaguj",
         "proofread"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kdiscovery": {
-      "aliases": [
-        "odkrywanie potrzeb",
-        "product discovery",
-        "zbadaj potrzeby"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kgrill": {
-      "aliases": [
-        "podważ założenia",
-        "zakwestionuj",
-        "grill me"
       ],
       "before": [],
       "after": []
@@ -266,40 +237,6 @@
       "before": [],
       "after": []
     },
-    "kdecompose": {
-      "aliases": [
-        "podziel na zadania",
-        "rozbij na zadania",
-        "decompose",
-        "task graph"
-      ],
-      "before": [
-        "kplan"
-      ],
-      "after": []
-    },
-    "kestimate": {
-      "aliases": [
-        "oszacuj",
-        "estymacja",
-        "estimate effort"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kspec": {
-      "aliases": [
-        "specyfikacja produktu",
-        "żywa specyfikacja",
-        "product specification"
-      ],
-      "before": [
-        "kusecase"
-      ],
-      "after": [
-        "kbdd"
-      ]
-    },
     "kcompare": {
       "aliases": [
         "porównaj warianty",
@@ -310,51 +247,6 @@
       "after": [
         "kvisual-review"
       ]
-    },
-    "kwireframe": {
-      "aliases": [
-        "wireframe",
-        "makieta",
-        "szkic interfejsu"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kflow": {
-      "aliases": [
-        "diagram procesu",
-        "proces biznesowy",
-        "process diagram"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kdecision-room": {
-      "aliases": [
-        "decyzje do podjęcia",
-        "decision room",
-        "panel decyzji"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kdesign-review": {
-      "aliases": [
-        "oceń projekt wizualny",
-        "design review",
-        "oceń interfejs"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kvisual-diff": {
-      "aliases": [
-        "porównaj wygląd",
-        "visual diff",
-        "różnice wizualne"
-      ],
-      "before": [],
-      "after": []
     },
     "kimplement": {
       "aliases": [
@@ -375,105 +267,6 @@
         "kverify",
         "kretro"
       ]
-    },
-    "kdispatch": {
-      "aliases": [
-        "deleguj",
-        "rozdziel zadania",
-        "dispatch agent"
-      ],
-      "before": [
-        "kdecompose",
-        "kcontext"
-      ],
-      "after": []
-    },
-    "kparallel": {
-      "aliases": [
-        "równolegl",
-        "parallel tasks",
-        "parallel agents"
-      ],
-      "before": [
-        "kdecompose",
-        "kcontext"
-      ],
-      "after": []
-    },
-    "kworktree": {
-      "aliases": [
-        "worktree",
-        "izoluj gałęzie"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kmerge": {
-      "aliases": [
-        "scal gałęzie",
-        "połącz zmiany",
-        "merge branches"
-      ],
-      "before": [
-        "kimpact"
-      ],
-      "after": [
-        "kregression",
-        "kverify",
-        "kretro"
-      ]
-    },
-    "krepair": {
-      "aliases": [
-        "napraw regresję",
-        "napraw błąd",
-        "fix bug",
-        "repair failure"
-      ],
-      "before": [
-        "kdebug",
-        "kcontext"
-      ],
-      "after": [
-        "kregression",
-        "kverify",
-        "kretro"
-      ]
-    },
-    "kdebug": {
-      "aliases": [
-        "zdiagnozuj",
-        "debug",
-        "znajdź przyczynę"
-      ],
-      "before": [
-        "kcontext"
-      ],
-      "after": []
-    },
-    "krefactor": {
-      "aliases": [
-        "refaktor",
-        "refactor"
-      ],
-      "before": [
-        "kimpact",
-        "ktest"
-      ],
-      "after": [
-        "kregression",
-        "kverify",
-        "kretro"
-      ]
-    },
-    "khandoff": {
-      "aliases": [
-        "przekaż pracę",
-        "handoff",
-        "przekazanie zadania"
-      ],
-      "before": [],
-      "after": []
     },
     "kcontext": {
       "aliases": [
@@ -496,68 +289,6 @@
       ],
       "after": []
     },
-    "kregression": {
-      "aliases": [
-        "regresj",
-        "regression"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kmutation": {
-      "aliases": [
-        "mutation test",
-        "testy mutacyjne"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kproperty": {
-      "aliases": [
-        "property-based",
-        "testy właściwości",
-        "property testing"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kcontract": {
-      "aliases": [
-        "kontrakt api",
-        "contract test",
-        "kompatybilność api"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kaccessibility": {
-      "aliases": [
-        "dostępność cyfrow",
-        "accessibility",
-        "wcag",
-        "a11y"
-      ],
-      "before": [],
-      "after": []
-    },
-    "ksecurity": {
-      "aliases": [
-        "bezpiecz",
-        "security review",
-        "hardening"
-      ],
-      "before": [],
-      "after": []
-    },
-    "karchitecture-review": {
-      "aliases": [
-        "przegląd architektury",
-        "architecture review",
-        "oceń architektur"
-      ],
-      "before": [],
-      "after": []
-    },
     "kcode-review": {
       "aliases": [
         "review kodu",
@@ -568,263 +299,6 @@
       "before": [],
       "after": []
     },
-    "kquality-gate": {
-      "aliases": [
-        "bramki jakości",
-        "quality gate"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kjudge": {
-      "aliases": [
-        "oceń odpowiedzi",
-        "model judge",
-        "llm judge"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kcalibrate": {
-      "aliases": [
-        "kalibracja ocen",
-        "skalibruj",
-        "calibrate judge"
-      ],
-      "before": [
-        "kjudge"
-      ],
-      "after": []
-    },
-    "kmine": {
-      "aliases": [
-        "wydobądź procedury",
-        "mine runs",
-        "analiza historii agentów"
-      ],
-      "before": [],
-      "after": [
-        "kdistill"
-      ]
-    },
-    "kdistill": {
-      "aliases": [
-        "wydestyluj wiedzę",
-        "distill lessons"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kevolve": {
-      "aliases": [
-        "ulepsz skill",
-        "ewolucja skilli",
-        "evolve skill"
-      ],
-      "before": [
-        "kskill-audit"
-      ],
-      "after": [
-        "kbenchmark"
-      ]
-    },
-    "kpromote": {
-      "aliases": [
-        "aktywuj skill",
-        "promote skill",
-        "promocja skilla"
-      ],
-      "before": [
-        "kskill-audit"
-      ],
-      "after": []
-    },
-    "kprune": {
-      "aliases": [
-        "uporządkuj skille",
-        "prune skills"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kexperiment": {
-      "aliases": [
-        "zaprojektuj eksperyment",
-        "controlled experiment"
-      ],
-      "before": [],
-      "after": [
-        "keval-creator"
-      ]
-    },
-    "ktool-creator": {
-      "aliases": [
-        "stwórz narzędzie",
-        "create tool",
-        "wyodrębnij skrypt"
-      ],
-      "before": [],
-      "after": [
-        "ktest"
-      ]
-    },
-    "kknowledge": {
-      "aliases": [
-        "zapisz wiedzę",
-        "baza wiedzy",
-        "knowledge sync"
-      ],
-      "before": [],
-      "after": []
-    },
-    "klineage": {
-      "aliases": [
-        "pochodzenie skilla",
-        "lineage",
-        "proweniencja"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kcommit": {
-      "aliases": [
-        "przygotuj commit",
-        "git commit",
-        "podziel commity"
-      ],
-      "before": [
-        "kverify"
-      ],
-      "after": []
-    },
-    "kchangelog": {
-      "aliases": [
-        "changelog",
-        "lista zmian",
-        "release notes"
-      ],
-      "before": [],
-      "after": []
-    },
-    "krelease": {
-      "aliases": [
-        "przygotuj wydanie",
-        "prepare release",
-        "release plan"
-      ],
-      "before": [
-        "kchangelog",
-        "kship"
-      ],
-      "after": []
-    },
-    "kdocs": {
-      "aliases": [
-        "dokumentacj",
-        "technical docs",
-        "write docs"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kreadme": {
-      "aliases": [
-        "readme"
-      ],
-      "before": [],
-      "after": []
-    },
-    "krunbook": {
-      "aliases": [
-        "runbook",
-        "procedura operacyjna"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kmigration": {
-      "aliases": [
-        "migracj",
-        "migrate data",
-        "migration plan"
-      ],
-      "before": [
-        "kimpact",
-        "kadr"
-      ],
-      "after": [
-        "kverify",
-        "kretro"
-      ]
-    },
-    "kpostmortem": {
-      "aliases": [
-        "postmortem",
-        "analiza incydentu"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kship": {
-      "aliases": [
-        "gotowość do wydania",
-        "ship gate",
-        "go no go"
-      ],
-      "before": [
-        "kverify"
-      ],
-      "after": []
-    },
-    "kresearch": {
-      "aliases": [
-        "research",
-        "zbadaj temat",
-        "przegląd literatury"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kfactcheck": {
-      "aliases": [
-        "sprawdź fakty",
-        "fact check",
-        "factcheck"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kbrief": {
-      "aliases": [
-        "brief komunikacyjny",
-        "przygotuj brief",
-        "creative brief"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kstory": {
-      "aliases": [
-        "narracj",
-        "storytelling",
-        "story arc"
-      ],
-      "before": [],
-      "after": []
-    },
-    "krepurpose": {
-      "aliases": [
-        "przerób na",
-        "repurpose",
-        "wiele kanałów"
-      ],
-      "before": [
-        "kvoice"
-      ],
-      "after": [
-        "kfactcheck"
-      ]
-    },
     "khumanize": {
       "aliases": [
         "uczłowiecz",
@@ -834,66 +308,6 @@
       ],
       "before": [],
       "after": []
-    },
-    "kvoice-eval": {
-      "aliases": [
-        "oceń styl",
-        "voice evaluation",
-        "voice match"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kbrand": {
-      "aliases": [
-        "głos marki",
-        "brand voice",
-        "brand guide"
-      ],
-      "before": [],
-      "after": []
-    },
-    "kcarousel": {
-      "aliases": [
-        "karuzel",
-        "carousel"
-      ],
-      "before": [
-        "kbrief",
-        "kstory"
-      ],
-      "after": [
-        "kedit"
-      ]
-    },
-    "knewsletter": {
-      "aliases": [
-        "newsletter",
-        "biuletyn"
-      ],
-      "before": [
-        "kbrief",
-        "kvoice"
-      ],
-      "after": [
-        "kedit",
-        "kfactcheck"
-      ]
-    },
-    "kbook": {
-      "aliases": [
-        "książk",
-        "book outline",
-        "rozdział"
-      ],
-      "before": [
-        "kbrief",
-        "kstory"
-      ],
-      "after": [
-        "kedit",
-        "kfactcheck"
-      ]
     },
     "kscout": {
       "aliases": [

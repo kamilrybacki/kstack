@@ -1,26 +1,34 @@
-"""Offline checks for packages/paperdraw: the pin, the licences, kstack's model wiring and the installer rules."""
+"""The pinned download, the licences, the model settings and the installer. Only the download needs the network."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
 
 PKG = Path(__file__).resolve().parents[1]
-UP = PKG / "upstream"
 REPO = PKG.parents[1]
+sys.path.insert(0, str(PKG))
+import upstream  # noqa: E402
 
 
-def run_manifest(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(PKG / "manifest.py"), *args], capture_output=True, text=True)
+@pytest.fixture(scope="session")
+def tree(tmp_path_factory) -> Path:
+    """PaperDraw as install.sh gets it."""
+    folder = tmp_path_factory.mktemp("upstream")
+    r = subprocess.run([sys.executable, str(PKG / "upstream.py"), str(folder)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return folder
 
 
-def load_installed(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    """Import installed.py next to the real upstream interface/ with an isolated HOME; print the result as JSON."""
+def load_installed(tree: Path, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """Import installed.py next to the real interface/ with an isolated HOME; print the result as JSON."""
     code = (
         "import json, sys; sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2]);"
         "import installed; print(json.dumps({'families': {k: v.__name__ for k, v in installed.FAMILIES.items()},"
@@ -29,69 +37,85 @@ def load_installed(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[st
     )
     base = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "data"),
             "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "PYTHONDONTWRITEBYTECODE": "1"}
-    return subprocess.run([sys.executable, "-I", "-B", "-c", code, str(UP / "interface"), str(PKG)],
+    return subprocess.run([sys.executable, "-I", "-B", "-c", code, str(tree / "interface"), str(PKG)],
                           capture_output=True, text=True, env={**base, **env})
 
 
-def test_tree_matches_manifest():
-    r = run_manifest()
-    assert r.returncode == 0, r.stdout + r.stderr
+def archive(**files: str | None) -> bytes:
+    """Like GitHub's: one folder around everything. A file without text is a link."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, text in files.items():
+            member = tarfile.TarInfo(f"PaperDraw-abc/{name}")
+            if text is None:
+                member.type, member.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            else:
+                member.size = len(text)
+            tar.addfile(member, io.BytesIO((text or "").encode()))
+    return out.getvalue()
 
 
-def test_manifest_rejects_unknown_option():
-    assert run_manifest("--wirte").returncode == 2
+@pytest.fixture()
+def fake(tmp_path, monkeypatch):
+    """upstream.py with its own manifest and an archive from here instead of GitHub."""
+    monkeypatch.setattr(upstream, "MANIFEST", tmp_path / "MANIFEST.sha256")
+
+    def run(*args: str, **files: str | None) -> str | None:
+        monkeypatch.setattr(upstream, "download", lambda: archive(**files))
+        return upstream.main([str(tmp_path / "out"), *args])
+
+    return run
 
 
-def test_manifest_flags_symlinks(tmp_path):
-    copy = tmp_path / "pkg"
-    (copy / "upstream").mkdir(parents=True)
-    for name in ("manifest.py", "MANIFEST.sha256"):
-        (copy / name).write_text((PKG / name).read_text())
-    (copy / "upstream" / "LICENSE").symlink_to(UP / "LICENSE")
-    r = subprocess.run([sys.executable, str(copy / "manifest.py"), "--write"], capture_output=True, text=True)
-    assert r.returncode == 1 and "LICENSE" in r.stderr
+def test_download_writes_only_what_the_manifest_knows(tmp_path, fake):
+    assert fake("--write", LICENSE="a", README="b") is None
+    assert (tmp_path / "out" / "LICENSE").read_text() == "a"
+    (tmp_path / "out" / "LICENSE").unlink()
+    assert "README" in fake(LICENSE="a", README="changed")
+    assert "README" in fake(LICENSE="a")
+    assert "extra" in fake(LICENSE="a", README="b", extra="c")
+    assert not (tmp_path / "out" / "LICENSE").exists()
+    assert fake(LICENSE="a", README="b", **{"CLAUDE.md": None}) is None
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["LICENSE", "README"]
 
 
-def test_manifest_detects_drift(tmp_path):
-    copy = tmp_path / "pkg"
-    copy.mkdir()
-    (copy / "manifest.py").write_text((PKG / "manifest.py").read_text())
-    (copy / "MANIFEST.sha256").write_text((PKG / "MANIFEST.sha256").read_text())
-    (copy / "upstream").mkdir()
-    r = subprocess.run([sys.executable, str(copy / "manifest.py")], capture_output=True, text=True)
-    assert r.returncode == 1
+@pytest.mark.parametrize("files", [{"LICENSE": None}, {"../escape": "x"}, {"a/../../escape": "x"}])
+def test_download_refuses_links_and_paths_outside(tmp_path, fake, files):
+    assert "not a plain file" in fake("--write", **files)
+    assert not (tmp_path / "out").exists() and not (tmp_path / "escape").exists()
+
+
+def test_download_rejects_unknown_option():
+    assert upstream.main(["out", "--wirte"]) == upstream.__doc__
+    assert upstream.main([]) == upstream.__doc__
 
 
 def test_pin_record():
     pin = json.loads((PKG / "UPSTREAM.json").read_text())
     assert re.fullmatch(r"[0-9a-f]{40}", pin["commit"])
     assert pin["license"] == "Apache-2.0"
-    assert not (UP / "CLAUDE.md").exists()
 
 
-def test_licence_files_present():
-    assert "Apache License" in (UP / "LICENSE").read_text()
-    assert list((UP / "fonts").glob("*-OFL.txt"))
+def test_licence_files_present(tree):
+    assert not (tree / "CLAUDE.md").exists()
+    assert "Apache License" in (tree / "LICENSE").read_text()
+    assert list((tree / "fonts").glob("*-OFL.txt"))
+    assert "pymupdf" in (tree / "requirements.txt").read_text().lower()
     notice = (PKG / "NOTICE.md").read_text()
-    for needle in ("Apache-2.0", "CC BY 4.0", "OFL", "AGPL", "Not vendored"):
+    for needle in ("Apache-2.0", "CC BY 4.0", "OFL", "AGPL"):
         assert needle in notice
 
 
-def test_pymupdf_is_not_vendored():
-    assert not [p for p in UP.rglob("*") if p.is_dir() and p.name.lower() in {"fitz", "pymupdf"}]
-    assert "pymupdf" in (UP / "requirements.txt").read_text().lower()
-
-
-def test_defaults_are_cheap(tmp_path):
-    r = load_installed(tmp_path)
+def test_defaults_are_cheap(tree, tmp_path):
+    r = load_installed(tree, tmp_path)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert out["families"] == {"claude": "claude_code"}
     assert (out["claude_model"], out["claude_places"], out["gpt_model"]) == ("sonnet", 1, None)
 
 
-def test_env_overrides(tmp_path):
-    r = load_installed(tmp_path, KSTACK_PAPERDRAW_FAMILIES="both", KSTACK_PAPERDRAW_CLAUDE_MODEL="opus",
+def test_env_overrides(tree, tmp_path):
+    r = load_installed(tree, tmp_path, KSTACK_PAPERDRAW_FAMILIES="both", KSTACK_PAPERDRAW_CLAUDE_MODEL="opus",
                        KSTACK_PAPERDRAW_PLACES="2")
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
@@ -99,16 +123,15 @@ def test_env_overrides(tmp_path):
     assert (out["claude_model"], out["claude_places"], out["gpt_model"]) == ("opus", 2, "gpt-6.3-terra")
 
 
-def test_env_file_is_read(tmp_path):
+def test_env_file_is_read(tree, tmp_path):
     cfg = tmp_path / "cfg" / "kstack"
     cfg.mkdir(parents=True)
-    (cfg / "env").write_text("KSTACK_PAPERDRAW_PLACES=3\n")
-    lib = tmp_path / "data" / "kstack" / "lib"
-    lib.mkdir(parents=True)
-    (lib / "kstack_env.py").write_text((REPO / "scripts" / "lib" / "kstack_env.py").read_text())
-    r = load_installed(tmp_path)
+    (cfg / "env").write_text(
+        "# KSTACK_PAPERDRAW_PLACES=4\n\nexport KSTACK_PAPERDRAW_PLACES = 3\nKSTACK_PAPERDRAW_CLAUDE_MODEL='opus'\n")
+    r = load_installed(tree, tmp_path)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout)["claude_places"] == 3
+    out = json.loads(r.stdout)
+    assert (out["claude_places"], out["claude_model"]) == (3, "opus")
 
 
 @pytest.mark.parametrize("key,value", [
@@ -116,14 +139,14 @@ def test_env_file_is_read(tmp_path):
     ("KSTACK_PAPERDRAW_FAMILIES", "gemini"), ("KSTACK_PAPERDRAW_FAMILIES", "claude,claude"),
     ("KSTACK_PAPERDRAW_CLAUDE_MODEL", "opus; rm -rf /"), ("KSTACK_PAPERDRAW_CLAUDE_MODEL", "$(id)"),
 ])
-def test_bad_values_are_refused(tmp_path, key, value):
-    r = load_installed(tmp_path, **{key: value})
+def test_bad_values_are_refused(tree, tmp_path, key, value):
+    r = load_installed(tree, tmp_path, **{key: value})
     assert r.returncode != 0
     assert "ValueError" in r.stderr
 
 
-def test_gpt_only_ignores_obsolete_claude_model(tmp_path):
-    r = load_installed(tmp_path, KSTACK_PAPERDRAW_FAMILIES="gpt", KSTACK_PAPERDRAW_CLAUDE_MODEL="not a model!")
+def test_gpt_only_ignores_obsolete_claude_model(tree, tmp_path):
+    r = load_installed(tree, tmp_path, KSTACK_PAPERDRAW_FAMILIES="gpt", KSTACK_PAPERDRAW_CLAUDE_MODEL="not a model!")
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["families"] == {"gpt": "codex"}
 
@@ -212,6 +235,6 @@ def test_launcher_paths(tmp_path):
 
 
 def test_package_has_no_site_values():
-    own = [PKG / n for n in ("install.sh", "installed.py", "manifest.py", "README.md", "NOTICE.md", "bin/paperdraw")]
+    own = [PKG / n for n in ("install.sh", "installed.py", "upstream.py", "README.md", "NOTICE.md", "bin/paperdraw")]
     for f in own:
         assert not re.search(r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b|" + "lw" + "-main", f.read_text()), f.name

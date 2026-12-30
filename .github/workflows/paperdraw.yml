@@ -3,9 +3,9 @@ name: paperdraw
 on:
   push:
     branches: [main]
-    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml', 'scripts/lib/kstack_env.py', 'scripts/install-packages.sh']
+    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml']
   pull_request:
-    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml', 'scripts/lib/kstack_env.py', 'scripts/install-packages.sh']
+    paths: ['packages/paperdraw/**', '.github/workflows/paperdraw.yml']
 
 permissions:
   contents: read
@@ -23,3 +23,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install pytest
       - run: python3 -m pytest -q packages/paperdraw/tests
+      - name: Install it for real
+        run: |
+          bash packages/paperdraw/install.sh
+          test -f "$(~/.local/bin/paperdraw skill)"

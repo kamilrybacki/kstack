@@ -32,13 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build the image (never pushed) and mask something in it
+      - name: Build the image (never pushed) and run the masking tests with the sito inside it
         run: |
           docker build --tag use-jev:ci .
-          docker run --rm use-jev:ci python -c "
-          from use_jev.redact import redact
-          masked = redact('deploy it with the key ' + 'q7Zr' + 'K2mW9xTb' + '4LpVn8Yc')
-          assert '[secret' in masked, masked"
+          docker run --rm --user root --env NEEDS_SITO=1 --volume "$PWD/tests:/tests:ro" use-jev:ci sh -c "
+            uv pip install --system --quiet pytest && python -m pytest -q -p no:cacheprovider /tests/test_redact.py"
 
   image:
     needs: test
