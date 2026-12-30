@@ -1,4 +1,4 @@
-FROM node:20-slim AS builder
+FROM node:24-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci --no-audit --no-fund
@@ -6,7 +6,7 @@ COPY src ./src
 COPY test ./test
 RUN npm run build
 
-FROM node:20-slim AS runtime
+FROM node:24-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # ssh client: with HERDR_HANDOFF_REMOTE_SSH set, claude/codex run on a remote host over ssh.
