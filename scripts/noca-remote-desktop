@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Queue and retrieve captures from the host's disposable desktop runner."""
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+import uuid
+
+
+UNIT = "kstack-remote-desktop-capture.service"
+CAPTURE_ID = re.compile(r"[0-9a-f]{32}")
+SCENARIO = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_CAPTURES = 32
+RETENTION_SECONDS = 24 * 60 * 60
+# Allow the inner VM its runtime and stop timeout, plus boot preparation.
+JOB_RUNTIME_SECONDS = 360
+STATE = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "kstack/noca"
+LAUNCHER = Path(__file__).resolve().with_name("noca-visual-smoke")
+
+
+def systemctl(*args):
+    return subprocess.run(
+        ["systemctl", *args], capture_output=True, text=True, timeout=10,
+    )
+
+
+def validate(value, pattern, message):
+    if not pattern.fullmatch(value):
+        raise ValueError(message)
+    return value
+
+
+def job_dir(capture_id):
+    validate(capture_id, CAPTURE_ID, "Invalid capture ID.")
+    return STATE / "captures" / capture_id
+
+
+def scenario_args(scenario):
+    validate(scenario, SCENARIO, "Invalid scenario name.")
+    if scenario == "smoke":
+        return []
+    directory = (STATE / "scenarios").resolve()
+    script = (directory / f"{scenario}.sh").resolve()
+    if script.parent != directory or not script.is_file():
+        raise ValueError("Unknown desktop scenario.")
+    return ["--guest-script", str(script)]
+
+
+def prune_jobs(current, now):
+    previous = []
+    for candidate in current.parent.iterdir():
+        if candidate == current or not CAPTURE_ID.fullmatch(candidate.name):
+            continue
+        try:
+            modified = candidate.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        if now - modified > JOB_RUNTIME_SECONDS + 15 or (candidate / "capture.png").is_file() or (candidate / "failed").exists():
+            previous.append((modified, candidate))
+    for index, (modified, candidate) in enumerate(sorted(previous)):
+        if index <= len(previous) - MAX_CAPTURES or now - modified > RETENTION_SECONDS:
+            shutil.rmtree(candidate, ignore_errors=True)
+
+
+def start(scenario):
+    scenario_args(scenario)
+    directory = STATE / "captures"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    capture_id = uuid.uuid4().hex
+    job = job_dir(capture_id)
+    job.mkdir(mode=0o700)
+    command = [
+        "sudo", "-n", "systemd-run", "--collect", f"--unit={UNIT}",
+        f"--property=User={os.getuid()}", f"--property=RuntimeMaxSec={JOB_RUNTIME_SECONDS}",
+        "--property=TimeoutStopSec=10s", f"--setenv=XDG_DATA_HOME={STATE.parent.parent}",
+        str(Path(__file__).resolve()),
+        "_run", capture_id, scenario,
+    ]
+    try:
+        started = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        # systemd may have accepted the job before the client timed out.
+        return {"capture_id": capture_id, "status": "pending", "retry_after_seconds": 10}
+    if started.returncode:
+        job.rmdir()
+        if systemctl("is-active", "--quiet", UNIT).returncode == 0:
+            return {"status": "busy", "retry_after_seconds": 15}
+        raise RuntimeError("The desktop capture unit could not be started.")
+    return {"capture_id": capture_id, "status": "pending", "retry_after_seconds": 10}
+
+
+def run_capture(capture_id, scenario):
+    job = job_dir(capture_id)
+    if not job.is_dir():
+        raise ValueError("Capture directory is missing.")
+    # systemd serializes workers through UNIT. Only the worker prunes.
+    try:
+        prune_jobs(job, time.time())
+        subprocess.run(
+            [LAUNCHER, *scenario_args(scenario), job / "capture.png"],
+            check=True,
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        (job / "failed").touch()
+        raise
+
+
+def get_capture(capture_id):
+    job = job_dir(capture_id)
+    try:
+        age = time.time() - job.stat().st_mtime
+    except FileNotFoundError:
+        raise ValueError("Capture not found or expired.") from None
+    if age > RETENTION_SECONDS:
+        raise ValueError("Capture not found or expired.")
+    png = job / "capture.png"
+    if png.is_file():
+        with png.open("rb") as file:
+            data = file.read(MAX_IMAGE_BYTES + 1)
+        if len(data) > MAX_IMAGE_BYTES:
+            raise RuntimeError("Capture exceeds the 4 MiB image limit.")
+        return {
+            "capture_id": capture_id, "status": "ready",
+            "png_base64": base64.b64encode(data).decode("ascii"),
+        }
+    if (job / "failed").exists() or age > JOB_RUNTIME_SECONDS + 15:
+        return {"capture_id": capture_id, "status": "failed"}
+    return {"capture_id": capture_id, "status": "pending", "retry_after_seconds": 10}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("start").add_argument("scenario")
+    commands.add_parser("get").add_argument("capture_id")
+    worker = commands.add_parser("_run")
+    worker.add_argument("capture_id")
+    worker.add_argument("scenario")
+    args = parser.parse_args()
+    try:
+        if args.action == "_run":
+            run_capture(args.capture_id, args.scenario)
+            return
+        result = start(args.scenario) if args.action == "start" else get_capture(args.capture_id)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        if args.action == "_run":
+            raise
+        message = str(error) if isinstance(error, (RuntimeError, ValueError)) else "Desktop capture host is unavailable."
+        result = {"status": "error", "message": message}
+    print(json.dumps(result, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()
