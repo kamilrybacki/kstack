@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# sito masks secrets before text goes to Jev. Version and checksums are those of scripts/install-sito.sh.
+# sito masks secrets before text goes to Jev. The checksums are those of its release.
 FROM scratch AS sito-amd64
 ADD --checksum=sha256:151214113c580b509aa3115a4bf1e34189d1eba4f66a8184979bc1522279f58c \
     https://github.com/kamilrybacki/sito/releases/download/v1.7.0/sito-x86_64-unknown-linux-musl.tar.gz /sito.tar.gz

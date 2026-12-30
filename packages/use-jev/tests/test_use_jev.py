@@ -15,16 +15,6 @@ def test_redact_scrubs_tokens_and_bearer():
     assert redact.MASK in out
 
 
-def test_redact_puts_sito_in_front_of_the_patterns(tmp_path, monkeypatch):
-    masked = "[secret" + "-1a2b]"
-    program = tmp_path / "sito"
-    program.write_text(f"#!/bin/sh\nsed 's/kitten-7/{masked}/g'\n")
-    program.chmod(0o755)
-    monkeypatch.setattr(redact, "_find_sito", lambda: str(program))
-    token = "tmx_" + "0123456789abcdef" * 2
-    assert redact.redact(f"PASSWORD=kitten-7 {token}") == f"PASSWORD={masked} {redact.MASK}"
-
-
 def test_everything_written_for_a_route_is_masked(fake_jev, main_host):
     token = "tmx_" + "0123456789abcdef" * 2
     texts = {"deliverable": f"a {token}", "scope": f"b {token}", "history": f"c {token}"}

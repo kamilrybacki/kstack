@@ -1,10 +1,8 @@
 """Mask credentials in text before it leaves the homelab.
 
-sito (https://github.com/kamilrybacki/sito) goes first. It also finds keys without a known shape and short passwords, and puts
-`[secret-1a2b]` in their place, so Jev can still tell two of them apart. The patterns below run on what is left. They are also
-what remains when sito isn't installed (scripts/install-sito.sh), or doesn't answer in time.
-
-This file exists twice, in jev/jev_gate and in packages/use-jev, because the packages are independent. jev/tests compares them.
+sito (https://github.com/kamilrybacki/sito) goes first. It also finds keys without a known shape and short passwords,
+and puts `[secret-1a2b]` in their place, so Jev can still tell two of them apart. The patterns below run on what is
+left. They are also what remains when sito isn't installed, or doesn't answer in time.
 """
 
 from __future__ import annotations
@@ -19,7 +17,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 MASK = "[REDACTED]"
-# A call takes a few milliseconds. The hooks have two seconds for everything.
+# A call takes a few milliseconds.
 SITO_TIMEOUT = 1.0
 
 _TOKEN_PATTERNS = [
@@ -70,11 +68,11 @@ def _without_sito(why: str) -> None:
     """Says once per process that only the patterns are at work."""
     if why not in _told:
         _told.add(why)
-        log.warning("%s, so only known patterns are masked. scripts/install-sito.sh in kstack installs it.", why)
+        log.warning("%s, so only known patterns are masked. See https://github.com/kamilrybacki/sito", why)
 
 
 def _find_sito() -> str | None:
-    # Hooks often run with a PATH that has no ~/.local/bin.
+    # Also with a PATH that has no ~/.local/bin.
     return shutil.which("sito") or shutil.which("sito", path=str(Path.home() / ".local" / "bin"))
 
 

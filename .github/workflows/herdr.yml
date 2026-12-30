@@ -4,9 +4,9 @@ on:
   push:
     branches: [main]
     tags: ['herdr-handoff-v*.*.*']
-    paths: ['packages/herdr-*/**', '.github/workflows/herdr.yml']
+    paths: ['packages/herdr-handoff/**', '.github/workflows/herdr.yml']
   pull_request:
-    paths: ['packages/herdr-*/**', '.github/workflows/herdr.yml']
+    paths: ['packages/herdr-handoff/**', '.github/workflows/herdr.yml']
 
 permissions:
   contents: read
@@ -15,20 +15,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [herdr-work, herdr-handoff]
     defaults:
       run:
-        working-directory: packages/${{ matrix.package }}
+        working-directory: packages/herdr-handoff
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24 # as in the Dockerfile
           cache: npm
-          cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
+          cache-dependency-path: packages/herdr-handoff/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm test
 

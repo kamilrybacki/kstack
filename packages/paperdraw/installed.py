@@ -2,7 +2,7 @@
 
 Upstream ships `installed.example.py` (Opus, Codex Astra, four conversations at once). That is a deliberate spend
 decision, so kstack defaults to one Claude family on a Sonnet-class model with one conversation at a time, and every step up is
-an explicit key in ~/.config/kstack/env (see config/kstack.env.example):
+an explicit key in ~/.config/kstack/env:
 
   KSTACK_PAPERDRAW_FAMILIES      claude, gpt, both or claude,gpt        default: claude
   KSTACK_PAPERDRAW_CLAUDE_MODEL  model alias or id for `claude -p`     default: sonnet
@@ -15,30 +15,22 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from pathlib import Path
 
 import claude_code
 
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}")
-_LIB = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "kstack" / "lib"
 
 
 def _file_values() -> dict[str, str]:
-    """Keys from ~/.config/kstack/env through the shared loader.
-
-    install.sh ships the loader next to this file (interface/kstack_env.py); a copy under
-    ~/.local/share/kstack/lib is the fallback. If neither exists the process environment alone is used.
-    """
-    sys.path.append(str(_LIB))
+    """KEY=VALUE lines of ~/.config/kstack/env. A value may stand in quotes."""
+    base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     try:
-        import kstack_env  # type: ignore[import-not-found]
-    except ImportError:
+        lines = (Path(base) / "kstack" / "env").read_text(encoding="utf-8").splitlines()
+    except OSError:
         return {}
-    finally:
-        if sys.path and sys.path[-1] == str(_LIB):
-            sys.path.pop()
-    return kstack_env.load_file()
+    pairs = (line.split("=", 1) for line in lines if "=" in line and not line.lstrip().startswith("#"))
+    return {key.strip().removeprefix("export ").strip(): value.strip().strip("\"'") for key, value in pairs}
 
 
 _FILE = _file_values()

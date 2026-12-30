@@ -17,10 +17,8 @@ When mounted behind Splicedock as `name: use_jev` (`type: mcp_proxy`, `transport
 
 Every text goes through `redact.py` before it is sent to Jev. It runs
 [sito](https://github.com/kamilrybacki/sito) first and then its own patterns. The image contains
-sito. Elsewhere `scripts/install-sito.sh` in the root of kstack installs it as `~/.local/bin/sito`;
-without it only the patterns run, and the log says so once. `redact.py` is a copy of
-`jev/jev_gate/redact.py`: change both, a test in `jev/tests` compares them. The versions of sito in
-the `Dockerfile` and in `scripts/install-sito.sh` are compared, too.
+sito. Elsewhere put it into `~/.local/bin`; without it only the patterns run, and the log says so once.
+`tests/test_redact.py` also runs inside the image, with the real sito, for every pull request.
 
 ## Local development
 

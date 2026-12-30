@@ -1,32 +1,39 @@
-# AGENTS.md — kstack
+# Working in this repository
 
-## Purpose
+Public. What my agents share: a page of rules, their skills, the engine behind the skills and three programs.
 
-The agent harness for my machines: instructions, skills, hooks, Jev routing,
-Splicedock clients, plus the herdr and use-jev packages. Public repo.
+| Path | What | Where it is used |
+|---|---|---|
+| `RULES.md` | rules for every agent, one page | Ansible links it as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `runtime/skills/` | the skills | Splicedock serves them |
+| `runtime/kstack/`, `runtime/packages/core/` | the engine: a case step by step, with proof for every step | other projects install it from here |
+| `packages/herdr-handoff/` | moves a conversation from one agent to another | image, runs in my cluster |
+| `packages/use-jev/` | quick typed decisions | image, runs in my cluster |
+| `packages/paperdraw/` | installs PaperDraw | `install.sh` |
+| `herdr/` | how `hc` starts agents | linked on the machines |
 
-## Rules for agents working here
+A merge changes nothing by itself. The machines and Splicedock use a commit that my homelab repository pins, the cluster
+uses tagged images.
 
-- **Public repo.** Never commit secrets, tokens, internal hostnames with credentials,
-  or private email addresses. Secrets come from Vault at runtime.
-- **No site values.** Real hostnames, IPs, domains, SSH targets and mount paths go in
-  `~/.config/kstack/env`, never in the repo. Code reads them through the kstack config
-  readers; tests and docs use fixtures (`main-host`, `*.example.invalid`, `10.0.0.x`,
-  `/mnt/nas/code`). Add every new key to `config/kstack.env.example`.
-- **Live config.** Symlinks in `~/.local/bin`, `~/.config/jev/fragments`, user systemd
-  units and hook commands in `~/.claude/settings.json` point into this checkout at
-  `~/Code/kstack`. Moving or renaming a file can break a running harness. Grep
-  `hooks/registry.json`, `jev/install.sh`, `splicedock/install.sh` and
-  `scripts/install-packages.sh` before you move anything.
-- **Instruction text** is edited in `.rulesync/rules/`, never in the rendered files
-  (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, Pi). Run `npm run agents:sync` after.
-- **Hooks** are declared once in `hooks/registry.json`. Do not hand-edit hook entries
-  marked as managed in harness configs. The marker `dotfiles-hooks-registry` and the
-  state dir with that name are kept on purpose: renaming them orphans installed hooks.
-- **Packages** are independent. Run each package's tests from its own directory:
-  `packages/use-jev`: `uv run ruff check src tests && uv run pytest -q`;
-  `packages/herdr-*`: `npm test`; `packages/paperdraw`: `python3 -m pytest -q packages/paperdraw/tests`
-  (vendored upstream, pinned by `UPSTREAM.json` + `MANIFEST.sha256`, no release tag); root: `python3 -m pytest -q jev/tests scripts/tests`.
-- **Releases** are tags with a package prefix (`use-jev-v0.1.3`). A bare `v*` tag
-  builds nothing.
-- Conventional commits. Never push to `main` without being asked.
+## Rules
+
+- **Public.** No secrets, no private e-mail addresses, no real host names, IP addresses, domains or mount paths. A site's
+  settings come from the environment or `~/.config/kstack/env`; the README of each package lists its keys. Examples use
+  `main-host`, `*.example.invalid` and `10.0.0.x`.
+- **Other projects import the engine**: `kstack.engine`, `kstack.dock`, `kstack.flows` and `kstack_core`. Keep these
+  names and what they return.
+- **Skills**: how to change, add or remove one is in [runtime/README.md](runtime/README.md#changing-a-skill). `kverify`
+  and `kperf` are pinned by checksum.
+- **Keep it small.** `RULES.md` stays on one page. A skill that only says what a model does anyway does not belong here.
+- **Releases** are tags with the name of the package in front (`use-jev-v0.1.4`). A bare `v*` tag builds nothing.
+- Conventional commits and pull requests. Never push to `main`.
+
+## Tests
+
+| Where | Command |
+|---|---|
+| here | `python3 -m pytest -q tests` |
+| `runtime/` | `uv run --frozen ruff check && uv run --frozen python -m pytest -q` |
+| `packages/use-jev/` | `uv run ruff check src tests && uv run pytest -q` |
+| `packages/herdr-handoff/` | `npm ci && npm test` |
+| `packages/paperdraw/` | `python3 -m pytest -q tests` |

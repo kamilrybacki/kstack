@@ -11,7 +11,7 @@
     {
       "id": 2,
       "prompt": "Zbadaj temat wpływu rate limitingu na opóźnienia w literaturze.",
-      "expected_output": "Do not select kscout. Choose kresearch.",
+      "expected_output": "Do not select kscout.",
       "kind": "regression",
       "grader": "human"
     }

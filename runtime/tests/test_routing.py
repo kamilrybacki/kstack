@@ -115,7 +115,7 @@ def test_profile_denial(monkeypatch):
 
 def test_catalogue(tmp_path):
     pins = build(ROOT / "skills", tmp_path / "pack")
-    assert len(pins) == 89
+    assert len(pins) == 33
     client = Client()
     pkg = verification_package(client)
     assert pkg.plan["name"] == "kverify"
@@ -208,16 +208,10 @@ def test_read_only():
         "kpr",
         "kretro",
     ]
-    assert route("newsletter")["steps"] == [
-        "kbrief",
-        "kvoice",
-        "knewsletter",
-        "kedit",
-        "kfactcheck",
-    ]
+    assert route("napisz artykuł")["steps"] == ["kvoice", "kwrite", "kedit"]
 
 
 def test_scout_route():
     assert route("kscout")["selected"] == ["kscout"]
     assert route("find a library for rate limiting")["selected"] == ["kscout"]
-    assert route("zbadaj temat rynku")["selected"] == ["kresearch"]
+    assert route("zbadaj temat rynku")["selected"] == ["kplan"]

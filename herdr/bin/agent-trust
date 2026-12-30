@@ -81,7 +81,7 @@ seed_agy() {
 }
 
 # --scan: every repo directly under the code roots, plus all their git worktrees.
-# Run by agent-trust.timer as a safety net for spawners we cannot wrap (ovis, T3).
+# Run by agent-trust.timer, for programs that start agents without one of the templates.
 # Default root is $HOME/Code. AGENT_TRUST_ROOTS (colon-separated) replaces it;
 # list $HOME/Code there too when adding machine-local roots (e.g. a NAS checkout).
 IFS=: read -r -a SCAN_ROOTS <<< "${AGENT_TRUST_ROOTS:-$HOME/Code}"

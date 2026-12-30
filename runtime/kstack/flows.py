@@ -36,25 +36,11 @@ def route(text, spec=None):
                 if n not in selected:
                     selected.append(n)
     if not selected:
-        selected = ["kdiscovery"]
+        selected = ["kplan"]
     if re.search(r"\b(tylko plan|plan only|bez implementacji)\b", text):
         selected = ["kplan"]
     elif re.search(r"\b(bez zmian|read.only|bez edycji)\b", text):
-        selected = [
-            n
-            for n in selected
-            if n
-            not in (
-                "kimplement",
-                "krepair",
-                "kmerge",
-                "kcommit",
-                "krelease",
-                "kmigration",
-                "krefactor",
-                "kpromote",
-            )
-        ] or ["kimpact"]
+        selected = [n for n in selected if n != "kimplement"] or ["kimpact"]
     order = []
     for n in selected:
         order.extend(names[n]["before"] + [n])
@@ -62,14 +48,9 @@ def route(text, spec=None):
     for n in selected:
         after.extend(names[n]["after"])
     order = list(dict.fromkeys(order + after))
-    if any(
-        n in order
-        for n in ("kimplement", "krepair", "krefactor", "kmigration", "kmerge")
-    ):
-        final = [n for n in order if n in ("kcommit", "kpr", "kship", "krelease")]
-        order = [
-            n for n in order if n not in (*final, "kverify", "kretro", "ktest")
-        ] + ["ktest", "kverify", *final, "kretro"]
+    if "kimplement" in order:
+        last = [n for n in ("ktest", "kverify", "kpr", "kretro") if n in order]
+        order = [n for n in order if n not in last] + last
     return {"selected": selected, "steps": order, "source": "splicedock"}
 
 
@@ -260,19 +241,12 @@ def answer(db, run, reply):
 def related_tools(client, skill, goal):
     keywords = {
         "kplan": "beads tracker",
-        "kdispatch": "herdr jev",
-        "kparallel": "herdr",
         "kpr": "gh",
-        "kknowledge": "openviking",
-        "kresearch": "openviking context7",
-        "kperf": "grafana",
+        "kperf": "prometheus",
         "kbenchmark": "compool",
         "kcontext": "openviking",
         "kretro": "openviking beads",
-        "kimpact": "graft",
         "kverify": "beads",
-        "kdocs": "context7",
-        "kdebug": "grafana",
     }
     words = set(
         re.findall(r"[a-z0-9]{3,}", goal.lower() + " " + keywords.get(skill, ""))
